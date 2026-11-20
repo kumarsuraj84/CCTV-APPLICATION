@@ -1,0 +1,114 @@
+# CityKart Drishti: Release 2 requirements-to-evidence tracker
+
+Started 2026-11-20 on branch `feat/drishti-release-2` (cut from `feat/drishti-p2-access-location` at `10cbb3b`; local only, nothing pushed to `main`).
+This file tracks the **integrated completion brief** (endpoint agent, wallpaper/screensaver, fleet changes, remote support, Wi-Fi, central IT
+monitoring, alerts, Windows deployment). The Release 1 rows stay in `DELIVERY-STATUS.md` (its Evidence log is authoritative for them); where a
+row here extends one there, the old id is named. Release 1 CCTV is protected: every package runs the existing regression suites.
+
+**Status words** (exactly these): *Implemented and locally verified* · *Implemented, awaiting hardware/Windows validation* · *Partially implemented* ·
+*Blocked by a named external dependency* · *Not implemented*. Anything proven only with fakes or seeded data says so in the evidence column.
+
+**Readiness words** (per area, at the end): *locally functional* · *ready for a supervised pilot* · *production ready*. Nothing is "production ready" until a
+real Windows lab or pilot has run it.
+
+## 0. Current state found on 2026-11-20 (reconciled against code, not only documents)
+
+| Area | What actually exists | What does not |
+|---|---|---|
+| CCTV Release 1 | Built, reviewed, gate green at `85fd55f`; live video verified on a real NVR after the RTSP same-connection fix (`de1c037`); left menu in two sections (`10cbb3b`) | Export jobs, recording health, retention (Release 1.1) |
+| Endpoint | Read-only PowerShell collector + schema + static tests (`agent/windows/collector/`) | No enrolment, no device identity, no service, no check-in, no screens, no tables |
+| Job engine | Deterministic in-memory state machine with fakes (`lib/jobs/`, `job-engine.md`) | No database persistence, no agent, no signing, no screens |
+| Wi-Fi | Inventory of APs/switches/routers as shared assets, per-location network definitions, capability research, CSV import | No profiles, no adapters, no drift, no rollout screens |
+| Monitoring | Device TCP/ICMP, NVR/camera checks, honest states, Device Dashboard (OK / NOT OK) | Correlation of parent/child incidents, SNMP/WinRM/SSH adapters, proactive endpoint checks |
+| Alerts/reports | None | All of it |
+| Remote support / deployment | None | All of it |
+
+## 1. Delivery order and packages
+
+| Package | Scope | Owner | Status |
+|---|---|---|---|
+| E-1 | Endpoint enrolment, device identity, credentials, authenticated check-in, telemetry ingest, admin screens, Windows agent + installer (PowerShell 5.1) | builder (background) | In progress |
+| W-1 | Wallpaper and screensaver: policy model, asset library, machine service staging, per-user helper, logon task, session read-back, verification states, screens | not started (starts after E-1 is reviewed) | Not started |
+| F-1 | Signed commands, durable jobs/leases/journal, approved script/package library, canaries, verification, recovery | not started | Not started |
+| M-1 | Central monitoring: parent/child correlation, stale/unknown/maintenance states, proactive checks, availability/unknown/coverage reports | not started | Not started |
+| C-1 | CCTV: export jobs, quotas/retention, recording health/gaps, codec honesty | not started | Not started |
+| R-1 | Remote support (view/control separation, protocol enforcement, audit) | not started | Not started |
+| WF-1 | Wi-Fi: capability matrix, profiles (baseline/location/device), drift, rollout via the job engine | not started | Not started |
+| A-1 | Incidents, acknowledgement, escalation, maintenance suppression, reports, local notification sink | not started | Not started |
+| D-1 | Windows deployment catalogue/readiness/approvals; destructive execution disabled | not started | Not started |
+| Z | Integrated tests, visual review at 1366x768 / 1920x1080 / mobile, docs, handover | not started | Not started |
+
+Only one builder owns a migration or a shared screen at a time. Migration numbers continue from 0053.
+
+## 2. Requirements
+
+Implementation files are filled in when a package is integrated. "Dependency" is the exact external thing still needed.
+
+### 2.1 Endpoint agent foundation (H)
+| Id | Requirement | Status | Evidence | Remaining dependency |
+|---|---|---|---|---|
+| H-1 | Administrator-installed machine service | Not implemented (E-1 building) | | A Windows machine to run the installer (lab) |
+| H-2 | Secure enrolment (one-time, expiring, scoped token) | Not implemented (E-1) | | |
+| H-3 | Per-device identity; credential rotation and revocation | Not implemented (E-1) | | |
+| H-4 | Authenticated outbound check-in over TLS | Not implemented (E-1) | | A certificate for the server (Caddy) |
+| H-5 | Inventory scheduling and telemetry ingestion | Partially implemented: collector exists (EA-2) | collector tests | Ingestion, E-1 |
+| H-6 | Persistent local journal and offline cache | Not implemented (E-1) | | Windows lab for the real file/ACL behaviour |
+| H-7 | Health, upgrade and recovery behaviour | Not implemented (E-1 reports version; upgrade later) | | |
+| H-8 | Endpoint inventory and management screens | Not implemented (E-1) | | |
+| H-9 | Workgroup and domain-joined machines without employee passwords | Partially implemented: collector reads join type | | Lab: one domain PC, one workgroup PC |
+
+### 2.2 Wallpaper and screensavers (I), priority workflow
+| Id | Requirement | Status | Evidence | Remaining dependency |
+|---|---|---|---|---|
+| I-1 | Upload, validate, preview, version wallpaper images; display style | Not implemented | | |
+| I-2 | Machine service stages assets locally (no SD-WAN needed at apply time) | Not implemented | | E-1; Windows lab |
+| I-3 | Unprivileged per-user helper applies settings inside each user's own session (SID/session identity, not names) | Not implemented | | Windows lab |
+| I-4 | Registered logon mechanism for signed-out and newly created users | Not implemented | | Windows lab |
+| I-5 | Current console/RDP sessions updated without logoff or Explorer restart | Not implemented | | Windows lab (multi-session) |
+| I-6 | Screensaver: approved installed saver, enabled, idle timeout, resume behaviour; .scr treated as an executable package | Not implemented | | A vetted branded .scr (vendor/build) |
+| I-7 | Policy scope, precedence, supersession, latest version after offline return, drift, default vs enforced | Not implemented | | |
+| I-8 | Per computer/user/session states: waiting for device, downloading, staged, applied-awaiting-verification, verified, waiting for login, policy conflict, failed | Not implemented | | |
+| I-9 | Read-back in the user's session; no automatic desktop screenshots; supervised visual pilot | Not implemented | | Supervised pilot PC |
+| I-10 | GPO/MDM conflict reported, never fought | Not implemented | | Domain lab |
+| I-11 | Measured online delivery target (60 s plus download/apply) | Not implemented | | |
+
+### 2.3 Controlled fleet changes (J)
+| Id | Requirement | Status | Evidence | Remaining dependency |
+|---|---|---|---|---|
+| J-1 | Separate asymmetric command-signing authority; device credential cannot create or approve commands | Not implemented (job engine rules exist: RM-7) | | Signer service host |
+| J-2 | Commands bound to device, job, immutable artifact version, parameters, policy version, timing, approver | Partially implemented in the in-memory engine (RM-7) | `tests/unit/jobs-*.test.ts` | Persistence, signing |
+| J-3 | Approved versioned script/package library | Not implemented (RM-1) | | |
+| J-4 | Persistent jobs, leases, fencing; endpoint replay journal; lost-ack reconciliation; no blind rerun | Partially implemented in memory (RM-3) | engine tests | Database store, agent |
+| J-5 | Revalidation on return, expiry, maintenance windows, canaries, bounded batches, pause/cancel, failure stop, verification, recovery | Partially implemented in memory (RM-4..9, RM-12) | engine tests | Database store, agent |
+| J-6 | Software install/uninstall, batch/PowerShell, configuration, diagnostics, controlled restart, Windows patching | Not implemented (RM-10) | | Windows lab |
+| J-7 | Windows LAPS where eligible; workgroup credential handling separate; no default local-admin enablement | Not implemented (RM-13, RM-14) | | Domain with LAPS |
+
+### 2.4 Central monitoring (G) and CCTV completion (F)
+| Id | Requirement | Status | Evidence | Remaining dependency |
+|---|---|---|---|---|
+| G-1 | Separate states: confirmed failure / unreachable from HO / unknown (parent down) / stale / maintenance / healthy | Partially implemented (Release 1: Live, Offline, Recorder not reachable, Not checked yet/lately, Switched off) | `live-rollups`, `monitor-db` tests | |
+| G-2 | Correlate location, SD-WAN, switch, NVR, child incidents; suppress duplicates, keep observations | Not implemented | | |
+| G-3 | Observed availability, unknown time and coverage reported separately | Not implemented | | |
+| G-4 | Proactive checks: disk, CPU/RAM, services, AV/firewall/update, pending reboot, recording gaps, WAN latency/loss, data freshness, drift | Not implemented (collector gathers most endpoint values) | | Agent (E-1), SNMP/vendor adapters |
+| G-5 | Adapters: ICMP/TCP, vendor API, SNMPv3, controlled WinRM, SSH, agent | Partially implemented: ICMP/TCP, ISAPI/RTSP | probes tests | |
+| F-1 | Export jobs with progress, cancel, expiring downloads, quotas, retention | Not implemented (Release 1.1) | | ffmpeg on the server |
+| F-2 | Recording gaps, storage errors, clock drift | Partially implemented (clock offsets, gaps in the worker) | | Real NVR validation |
+| F-3 | Codec honesty (missing ffmpeg/H.265 = unavailable) | Partially implemented | | ffmpeg on the server |
+
+### 2.5 Remote support (K), Wi-Fi (L), deployment (M), alerts (N)
+| Id | Requirement | Status | Evidence | Remaining dependency |
+|---|---|---|---|---|
+| K-1 | Permission-controlled screen view and control, view-only enforced in the protocol path, concurrency, idle timeout, termination, audit | Not implemented | | A remote-control stack decision and lab PCs |
+| K-2 | Honest wording for downloaded RDP files | Not implemented | | |
+| L-1 | Inventory of model/firmware/serial/MAC/address/VLAN/mode/interfaces | Partially implemented (WF-1..4) | migrations 0018-0020 | Real AP data |
+| L-2 | Evidence-based capability matrix; Insight access/licensing confirmed before dependence | Partially implemented (research doc) | `wifi-capability-research.md` | NETGEAR documentation/Insight account |
+| L-3 | Versioned profiles (baseline, location, device overrides); supported settings; drift; rollout via the job engine | Not implemented | | A real NETGEAR AP per model for any real adapter |
+| M-1 | In-place repair kept separate from clean install; catalogue, readiness, approvals, scheduling, staging, events; destructive execution disabled | Not implemented | | Lab hardware, images, licences |
+| N-1 | Incident acknowledgement, escalation, recovery, maintenance suppression; local notification sink only | Not implemented | | |
+| N-2 | Authorised reports and exports (CSV/Excel) | Not implemented | | |
+| N-3 | Privileged MFA, least-privilege roles, redaction, rate limits, bounded queues, audit, backup/restore incl. Vault key | Partially implemented (Release 1) | handover | |
+
+## 3. Evidence rules for this release
+- A package counts as complete only after an independent review and a green regression run (typecheck, lint, unit, the integration files it touches, and the files that depend on role/privilege lists).
+- Windows runtime behaviour (services, ACLs, scheduled tasks, per-user sessions, wallpaper read-back) is **unverified** until an authorised Windows lab or supervised pilot PC runs it. No real endpoint or AP is touched without device-specific authorisation.
+- The development PC's antivirus quarantines throwaway scripts/executables: default tests never write them; real Windows execution lives in the opt-in `tests/windows-lab/` suite.
