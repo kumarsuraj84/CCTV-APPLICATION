@@ -6,7 +6,7 @@ import { SERVICE_KEY_ENV, serviceKeyFor } from '@/lib/supabase/service-clients'
 // key is missing (so the owner's running processes keep working until the keys are added); production refuses.
 
 const SECRET = 'a-test-jwt-secret-that-is-long-enough-1234567890'
-const key = (role: 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway') => signServiceJwt(SECRET, role, { now: 1_800_000_000 })
+const key = (role: 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service') => signServiceJwt(SECRET, role, { now: 1_800_000_000 })
 const SERVICE = 'service-role-key-value-for-the-test'
 
 afterEach(() => vi.restoreAllMocks())
@@ -15,12 +15,14 @@ describe('serviceKeyFor', () => {
   it('names one environment key per role, the same in the app and in the script that makes them', () => {
     expect(SERVICE_KEY_ENV).toEqual({
       app_web: 'SUPABASE_APP_WEB_KEY', media_service: 'SUPABASE_MEDIA_SERVICE_KEY', monitor_worker: 'SUPABASE_MONITOR_WORKER_KEY', video_gateway: 'SUPABASE_VIDEO_GATEWAY_KEY',
+      // E-1: the agent routes of the web process.
+      agent_service: 'SUPABASE_AGENT_SERVICE_KEY',
     })
     expect(SCRIPT_ENV).toEqual(SERVICE_KEY_ENV)
   })
 
   it('uses the role\'s own key when it is set and names that role', () => {
-    for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway'] as const) {
+    for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service'] as const) {
       const own = key(role)
       const env = { [SERVICE_KEY_ENV[role]]: own, SUPABASE_SERVICE_ROLE_KEY: SERVICE, NODE_ENV: 'production' }
       expect(serviceKeyFor(role, env)).toEqual({ ok: true, key: own, fallback: false })

@@ -30,9 +30,10 @@ describe('navigation by capability', () => {
     expect(hrefs('user', caps(['cctv.export']))).toEqual(['/home', '/locations', '/groups'])
   })
 
-  it('the IT view shows Devices and Locations, never the CCTV pages', () => {
-    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices'])
-    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices'])
+  // E-1: the IT view also shows Endpoints (the enrolled Windows PCs), under Device Monitoring.
+  it('the IT view shows Devices, Endpoints and Locations, never the CCTV pages', () => {
+    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints'])
+    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints'])
     expect(hrefs('operator', caps(['it.monitoring.operate']))).toEqual(['/home', '/locations'])
   })
 
@@ -142,7 +143,13 @@ describe('mobile navigation', () => {
   it('has the two sections the owner asked for, with their pages', () => {
     const names = (group: string) => NAV.filter((i) => i.group === group).map((i) => `${i.label} ${i.href}`)
     expect(names('CCTV Monitoring')).toEqual(['Camera Live /live', 'Camera Playback /playback', 'Camera Grouping /groups', 'Add NVR /admin/nvrs/new'])
-    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices'])
+    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Endpoints /admin/endpoints', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices'])
+    // E-1: Endpoints is a viewing page (the IT view, as the Device Dashboard); camera access never shows it; an administrator role and
+    // admin.inventory without the IT view do not either (the page's management needs both).
+    expect(NAV.find((i) => i.href === '/admin/endpoints')?.needs).toEqual({ anyOf: ['it.inventory.view', 'it.monitoring.view'] })
+    expect(hrefs('user', caps(['cctv.live', 'cctv.playback', 'cctv.export'], ORG))).not.toContain('/admin/endpoints')
+    expect(hrefs('admin', caps(['admin.inventory'], ORG))).not.toContain('/admin/endpoints')
+    expect(hrefs('admin', caps(['admin.inventory', 'it.inventory.view'], ORG))).toContain('/admin/endpoints')
     // Add NVR and Add Device are administration: they need an administrative role AND admin.inventory.
     expect(NAV.find((i) => i.href === '/admin/nvrs/new')?.needs).toEqual({ admin: 'admin.inventory' })
     expect(NAV.find((i) => i.href === '/admin/devices')?.needs).toEqual({ admin: 'admin.inventory' })

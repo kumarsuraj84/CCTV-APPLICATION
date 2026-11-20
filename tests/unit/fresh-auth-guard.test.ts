@@ -187,6 +187,10 @@ const ALLOWED: Record<string, string> = {
   'app/api/health/detail/route.ts#GET': 'reads only (P5.4 detailed health, super administrators who finished signing in)',
   'app/api/version/route.ts#GET': 'reads only (public build stamp)',
   'app/auth/callback/route.ts#GET': 'the reset-password link of the sign-in flow (a one-time code from the e-mail)',
+  // E-1: machine to server. No person and no browser session: the device's own credential (enrolment token, then bearer secret) is
+  // the authentication, checked by the database on every request; cookies are removed by the proxy and never read.
+  'app/api/agent/enrol/route.ts#POST': 'machine enrolment with a single-use token (no person, no session; rate-limited, audited)',
+  'app/api/agent/checkin/route.ts#POST': 'machine check-in with the device credential (no person, no session; can create or approve nothing)',
 }
 
 /** Must be guarded (the review's list and the controller's: access, people, credentials, merge, archive, moves, monitoring, devices,
@@ -206,6 +210,9 @@ const MUST_BE_GUARDED = [
   'lib/actions/admin/monitoring-rollout.ts#setMonitoringRolloutAction', 'lib/actions/admin/monitoring-rollout.ts#tryNvrLoginAgainAction',
   // Final fix Y: unlocking a person's code step; the owner-only two-step switch.
   'lib/actions/admin/sessions.ts#clearCodeLockAction', 'lib/actions/admin/security.ts#setMfaRequirementAction',
+  // E-1: enrolment tokens, revocation and credential rotation of Windows PCs.
+  'lib/actions/admin/endpoints.ts#createEnrolmentTokenAction', 'lib/actions/admin/endpoints.ts#revokeEnrolmentTokenAction',
+  'lib/actions/admin/endpoints.ts#revokeEndpointAction', 'lib/actions/admin/endpoints.ts#rotateEndpointCredentialAction',
 ]
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])

@@ -907,6 +907,20 @@ describe('capability access model (P2-1)', () => {
       inventory_import_run: web,
       mfa_code_lock_owner_clear: [],
       inventory_write_guard: [],
+      // E-1 (20261021000053): the four agent functions for agent_service alone; the endpoint administration for the web app; the
+      // credential check and the hash comparison are internal; the clock helper is the tests' only.
+      agent_enrol: ['agent_service'],
+      agent_authenticate: ['agent_service'],
+      agent_checkin: ['agent_service'],
+      agent_rotate: ['agent_service'],
+      agent_auth: [],
+      agent_hash_equal: [],
+      endpoint_token_create: web,
+      endpoint_token_revoke: web,
+      endpoint_revoke: web,
+      endpoint_request_rotation: web,
+      endpoint_tokens_list: web,
+      endpoint_age_test: server,
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)

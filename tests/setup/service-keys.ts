@@ -9,7 +9,7 @@ import { parseEnvOutput } from '../../scripts/lib/env-output.mjs'
 import { signServiceJwt } from '../../scripts/lib/service-jwt.mjs'
 import { assertLocalStack } from './fixtures'
 
-export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway'
+export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service'
 
 let cached: string | null = null
 

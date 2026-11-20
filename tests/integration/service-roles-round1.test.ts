@@ -68,7 +68,8 @@ function expectedGrants(): string[] {
   // P2-7 (D-8, 20261021000036): the worker's direct writes of P2-6 (monitor_gaps INSERT, cameras.camera_ip and its worker_state
   // columns UPDATE) are revoked on purpose: every worker write is now a fenced function that checks the lease token in the same
   // transaction. The worker holds no table or column write at all.
-  for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway']) add(role, 'USAGE', ['schema:public'])
+  // E-1 (20261021000053): agent_service holds the schema and nothing else (no table, no column: its four functions only).
+  for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service']) add(role, 'USAGE', ['schema:public'])
   return lines.sort()
 }
 
@@ -91,6 +92,7 @@ describe('P2-6 review round 1: grants and database fixes', () => {
     const lines = rows.map((r) => `${r.grantee} ${r.privilege} ${r.relation}${r.column_name ? `(${r.column_name})` : ''}`).sort()
     expect(lines).toEqual(expectedGrants())
     expect(lines.filter((l) => l.startsWith('video_gateway'))).toEqual(['video_gateway USAGE schema:public'])
+    expect(lines.filter((l) => l.startsWith('agent_service'))).toEqual(['agent_service USAGE schema:public'])
   })
 
   it('M-1: app_web updates the recorder clock and the profile columns the web code writes, and nothing else of those two tables', async () => {
@@ -131,7 +133,7 @@ describe('P2-6 review round 1: grants and database fixes', () => {
 
   it('M-5: a GoTrue user can never be given a service role (PostgREST would switch to it)', async () => {
     const admin = adminClient()
-    for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'service_role', 'postgres']) {
+    for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service', 'service_role', 'postgres']) {
       const r = await admin.auth.admin.updateUserById(person.id, { role })
       expect(r.error, role).not.toBeNull()
     }

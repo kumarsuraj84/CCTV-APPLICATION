@@ -17,7 +17,7 @@ import { isDemoRecorder } from '@/lib/streams/source'
 
 const SECRET = 'a-test-jwt-secret-that-is-long-enough-1234567890'
 const NOW = 1_800_000_000
-const key = (role: 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway', lifetimeSec = 365 * 24 * 3600) =>
+const key = (role: 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service', lifetimeSec = 365 * 24 * 3600) =>
   signServiceJwt(SECRET, role, { now: NOW, lifetimeSec })
 const at = NOW * 1000
 
@@ -29,7 +29,7 @@ const prodBase = {
   STREAM_TOKEN_SECRET: strong('st'), ACCESS_PREVIEW_SECRET: strong('ap'), MERGE_CONFIRM_SECRET: strong('mc'), VERIFIED_USER_SECRET: strong('vu'),
   GO2RTC_API_USERNAME: 'drishti', GO2RTC_API_PASSWORD: strong('go'),
 }
-const webEnv = () => ({ ...prodBase, SUPABASE_APP_WEB_KEY: key('app_web'), SUPABASE_MEDIA_SERVICE_KEY: key('media_service'), SUPABASE_SERVICE_ROLE_KEY: 'service-key-for-gotrue-admin' })
+const webEnv = () => ({ ...prodBase, SUPABASE_APP_WEB_KEY: key('app_web'), SUPABASE_MEDIA_SERVICE_KEY: key('media_service'), SUPABASE_AGENT_SERVICE_KEY: key('agent_service'), SUPABASE_SERVICE_ROLE_KEY: 'service-key-for-gotrue-admin' })
 const workerEnv = () => ({ DRISHTI_ENV: 'production', NEXT_PUBLIC_SUPABASE_URL: 'https://db.example.test', SUPABASE_MONITOR_WORKER_KEY: key('monitor_worker') })
 const gatewayEnv = () => ({ ...prodBase, SUPABASE_VIDEO_GATEWAY_KEY: key('video_gateway') })
 
@@ -60,6 +60,18 @@ describe('startupProblems', () => {
     expect(startupProblems('web', webEnv(), at).problems).toEqual([])
     expect(startupProblems('worker', workerEnv(), at).problems).toEqual([])
     expect(startupProblems('gateway', gatewayEnv(), at).problems).toEqual([])
+  })
+
+  // E-1: the web process also serves the agent routes, with the agent's own key (role agent_service); production refuses without it
+  // or with a key of another role, and development falls back with the usual warning.
+  it('E-1: the production web app refuses without its agent key or with a key of another role', () => {
+    const missing = startupProblems('web', { ...webEnv(), SUPABASE_AGENT_SERVICE_KEY: '' }, at).problems
+    expect(missing.join(' ')).toContain('SUPABASE_AGENT_SERVICE_KEY is required in production')
+    const wrong = startupProblems('web', { ...webEnv(), SUPABASE_AGENT_SERVICE_KEY: key('app_web') }, at).problems
+    expect(wrong.join(' ')).toContain('SUPABASE_AGENT_SERVICE_KEY is not a key for the agent_service database role')
+    const dev = startupProblems('web', { ...webEnv(), DRISHTI_ENV: 'development', NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:55321', SUPABASE_AGENT_SERVICE_KEY: '' }, at)
+    expect(dev.problems).toEqual([])
+    expect(dev.warnings.join(' ')).toContain('SUPABASE_AGENT_SERVICE_KEY is not set')
   })
 
   it('production: a missing own key refuses the start (never the old service key), naming the key and never showing a value', () => {
