@@ -555,6 +555,48 @@ describe('W-1: wallpaper and screensaver as desired state (database)', () => {
     })
   })
 
+  describe('review fix round 2', () => {
+    it('M-R3: an E-1 agent in scope is named "too old for branding" on the board, not just "waiting"', async () => {
+      const t = await createEnrolmentToken(web(), actor, { locationId: loc3, validHours: 1, label: 'e1' })
+      if (!t.ok) throw new Error(t.error)
+      const old = new AgentSimulator({ transport, computerName: 'W1-E1-OLD', agentVersion: '0.2.0', features: [] })
+      expect((await old.enrol(t.token)).status).toBe(200)
+      await old.checkin()
+      const row = (await statusEndpoints(admin.client, { endpoint: old.disk.endpointId! }))![0]
+      expect(row.state).toBe('waiting_for_device')
+      expect(row.reason).toMatch(/version 0\.2\.0\) is too old for wallpaper and screensaver/)
+    })
+
+    it('M-R4: a busy image server leaves the PC downloading (rollout still open), and it stages at the next check-in; a drifted account does not keep the rollout open', async () => {
+      const e = await enrol(loc2)
+      await publish({ scopeKind: 'endpoint', scopeId: e.disk.endpointId!, wallpaperAssetId: assets.ep.id, mode: 'default' })
+      const busy: Transport = async (path, init) => {
+        const req = new Request(`http://drishti.test${path}`, init)
+        return path === '/api/agent/asset' ? handleAsset(req, { ...deps(), assetConcurrency: 0 }) : transport(path, init)
+      }
+      const viaBusy = new AgentSimulator({ transport: busy, disk: e.crash() })
+      const pc = new BrandingPC(viaBusy)
+      pc.logon(sid(1), 1)
+      await pc.cycle()
+      expect(pc.endpoint).toMatchObject({ state: 'downloading' })
+      const second = await pc.cycle() // reports downloading: still unsettled, so the hint stays
+      expect((second.at(-1)!.body as { next_checkin_sec: number }).next_checkin_sec).toBeLessThan(300)
+      // The server is free again: the same PC (same disk) stages and verifies.
+      const free = new BrandingPC(new AgentSimulator({ transport, disk: viaBusy.crash() }))
+      free.users = pc.users
+      await free.cycle()
+      expect(free.endpoint.state).toBe('staged')
+      await free.cycle()
+      expect((await adminClient().from('branding_endpoint_state').select('state').eq('endpoint_id', e.disk.endpointId!).single()).data!.state).toBe('configuration_verified')
+      // Default mode, the user changes it: drift only; the answer goes back to the regular interval.
+      free.userChangesWallpaper(sid(1))
+      free.runHelper(sid(1))
+      const after = await free.cycle()
+      expect((await adminClient().from('branding_session_state').select('state, drift').eq('endpoint_id', e.disk.endpointId!).single()).data).toEqual({ state: 'applied_awaiting_verification', drift: true })
+      expect((after.at(-1)!.body as { next_checkin_sec: number }).next_checkin_sec).toBe(300)
+    })
+  })
+
   describe('E-1 re-review N-4', () => {
     it('a revoked credential presented again is audited at most once a day, with how often it came', async () => {
       const e = await enrol(loc3)

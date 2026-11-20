@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { bearerOf, checkinRequest, secretHash } from '@/lib/agent/protocol'
 import { handleAsset, handleCheckin, type AgentDb, type AgentDeps } from '@/lib/agent/service'
 import { publishProblem, type PublishInput } from '@/lib/branding/admin'
-import { brandingReport, deliveryStats, neededAssets, percentile, safeWallpaperPath, sanitiseBrandingReport, type DesiredBranding } from '@/lib/branding/protocol'
+import { agentTooOldForBranding, brandingReport, deliveryStats, neededAssets, percentile, safeWallpaperPath, sanitiseBrandingReport, type DesiredBranding } from '@/lib/branding/protocol'
 
 // W-1 brief item 2: the check-in carries the desired branding state out and the apply reports in; the asset route serves only the
 // PC's own images. Without a database (a fake with the agent functions' answers): strict validation of the report, bounded sizes,
@@ -182,6 +182,24 @@ describe('asset route: only the PC\'s own images', () => {
     const limiter = { hit: async (name: string) => (name === 'agent_asset' ? { allowed: false as const, reason: 'limited' as const, retryAfterSec: 60 } : { allowed: true as const }) }
     const res = await handleAsset(req('/api/agent/asset', { protocol: 1, sha256: IMAGE_SHA }, auth), deps(fakeDb().db, { limiter: limiter as never }).d)
     expect(res.status).toBe(429)
+  })
+})
+
+describe('fix round 2 (re-review N-1, M-R3)', () => {
+  it('N-1: the agent declares branding in the X-Drishti-Features header (no body field needed); without it, no desired state', async () => {
+    const plain = { protocol: 1, journal_id: randomUUID(), seq: 1, agent_version: '0.3.0' }
+    const { db, calls } = fakeDb()
+    const res = await handleCheckin(req('/api/agent/checkin', plain, { ...auth, 'X-Drishti-Features': 'branding' }), deps(db).d)
+    expect((await res.json() as { branding: unknown }).branding).toEqual(desired)
+    expect(calls.map((c) => c.fn)).toContain('agent_branding_desired')
+    const other = fakeDb()
+    await handleCheckin(req('/api/agent/checkin', plain, { ...auth, 'X-Drishti-Features': 'something-else' }), deps(other.db).d)
+    expect(other.calls.map((c) => c.fn)).not.toContain('agent_branding_desired')
+  })
+
+  it('M-R3: agent versions older than 0.3.0 are named too old for branding; newer or unknown ones are not', () => {
+    expect(['0.2.0', '0.2.9', '0.1.5'].map(agentTooOldForBranding)).toEqual([true, true, true])
+    expect(['0.3.0', '0.3.1', '1.0.0', null, 'dev'].map(agentTooOldForBranding)).toEqual([false, false, false, false, false])
   })
 })
 

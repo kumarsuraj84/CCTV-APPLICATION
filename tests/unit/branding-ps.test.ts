@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { checkinRequest } from '@/lib/agent/protocol'
 import { applyDecision, policyConflicts, POLICY_VALUES, type DecisionInput } from '@/lib/branding/apply'
 import { readbackProblem, STYLE_REGISTRY, STYLES, type DesiredBranding } from '@/lib/branding/protocol'
@@ -321,13 +322,14 @@ describe('W-1 fix round 1: static rules', () => {
   it('C-1: every report entry is rebuilt and checked before it is sent; one that fails is forgotten; a refused report pauses reports', () => {
     expect(agent).toMatch(/\$item = ConvertTo-DrishtiSessionItem -Item \$b\.sessions\[\$sid\] -Sid \$sid/)
     expect(agent).toMatch(/if \(\$null -eq \$item\) \{\s+\$b\.sessions\.Remove\(\$sid\)/)
-    expect(agent).toMatch(/\$r\.Status -eq 400 -and \[System\.IO\.File\]::ReadAllText\(\$e\.Path\)\.Contains\('"branding_report"'\)\) \{\s+\$script:brand\.sessions = @\{\}/)
+    // Fix round 2: forget-and-pause only when the server took the check-in WITHOUT the report (see the round-2 rules below).
     expect(agent).toMatch(/report_paused_until = \(Get-DrishtiNowSec\) \+ 86400/)
     // M-8: the document is fitted to what the report leaves.
     expect(agent).toMatch(/Get-DrishtiSendableDocument -Document \$Document -MaxBytes \(240000 - \(Get-DrishtiReportBytes \$BrandingReport\)\)/)
   })
   it('I-5 / M-9: the agent declares the branding feature; a helper task that cannot start is logged', () => {
-    expect(code('Drishti.Agent.Common.ps1')).toMatch(/\$body\['features'\] = @\('branding'\)/)
+    // Fix round 2 (re-review N-1): as a request header, never a body field.
+    expect(code('Drishti.Agent.Common.ps1')).toMatch(/'X-Drishti-Features' = 'branding'/)
     expect(agent).toMatch(/\$why = Start-DrishtiUserHelpers/)
     expect(code('Drishti.Agent.Branding.ps1')).toMatch(/is not registered \(reinstall the agent\)/)
   })
@@ -370,5 +372,61 @@ describe.skipIf(!windows)('W-1 fix round 1: report entries on the PowerShell sid
     ])).map(decode)
     expect(out.map((x) => x.state)).toEqual(['waiting_for_login', 'applied_awaiting_verification', 'applied_awaiting_verification'])
     expect(out[0].readback).toBeUndefined()
+  })
+})
+// Fix round 2 (re-review N-1): the E-1 server's check-in schema exactly as it was at 0296070 (lib/agent/protocol.ts): strict, no
+// `features`, no `branding_report`. A W-1 agent must still be accepted by it after a web-app rollback.
+const e1CheckinRequest = z.strictObject({
+  protocol: z.literal(1),
+  journal_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  seq: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  agent_version: z.string().regex(/^[0-9A-Za-z.+-]{1,32}$/),
+  sent_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/).optional(),
+  telemetry: z.strictObject({ kind: z.enum(['inventory', 'health']), sha256: z.string().regex(/^[0-9a-f]{64}$/), document: z.string().min(2).max(256 * 1024) }).optional(),
+})
+
+describe('W-1 fix round 2: an older (E-1) server still takes a W-1 agent\'s check-ins (static rules)', () => {
+  it('N-1: the capability is a request header, never a body field; a 400 with a report is retried once without the report', () => {
+    const common = code('Drishti.Agent.Common.ps1')
+    expect(common).toMatch(/\$headers = @\{ 'X-Drishti-Features' = 'branding' \}/)
+    expect(common).not.toMatch(/\$body\['features'\]/)
+    const send = code('Drishti-Agent.ps1').slice(code('Drishti-Agent.ps1').indexOf('function Send-DrishtiOutbox'))
+    expect(send).toMatch(/if \(\$r\.Status -eq 400\) \{\s+\$bare = Remove-DrishtiBrandingReport -Json \$json/)
+    expect(send).toMatch(/if \(\$r2\.Status -eq 200\) \{\s+\$script:brand\.sessions = @\{\}\s+\$script:brand\.report_paused_until/)
+    // M-R2: the pause happens only when the server took the check-in WITHOUT the report (the old unconditional pause is gone).
+    expect(send).not.toMatch(/\.Contains\('"branding_report"'\)/)
+  })
+  it('M-R1, M-R4: results counted per real owner; a busy image server leaves the PC downloading, not failed', () => {
+    const br = code('Drishti.Agent.Branding.ps1')
+    expect(br).toMatch(/if \(\$owner -ne \$x\.Name\.Substring\(0, \$x\.Name\.IndexOf\('_'\)\)\)/)
+    expect(br).toMatch(/\$perOwner\[\$owner\] \+= , \$x/)
+    expect(br).toMatch(/if \(@\(0, 429, 502, 503, 504\) -contains \$status\) \{ return @\{ State = 'downloading'/)
+  })
+})
+
+describe.skipIf(!windows)('W-1 fix round 2: the E-1 schema accepts the W-1 agent\'s bodies (PowerShell 5.1 built)', () => {
+  it('N-1: a W-1 body without a report passes the E-1 strict schema; with a report it does not, and the retry body (report removed) does, document unchanged', () => {
+    const sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+    const out = ps([
+      "$doc = '{\"collected_at\":\"2026-11-20T10:00:00Z\",\"name\":\"Gr' + [char]0x00FC + 'n <b> & \\\"q\\\"\"}'",
+      "$plain = New-DrishtiCheckinBody -JournalId '0b9f3d1e-0000-4000-8000-000000000001' -Seq 3 -Kind 'health' -Document $doc -SentAt '2026-11-20T10:00:06Z'",
+      `$rep = New-DrishtiBrandingReport -VersionId '${desired.version_id}' -EndpointState 'staged' -EndpointReason '' -Sessions @([ordered]@{ sid = '${sid}'; session_id = 1; session_kind = 'console'; state = 'staged'; observed_at = '2026-11-20T10:00:05Z' }) -ObservedAt '2026-11-20T10:00:06Z'`,
+      "$with = New-DrishtiCheckinBody -JournalId '0b9f3d1e-0000-4000-8000-000000000001' -Seq 4 -Kind 'health' -Document $doc -SentAt '2026-11-20T10:00:06Z' -BrandingReport $rep",
+      '$bare = Remove-DrishtiBrandingReport -Json $with',
+      "'none=' + ($null -eq (Remove-DrishtiBrandingReport -Json $plain))",
+      "foreach ($p in @(@('plain', $plain), @('with', $with), @('bare', $bare))) { $p[0] + '=' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($p[1])) }",
+    ])
+    const get = (k: string) => JSON.parse(Buffer.from(new RegExp(`^${k}=(\\S+)`, 'm').exec(out)![1], 'base64').toString('utf8'))
+    const plain = get('plain')
+    const withReport = get('with')
+    const bare = get('bare')
+    expect(e1CheckinRequest.safeParse(plain).success).toBe(true)
+    expect(e1CheckinRequest.safeParse(withReport).success).toBe(false)
+    expect(e1CheckinRequest.safeParse(bare).success).toBe(true)
+    expect(bare.telemetry.document).toBe(withReport.telemetry.document)
+    expect(bare.telemetry.sha256).toBe(withReport.telemetry.sha256)
+    expect(out).toMatch(/none=True/)
+    // And the W-1 server takes all three.
+    for (const b of [plain, withReport, bare]) expect(checkinRequest.safeParse(b).success).toBe(true)
   })
 })
