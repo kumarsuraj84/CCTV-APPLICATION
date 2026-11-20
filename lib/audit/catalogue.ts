@@ -114,6 +114,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('endpoint_revoked', 'inventory', 'Computer revoked', E1),
   A('endpoint_rotation_requested', 'inventory', 'New computer credential asked for', E1),
   A('endpoint_credential_rotated', 'inventory', 'Computer credential rotated', E1),
+  // E-1 fix round 1 (review M-2): a revoked or superseded credential presented again (a copy is being used, or a PC was left behind).
+  A('endpoint_revoked_credential_presented', 'inventory', 'Revoked computer credential presented again', 'supabase/migrations/20261021000054_e1_review_fixes.sql'),
   // Monitoring.
   A('check_requested', 'monitoring', 'Check now asked for', 'lib/monitor/check-now.ts'),
   A('cameras_discovered', 'monitoring', 'Cameras found on an NVR', 'supabase/migrations/20261021000026_p25c_admin.sql'),

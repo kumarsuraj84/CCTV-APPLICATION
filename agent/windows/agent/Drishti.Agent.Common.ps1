@@ -32,6 +32,7 @@ function Get-DrishtiAgentPaths {
         Work       = (Join-Path $DataRoot 'work')
         Logs       = (Join-Path $DataRoot 'logs')
         Log        = (Join-Path $DataRoot 'logs\agent.log')
+        Dead       = (Join-Path $DataRoot 'dead')
     }
 }
 
@@ -161,10 +162,156 @@ function Write-DrishtiFileAtomic {
     # Writes the whole text to a temporary file in the same (locked) folder, then replaces the target in one step,
     # so a crash leaves either the old or the new file, never half of one.
     param([string]$Path, [string]$Text)
+    # Fix round 1 (review I-5): the data is flushed to the disk (not only to the cache) before the replace.
     $tmp = $Path + '.tmp'
-    [System.IO.File]::WriteAllText($tmp, $Text, (New-Object System.Text.UTF8Encoding($false)))
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Text)
+    $fs = New-Object System.IO.FileStream($tmp, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $fs.Write($bytes, 0, $bytes.Length)
+        $fs.Flush($true)
+    }
+    finally { $fs.Dispose() }
     if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($tmp, $Path, [NullString]::Value) }
     else { [System.IO.File]::Move($tmp, $Path) }
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fix round 1 (review I-2): the data folders must be ours. A folder that already exists before the installation (a standard user
+# may create folders in C:\ProgramData) or that is a junction / symbolic link could let someone else steer what the SYSTEM agent
+# writes or deletes. The installer and the agent refuse such folders.
+# ---------------------------------------------------------------------------------------------------------------
+$script:TrustedSids = @('S-1-5-18', 'S-1-5-32-544')
+
+function Test-DrishtiFolderFacts {
+    # Pure: the problem with a folder from its facts, or $null. Owner and every account that may write must be SYSTEM or the
+    # Administrators; it must not be a reparse point (junction, symbolic link, mount point).
+    param([bool]$IsReparse, [string]$OwnerSid, [string[]]$WriterSids)
+    if ($IsReparse) { return 'is a junction or link' }
+    if ($script:TrustedSids -notcontains $OwnerSid) { return 'is owned by another account' }
+    foreach ($w in @($WriterSids)) {
+        if ($w -and ($script:TrustedSids -notcontains $w)) { return 'can be changed by another account' }
+    }
+    return $null
+}
+
+function Get-DrishtiFolderProblem {
+    # The facts of an existing folder (Get-Item, Get-Acl) judged by Test-DrishtiFolderFacts; $null when it does not exist or is safe.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $item = Get-Item -LiteralPath $Path -Force
+    $reparse = (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+    if ($reparse) { return ($Path + ' ' + (Test-DrishtiFolderFacts -IsReparse $true -OwnerSid '' -WriterSids @())) }
+    $acl = Get-Acl -LiteralPath $Path
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $owner = ''
+    try { $owner = $acl.GetOwner($sidType).Value } catch { $owner = '' }
+    $writeMask = [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    $writers = @()
+    foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        if (($r.FileSystemRights -band $writeMask) -ne 0) { $writers += $r.IdentityReference.Value }
+    }
+    $p = Test-DrishtiFolderFacts -IsReparse $false -OwnerSid $owner -WriterSids $writers
+    if ($p) { return ($Path + ' ' + $p) }
+    return $null
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fix round 1 (review I-5): a damaged journal never stops the agent. It is kept aside and a new journal starts (a new journal id with
+# sequence 1 is safe: the server accepts a check-in once per journal id AND sequence number).
+# ---------------------------------------------------------------------------------------------------------------
+function New-DrishtiJournal {
+    return @{ journal_id = [guid]::NewGuid().ToString(); next_seq = [int64]1; inventory_due = $true; last_inventory_utc = ''; next_checkin_sec = 300; head_seq = [int64]0; head_fails = 0 }
+}
+
+function Read-DrishtiJournal {
+    param([string]$Path, [string]$LogPath)
+    if (-not (Test-Path -LiteralPath $Path)) { return (New-DrishtiJournal) }
+    $why = $null
+    try {
+        $j = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json
+        $g = [guid]::Empty
+        $seq = [int64]0
+        if ($null -eq $j) { $why = 'empty' }
+        elseif (-not [guid]::TryParse([string]$j.journal_id, [ref]$g)) { $why = 'no journal id' }
+        elseif (-not [int64]::TryParse([string]$j.next_seq, [ref]$seq) -or $seq -lt 1) { $why = 'no sequence number' }
+        else {
+            $headSeq = [int64]0
+            $headFails = 0
+            if ($j.PSObject.Properties['head_seq']) { [void][int64]::TryParse([string]$j.head_seq, [ref]$headSeq) }
+            if ($j.PSObject.Properties['head_fails']) { [void][int]::TryParse([string]$j.head_fails, [ref]$headFails) }
+            $interval = 300
+            if ($j.PSObject.Properties['next_checkin_sec']) { [void][int]::TryParse([string]$j.next_checkin_sec, [ref]$interval) }
+            return @{ journal_id = $g.ToString(); next_seq = $seq; inventory_due = [bool]$j.inventory_due; last_inventory_utc = [string]$j.last_inventory_utc
+                next_checkin_sec = $interval; head_seq = $headSeq; head_fails = $headFails }
+        }
+    }
+    catch { $why = 'not readable' }
+    $aside = $Path + '.corrupt-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    try { Move-Item -LiteralPath $Path -Destination $aside -Force } catch { }
+    Write-DrishtiLog -Path $LogPath -Message ('journal.json was damaged (' + $why + '): kept as ' + (Split-Path $aside -Leaf) + '; a new journal starts')
+    return (New-DrishtiJournal)
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fix round 1 (review I-1): a check-in that is too large to send would block the outbox for good. The body (with the document as a
+# JSON string, which escapes quotes and more) is measured before it is queued; a full inventory that is too large leaves out its
+# application list (reported as unavailable, with the reason), then its hotfix list; if it is still too large, no document is sent.
+# ---------------------------------------------------------------------------------------------------------------
+$script:MaxBodyBytes = 240000
+
+function New-DrishtiCheckinBody {
+    # The exact check-in body (JSON text). Pure.
+    param([string]$JournalId, [int64]$Seq, [string]$Kind, [string]$Document, [string]$SentAt)
+    $body = [ordered]@{ protocol = 1; journal_id = $JournalId; seq = $Seq; agent_version = $script:DrishtiAgentVersion; sent_at = $SentAt }
+    if ($Document) { $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document } }
+    return ($body | ConvertTo-Json -Compress -Depth 4)
+}
+
+function Get-DrishtiBodyBytes {
+    param([string]$Document)
+    if (-not $Document) { return 300 }
+    return ([System.Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $Document -Compress)) + 400)
+}
+
+function Get-DrishtiSendableDocument {
+    # Returns @{ Text = the document to send (or $null); Trimmed = what was left out }.
+    param([string]$Document, [int]$MaxBytes = $script:MaxBodyBytes)
+    if (-not $Document) { return @{ Text = $null; Trimmed = @() } }
+    if ((Get-DrishtiBodyBytes $Document) -le $MaxBytes) { return @{ Text = $Document; Trimmed = @() } }
+    $doc = $Document | ConvertFrom-Json
+    $trimmed = @()
+    foreach ($step in @('software', 'hotfixes')) {
+        if ($step -eq 'software' -and $doc.PSObject.Properties['software'] -and $null -ne $doc.software) {
+            $n = @($doc.software).Count
+            $doc.software = $null
+            $keep = @($doc.collection.items | Where-Object { $_.section -ne 'software' -and -not ([string]$_.section).StartsWith('software.') })
+            $keep += [pscustomobject]@{ section = 'software'; status = 'unavailable'; reason = ('The application list (' + $n + ' entries) was too large to send; it is left out of this inventory.') }
+            $doc.collection.items = $keep
+            $trimmed += 'software'
+        }
+        elseif ($step -eq 'hotfixes' -and $doc.PSObject.Properties['updates'] -and $null -ne $doc.updates -and $doc.updates.PSObject.Properties['hotfixes']) {
+            $doc.updates.hotfixes = @()
+            $doc.collection.items = @($doc.collection.items) + @([pscustomobject]@{ section = 'updates.hotfixes'; status = 'unavailable'; reason = 'The hotfix list was too large to send; it is left out of this inventory.' })
+            $trimmed += 'hotfixes'
+        }
+        else { continue }
+        $text = $doc | ConvertTo-Json -Compress -Depth 10
+        if ((Get-DrishtiBodyBytes $text) -le $MaxBytes) { return @{ Text = $text; Trimmed = $trimmed } }
+    }
+    return @{ Text = $null; Trimmed = ($trimmed + 'document') }
+}
+
+function Get-DrishtiOutboxDecision {
+    # Pure: what to do with an outbox entry after an answer. 'sent' (200), 'drop' (400, 413, 415: it can never be accepted), 'stop'
+    # (no answer, 401, 429: try again later, never counted against the entry), 'dead' (any other answer, the same entry for the
+    # MaxFails-th time: moved to dead\ so the queue behind it moves), 'retry' (any other answer, fewer times).
+    param([int]$Status, [int]$Fails, [int]$MaxFails = 30)
+    if ($Status -eq 200) { return 'sent' }
+    if (@(400, 413, 415) -contains $Status) { return 'drop' }
+    if (@(0, 401, 429) -contains $Status) { return 'stop' }
+    if ($Fails + 1 -ge $MaxFails) { return 'dead' }
+    return 'retry'
 }
 
 function Protect-DrishtiSecret {

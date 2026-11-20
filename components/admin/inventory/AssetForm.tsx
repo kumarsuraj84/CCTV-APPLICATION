@@ -26,13 +26,19 @@ export function AssetForm({ asset, locations, spaces }: { asset?: AssetFormValue
   }, {})
   const v = (k: keyof AssetFormValues | string, d: string | number | null | undefined) => state.values?.[k] ?? (d === null || d === undefined ? '' : String(d))
   const p = asset ? `asset-${asset.id}` : 'asset-new'
+  const agentPc = asset?.type === 'windows_pc'
   return (
     <form action={action} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <input type="hidden" name="id" value={asset?.id ?? ''} />
       <TextField id={`${p}-name`} name="name" label="Name" required maxLength={200} defaultValue={v('name', asset?.name)} placeholder="For example Core switch" />
-      <SelectField id={`${p}-type`} name="type" label="Type" required defaultValue={v('type', asset?.type ?? 'switch')}>
-        {ASSET_TYPES.map((t) => <option key={t} value={t}>{ASSET_TYPE_LABELS[t]}</option>)}
-      </SelectField>
+      {/* E-1 fix round 1 (review I-3): an enrolled Windows PC keeps its type and management mode (they belong to the agent). */}
+      {agentPc ? (
+        <TextField id={`${p}-type`} label="Type" readOnly value={ASSET_TYPE_LABELS.windows_pc} help="Set by enrolment; manage the computer under Endpoints." />
+      ) : (
+        <SelectField id={`${p}-type`} name="type" label="Type" required defaultValue={v('type', asset?.type ?? 'switch')}>
+          {ASSET_TYPES.map((t) => <option key={t} value={t}>{ASSET_TYPE_LABELS[t]}</option>)}
+        </SelectField>
+      )}
       <SelectField id={`${p}-loc`} name="location_id" label="Location" defaultValue={v('location_id', asset?.location_id)}>
         <option value="">No location</option>
         {locations.map((l) => <option key={l.id} value={l.id}>{l.code} · {l.name}</option>)}
@@ -58,7 +64,9 @@ export function AssetForm({ asset, locations, spaces }: { asset?: AssetFormValue
         {LIFECYCLE_STATES.map((s) => <option key={s} value={s}>{LIFECYCLE_LABELS[s]}</option>)}
       </SelectField>
       <TextField id={`${p}-warranty`} name="warranty_until" label="Warranty until" type="date" defaultValue={v('warranty_until', asset?.warranty_until)} />
-      <TextField id={`${p}-mode`} name="management_mode" label="Management mode" defaultValue={v('management_mode', asset?.management_mode)} maxLength={100} placeholder="For example standalone or cloud" />
+      {agentPc
+        ? <TextField id={`${p}-mode`} label="Management mode" readOnly value={asset?.management_mode ?? 'agent'} help="The Drishti agent." />
+        : <TextField id={`${p}-mode`} name="management_mode" label="Management mode" defaultValue={v('management_mode', asset?.management_mode)} maxLength={100} placeholder="For example standalone or cloud" />}
       <AreaField id={`${p}-notes`} name="notes" label="Notes" className="sm:col-span-2" defaultValue={v('notes', asset?.notes)} maxLength={500} />
       <div className="self-end pb-2">
         <CheckField id={`${p}-enabled`} name="enabled" label="Switched on (monitored)" defaultChecked={state.values ? state.values.enabled === 'on' : (asset?.enabled ?? true)} />

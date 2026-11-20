@@ -51,11 +51,8 @@ function Read-DrishtiJson {
 }
 
 function Get-DrishtiJournal {
-    if (Test-Path -LiteralPath $paths.Journal) {
-        $j = Read-DrishtiJson $paths.Journal
-        return @{ journal_id = [string]$j.journal_id; next_seq = [int64]$j.next_seq; inventory_due = [bool]$j.inventory_due; last_inventory_utc = [string]$j.last_inventory_utc; next_checkin_sec = [int]$j.next_checkin_sec }
-    }
-    return @{ journal_id = [guid]::NewGuid().ToString(); next_seq = [int64]1; inventory_due = $true; last_inventory_utc = ''; next_checkin_sec = 300 }
+    # Fix round 1 (review I-5): a damaged journal is kept aside and a new one starts (Read-DrishtiJournal).
+    return (Read-DrishtiJournal -Path $paths.Journal -LogPath $paths.Log)
 }
 
 function Save-DrishtiJournal {
@@ -92,22 +89,19 @@ function Invoke-DrishtiCollect {
 
 function Add-DrishtiCheckin {
     param($Journal, [string]$Kind, [string]$Document)
+    # Fix round 1 (review I-1): never queue a body the server cannot take (it would block the outbox): too large an inventory leaves
+    # out its application list (then its hotfixes), reported as unavailable; if it is still too large, the check-in goes without it.
+    $fit = Get-DrishtiSendableDocument -Document $Document
+    if (@($fit.Trimmed).Count -gt 0) {
+        Write-DrishtiLog -Path $paths.Log -Message ('document too large to send: left out ' + (@($fit.Trimmed) -join ', '))
+    }
     $seq = [int64]$Journal.next_seq
     # The sequence number is used up on disk BEFORE the check-in exists, so a crash can never reuse it.
     $Journal.next_seq = $seq + 1
     Save-DrishtiJournal $Journal
-    $body = [ordered]@{
-        protocol      = 1
-        journal_id    = $Journal.journal_id
-        seq           = $seq
-        agent_version = $script:DrishtiAgentVersion
-        sent_at       = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
-    }
-    if ($Document) {
-        $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document }
-    }
+    $sentAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     $file = Join-Path $paths.Outbox ($seq.ToString('D12') + '.json')
-    Write-DrishtiFileAtomic -Path $file -Text ($body | ConvertTo-Json -Compress -Depth 4)
+    Write-DrishtiFileAtomic -Path $file -Text (New-DrishtiCheckinBody -JournalId $Journal.journal_id -Seq $seq -Kind $Kind -Document $fit.Text -SentAt $sentAt)
     $drop = Select-DrishtiOutboxTrim -Entries (Get-DrishtiOutboxEntries)
     foreach ($e in (Get-DrishtiOutboxEntries)) {
         if ($drop -contains [int64]$e.Seq) {
@@ -117,6 +111,15 @@ function Add-DrishtiCheckin {
     }
 }
 
+function Move-DrishtiDeadEntry {
+    # An entry the server keeps refusing is moved to dead\ (the newest 20 are kept there for a person to look at).
+    param($Entry)
+    if (-not (Test-Path -LiteralPath $paths.Dead)) { New-Item -ItemType Directory -Path $paths.Dead -Force | Out-Null }
+    Move-Item -LiteralPath $Entry.Path -Destination (Join-Path $paths.Dead (Split-Path $Entry.Path -Leaf)) -Force
+    $old = @(Get-ChildItem -LiteralPath $paths.Dead -Filter '*.json' -File | Sort-Object Name -Descending | Select-Object -Skip 20)
+    foreach ($o in $old) { Remove-Item -LiteralPath $o.FullName -Force }
+}
+
 function Send-DrishtiOutbox {
     # Oldest first. Returns @{ Ok = all sent; Status = last status; Response = last accepted answer }.
     param($Config, $Credential, $Journal)
@@ -124,7 +127,10 @@ function Send-DrishtiOutbox {
     foreach ($e in (Get-DrishtiOutboxEntries)) {
         $json = [System.IO.File]::ReadAllText($e.Path)
         $r = Invoke-DrishtiPost -BaseUrl $Config.server_url -Path '/api/agent/checkin' -Json $json -Bearer ($Credential.EndpointId + '.' + $Credential.Secret)
-        if ($r.Status -eq 200) {
+        $fails = 0
+        if ([int64]$Journal.head_seq -eq [int64]$e.Seq) { $fails = [int]$Journal.head_fails }
+        $decision = Get-DrishtiOutboxDecision -Status $r.Status -Fails $fails
+        if ($decision -eq 'sent') {
             $a = $r.Body | ConvertFrom-Json
             # A new credential is saved before anything else (the old one keeps working for 24 hours).
             if ($a.PSObject.Properties['rotation'] -and $null -ne $a.rotation) {
@@ -138,16 +144,31 @@ function Send-DrishtiOutbox {
             }
             $Journal.inventory_due = [bool]$a.inventory_due
             $Journal.next_checkin_sec = [int]$a.next_checkin_sec
+            $Journal.head_seq = [int64]0
+            $Journal.head_fails = 0
             Save-DrishtiJournal $Journal
             Remove-Item -LiteralPath $e.Path -Force
             $last = $a
             continue
         }
-        if ($r.Status -eq 400) {
-            # This check-in can never be accepted (a document the server refuses): drop it so it cannot block the rest.
-            Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused as not valid (400): dropped')
+        if ($decision -eq 'drop') {
+            # This check-in can never be accepted (400 not valid, 413 too large, 415): drop it so it cannot block the rest.
+            Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused for good (status ' + $r.Status + '): dropped')
             Remove-Item -LiteralPath $e.Path -Force
             continue
+        }
+        if ($decision -eq 'dead') {
+            Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused ' + ($fails + 1) + ' times (status ' + $r.Status + '): moved to dead')
+            Move-DrishtiDeadEntry $e
+            $Journal.head_seq = [int64]0
+            $Journal.head_fails = 0
+            Save-DrishtiJournal $Journal
+            continue
+        }
+        if ($decision -eq 'retry') {
+            $Journal.head_seq = [int64]$e.Seq
+            $Journal.head_fails = $fails + 1
+            Save-DrishtiJournal $Journal
         }
         Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' not sent (status ' + $r.Status + '): kept in the outbox')
         return @{ Ok = $false; Status = $r.Status; Response = $last }
@@ -158,16 +179,31 @@ function Send-DrishtiOutbox {
 # ---------------------------------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------------------------------
+# Fix round 1 (review I-2): before anything is read or written, every folder the agent uses must be ours (SYSTEM or Administrators
+# own it, nobody else may change it, no junction or link). The log is written only when its own folder is safe.
+$unsafe = @()
+foreach ($d in @((Split-Path $paths.Root -Parent), $paths.Root, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead)) {
+    $p = Get-DrishtiFolderProblem -Path $d
+    if ($p) { $unsafe += $p }
+}
+if ($unsafe.Count -gt 0) {
+    if ((Test-Path -LiteralPath $paths.Logs) -and -not (Get-DrishtiFolderProblem -Path $paths.Logs) -and -not (Get-DrishtiFolderProblem -Path $paths.Root)) {
+        Write-DrishtiLog -Path $paths.Log -Message ('refused to run: ' + ($unsafe -join '; ') + '. Reinstall the agent (Uninstall, then Install).')
+    }
+    exit 3
+}
 try {
     if (-not (Test-Path -LiteralPath $paths.Config)) { throw 'Not installed: config.json is missing (run Install-DrishtiAgent.ps1).' }
-    $config = Read-DrishtiJson $paths.Config
+    try { $config = Read-DrishtiJson $paths.Config }
+    catch { throw 'config.json cannot be read (damaged): reinstall the agent (Uninstall, then Install with a new token).' }
     $urlProblem = Test-DrishtiServerUrl -Url ([string]$config.server_url) -AllowInsecureDevHttp:([bool]$config.allow_insecure_dev_http)
     if ($urlProblem) { throw $urlProblem }
     Assert-DrishtiTransport -Url ([string]$config.server_url) -Environment ([string]$config.environment)
     foreach ($d in @($paths.Outbox, $paths.Work, $paths.Logs)) {
         if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     }
-    $credential = Read-DrishtiCredential -Path $paths.Credential
+    try { $credential = Read-DrishtiCredential -Path $paths.Credential }
+    catch { throw 'credential.bin cannot be read (missing, damaged or copied from another computer): revoke this computer on the Endpoints page, uninstall and install again with a new token.' }
     $journal = Get-DrishtiJournal
     Save-DrishtiJournal $journal
     [void](Invoke-DrishtiUpgradeCheck -LogPath $paths.Log)

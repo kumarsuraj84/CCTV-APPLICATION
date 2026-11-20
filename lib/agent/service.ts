@@ -66,6 +66,13 @@ async function readJson(request: Request): Promise<{ ok: true; value: unknown } 
   }
 }
 
+const INVENTORY_SECTIONS = ['host', 'os', 'hardware', 'software'] as const
+function missingInventorySections(doc: unknown): string[] | null {
+  const o = doc as Record<string, unknown>
+  const missing = INVENTORY_SECTIONS.filter((s) => !(s in o))
+  return missing.length ? missing : null
+}
+
 const row = (data: unknown): Record<string, unknown> | null =>
   data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null
 
@@ -74,7 +81,9 @@ export async function handleEnrol(request: Request, deps: AgentDeps): Promise<Re
   const now = deps.now ?? Date.now
   try {
     const ip = clientIpOf(request.headers, deps.env)
-    const slow = await limited(deps, [['agent_address', ip], ['agent_enrol', ip], ['agent_enrol_all', 'all']])
+    // E-1 fix round 1 (review I-4): per known address only. A global count could be used up by anybody without a token and would then
+    // block every real installer; the token's 256 bits make guessing pointless, and every refusal is audited when the token exists.
+    const slow = await limited(deps, [['agent_address', ip], ['agent_enrol', ip]])
     if (slow) return slow
     const body = await readJson(request)
     if (!body.ok) return body.response
@@ -157,7 +166,8 @@ export async function handleCheckin(request: Request, deps: AgentDeps): Promise<
         log({ event: 'agent_telemetry_refused', reason: 'json', endpoint: who.endpointId })
         return fail('bad_request')
       }
-      const problems = telemetryProblems(doc)
+      // Review M-9: a document called a full inventory carries the inventory sections (each may be null when it could not be read).
+      const problems = telemetryProblems(doc) ?? (r.telemetry.kind === 'inventory' ? missingInventorySections(doc) : null)
       if (problems) {
         // The paths only (a value can be a computer name or a serial number).
         log({ event: 'agent_telemetry_refused', reason: 'schema', endpoint: who.endpointId, paths: problems })
@@ -171,7 +181,8 @@ export async function handleCheckin(request: Request, deps: AgentDeps): Promise<
     })
     if (error) {
       log({ event: 'agent_checkin_failed', code: error.code ?? 'error', endpoint: who.endpointId })
-      return error.code === '22023' ? fail('bad_request') : fail('unavailable', 30)
+      // 22023 a refused argument; 22007/22008 a date the database cannot read (fix round 1, review I-1): never retried by the agent.
+      return ['22023', '22007', '22008'].includes(error.code ?? '') ? fail('bad_request') : fail('unavailable', 30)
     }
     const res = row(data)
     if (!res || res.ok !== true) {

@@ -25,10 +25,11 @@ export type AssetInput = {
 
 const MAC = /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i
 const NVR_ASSET_TYPE: Database['public']['Enums']['device_type'] = 'nvr' as const
+const WINDOWS_PC: Database['public']['Enums']['device_type'] = 'windows_pc' as const
 
 async function assetRow(admin: AdminClient, orgId: string, id: string | null) {
   if (!id) return null
-  const { data } = await admin.from('assets').select('id, is_recorder, location_id').eq('id', id).eq('org_id', orgId).is('archived_at', null).maybeSingle()
+  const { data } = await admin.from('assets').select('id, is_recorder, location_id, type, management_mode').eq('id', id).eq('org_id', orgId).is('archived_at', null).maybeSingle()
   return data
 }
 
@@ -41,15 +42,19 @@ export async function saveAsset(clients: InventoryClients, actor: Actor, input: 
   const admin = clients.admin
   const id = input?.id ? cleanId(input.id) : null
   let previousLocation: string | null | undefined
+  // E-1 fix round 1 (review I-3): an enrolled Windows PC keeps its type and management mode, whatever the form sends (the database
+  // refuses a change too: trigger assets_endpoint_guard, DR053).
+  let agentPc: { type: Database['public']['Enums']['device_type']; managementMode: string | null } | null = null
   if (input?.id) {
     const row = await assetRow(admin, actor.orgId, id)
     if (!row) return { ok: false, error: MSG_ASSET_NOT_FOUND }
     if (row.is_recorder) return { ok: false, error: MSG_IS_NVR }
     previousLocation = row.location_id
+    if (row.type === WINDOWS_PC) agentPc = { type: row.type, managementMode: row.management_mode }
   }
   // The asset type of an NVR (not a monitoring target kind): NVRs are recorders of a location, added on its page.
-  if (String(input?.type) === NVR_ASSET_TYPE) return { ok: false, error: 'Add an NVR on its location’s page, not here.' }
-  if (!(ASSET_TYPES as readonly string[]).includes(String(input?.type))) return { ok: false, error: 'Choose the type of asset.' }
+  if (!agentPc && String(input?.type) === NVR_ASSET_TYPE) return { ok: false, error: 'Add an NVR on its location’s page, not here.' }
+  if (!agentPc && !(ASSET_TYPES as readonly string[]).includes(String(input?.type))) return { ok: false, error: 'Choose the type of asset.' }
   const name = optionalText(input?.name, 200)
   if (!name) return { ok: false, error: 'Enter the asset name (up to 200 characters).' }
   const ip = String(input?.ip ?? '').trim() || null
@@ -82,10 +87,10 @@ export async function saveAsset(clients: InventoryClients, actor: Actor, input: 
     if (!space) return { ok: false, error: 'Address space not found.' }
   }
   const row = {
-    name, type: input.type as AssetType as Database['public']['Enums']['device_type'], location_id: locationId, ip, tcp_port: port ?? null, mac: mac ? mac.toLowerCase() : null,
+    name, type: agentPc ? agentPc.type : (input.type as AssetType as Database['public']['Enums']['device_type']), location_id: locationId, ip, tcp_port: port ?? null, mac: mac ? mac.toLowerCase() : null,
     criticality, lifecycle_state: lifecycle, warranty_until: warranty, enabled: input?.enabled !== false, address_space_id: spaceId,
     serial: text.serial ?? null, vendor: text.vendor ?? null, model: text.model ?? null, firmware: text.firmware ?? null, role: text.role ?? null,
-    owner: text.owner ?? null, management_mode: text.management_mode ?? null, notes: text.notes ?? null,
+    owner: text.owner ?? null, management_mode: agentPc ? agentPc.managementMode : (text.management_mode ?? null), notes: text.notes ?? null,
   }
   const res = id
     ? await admin.from('assets').update(row).eq('id', id).eq('org_id', actor.orgId).is('archived_at', null).select('id')
@@ -93,11 +98,12 @@ export async function saveAsset(clients: InventoryClients, actor: Actor, input: 
   if (res.error) {
     if (res.error.code === '23505') return { ok: false, error: 'This address is already used by another asset in that address space.' }
     if (res.error.code === '23514') return { ok: false, error: 'That address space belongs to another location.' }
+    if (res.error.code === 'DR053') return { ok: false, error: 'A Windows PC with the agent is managed under Endpoints: its type and management mode cannot be changed here.' }
     return { ok: false, error: sanitizeError(res.error, { route: 'saveAsset', fallback: 'Could not save the asset.' }) }
   }
   if (!res.data?.length) return { ok: false, error: MSG_ASSET_NOT_FOUND }
   const assetId = res.data[0].id
-  await addAudit(admin, { orgId: actor.orgId, actorId: actor.id, action: id ? 'asset_updated' : 'asset_created', entityType: 'asset', entityId: assetId, detail: { type: input.type } })
+  await addAudit(admin, { orgId: actor.orgId, actorId: actor.id, action: id ? 'asset_updated' : 'asset_created', entityType: 'asset', entityId: assetId, detail: { type: agentPc ? agentPc.type : input.type } })
   const moved = previousLocation !== undefined && (previousLocation ?? null) !== locationId
   return moved ? { ok: true, assetId, warning: MSG_ASSET_MOVED } : { ok: true, assetId }
 }

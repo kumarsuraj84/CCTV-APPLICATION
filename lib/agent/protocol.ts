@@ -125,3 +125,36 @@ export type CheckinResponse = {
 }
 
 export const serverTime = (now: number = Date.now()) => new Date(Math.floor(now / 1000) * 1000).toISOString().replace('.000Z', 'Z')
+
+/**
+ * Fix round 1 (review I-1): the largest body an agent queues (below the 256 KB the server reads, with room for the JSON escaping of the
+ * document text). The Windows agent (Get-DrishtiSendableDocument) and the simulator (fitDocument) follow the same rule: a document that
+ * would make the body larger leaves out its application list, reported as unavailable with the reason, then its hotfix list; if it is
+ * still too large, the check-in goes without a document. A body the server cannot take would otherwise block the outbox for good.
+ */
+export const AGENT_SEND_LIMIT = 240_000
+export const bodyBytesOf = (documentText: string): number => Buffer.byteLength(JSON.stringify(documentText), 'utf8') + 400
+
+type Doc = Record<string, unknown> & { collection?: { items?: { section: string; status: string; reason: string | null }[] } }
+export function fitDocument(doc: Doc, max: number = AGENT_SEND_LIMIT): { doc: Doc | null; trimmed: string[] } {
+  if (bodyBytesOf(JSON.stringify(doc)) <= max) return { doc, trimmed: [] }
+  const d = structuredClone(doc)
+  const trimmed: string[] = []
+  const items = () => (d.collection?.items ?? [])
+  if (Array.isArray(d.software)) {
+    const n = d.software.length
+    d.software = null
+    if (d.collection) d.collection.items = [...items().filter((i) => i.section !== 'software' && !i.section.startsWith('software.')),
+      { section: 'software', status: 'unavailable', reason: `The application list (${n} entries) was too large to send; it is left out of this inventory.` }]
+    trimmed.push('software')
+    if (bodyBytesOf(JSON.stringify(d)) <= max) return { doc: d, trimmed }
+  }
+  const updates = d.updates as Record<string, unknown> | null | undefined
+  if (updates && Array.isArray(updates.hotfixes)) {
+    updates.hotfixes = []
+    if (d.collection) d.collection.items = [...items(), { section: 'updates.hotfixes', status: 'unavailable', reason: 'The hotfix list was too large to send; it is left out of this inventory.' }]
+    trimmed.push('hotfixes')
+    if (bodyBytesOf(JSON.stringify(d)) <= max) return { doc: d, trimmed }
+  }
+  return { doc: null, trimmed: [...trimmed, 'document'] }
+}

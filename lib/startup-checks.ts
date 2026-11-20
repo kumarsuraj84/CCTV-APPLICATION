@@ -101,7 +101,7 @@ export function startupProblems(proc: ProcessName, env: Env = process.env, now: 
     // and anyone can keep a named person in the sign-in delay. Production sits behind the one TLS proxy with TRUSTED_PROXY_HOPS=1.
     const hops = Number((env.TRUSTED_PROXY_HOPS ?? '').trim() || '0')
     if (proc === 'web' && !(Number.isInteger(hops) && hops > 0)) {
-      warnings.push('TRUSTED_PROXY_HOPS is not set: the web app cannot tell client addresses apart (no per-address limit of sign-ins; one wrong try per delay keeps a named person waiting). Behind the TLS proxy set TRUSTED_PROXY_HOPS=1 (docs/drishti/runbook-tls.md).')
+      warnings.push('TRUSTED_PROXY_HOPS is not set: the web app cannot tell client addresses apart (no per-address limit of sign-ins, of agent enrolments or of failed agent check-ins; one wrong try per delay keeps a named person waiting). Behind the TLS proxy set TRUSTED_PROXY_HOPS=1 (docs/drishti/runbook-tls.md).')
     }
     // P5.4 fix round 5 (final-fix-Y review R5): with an explicit wss/https video address the server would read the gateway's /g/health
     // through the TLS proxy, which does not pass it on: the Health and Monitoring pages then always say the gateway does not answer.

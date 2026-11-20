@@ -306,8 +306,8 @@ export async function getDashboard(supabase: Client, opts: DashboardOptions = {}
   const [statuses, stores, devices, deviceStates, recorders] = await Promise.all([
     listStoreStatus(supabase),
     fetchAll((from, to) => supabase.from('locations').select('id, code, name').eq('is_active', true).order('code').order('id').range(from, to)),
-    // The NVRs are recorders (counted as NVRs), not devices.
-    fetchAll((from, to) => supabase.from('assets').select('id, type, name, store_id:location_id').eq('enabled', true).eq('is_recorder', false).order('id').range(from, to)),
+    // The NVRs are recorders (counted as NVRs), not devices. E-1 review M-8: enrolled Windows PCs are under Endpoints, not here.
+    fetchAll((from, to) => supabase.from('assets').select('id, type, name, store_id:location_id').eq('enabled', true).eq('is_recorder', false).neq('type', 'windows_pc').order('id').range(from, to)),
     fetchAll((from, to) => supabase.from('check_state').select('target_id, status, last_checked_at').eq('target_type', 'device').order('target_id').range(from, to)),
     // P2-5b: every recorder the person has the IT view of, with its own state (none for everybody else).
     fetchAll((from, to) => supabase.from('recorder_status').select('recorder_id, location_id, name, status, down_since, stale, monitoring_enabled').order('recorder_id').range(from, to)),

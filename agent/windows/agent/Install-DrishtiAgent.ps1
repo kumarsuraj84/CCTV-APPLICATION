@@ -3,7 +3,8 @@
   Installs and enrols the CityKart Drishti Windows agent on THIS computer (package E-1).
 
 .DESCRIPTION
-  Run once, from an elevated PowerShell (Run as administrator), in the folder that holds the agent files:
+  Run once, from an elevated PowerShell (Run as administrator), in the folder that holds the agent files. Files copied from a
+  download carry the internet mark, which RemoteSigned refuses: first run  Get-ChildItem *.ps1 | Unblock-File  in that folder.
     powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-DrishtiAgent.ps1 -ServerUrl "https://drishti.example" -EnrolmentToken "dke1_..."
   The Endpoints page shows this exact command with a new single-use token. What it does:
     1. Checks the arguments: an HTTPS server address (plain http only for a development server with -AllowInsecureDevHttp)
@@ -31,6 +32,9 @@
 .PARAMETER EnrolmentToken
   The single-use token from the Endpoints page (dke1_...). Valid for at most 7 days.
 
+.PARAMETER EnrolmentTokenFile
+  Instead of -EnrolmentToken: a file that holds the token (keeps it out of the PowerShell history and the process audit).
+
 .PARAMETER LocationCode
   Optional: the location code you expect; enrolment is refused if the token is for another location.
 
@@ -46,7 +50,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)][string]$ServerUrl,
-    [Parameter(Mandatory = $true)][string]$EnrolmentToken,
+    [string]$EnrolmentToken,
+    [string]$EnrolmentTokenFile,
     [string]$LocationCode,
     [switch]$AllowInsecureDevHttp,
     [string]$InstallDir = (Join-Path $env:ProgramFiles 'Drishti\Agent'),
@@ -61,6 +66,7 @@ $ProgressPreference = 'SilentlyContinue'
 $TaskPath = '\Drishti\'
 $TaskName = 'DrishtiAgent'
 $Files = @('Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Collect-DrishtiInventory.ps1', 'Uninstall-DrishtiAgent.ps1')
+$Orphaned = ' The token is used up and the server lists this computer: revoke it on the Endpoints page, run Uninstall-DrishtiAgent.ps1, and install again with a new token.'
 
 function Stop-DrishtiInstall {
     param([string]$Message)
@@ -75,8 +81,16 @@ if (-not (Test-DrishtiIsAdministrator)) {
 }
 $urlProblem = Test-DrishtiServerUrl -Url $ServerUrl -AllowInsecureDevHttp:$AllowInsecureDevHttp
 if ($urlProblem) { Stop-DrishtiInstall $urlProblem }
+# Review M-6: the token may come from a file instead of the command line (which can end up in the PowerShell history and in the
+# process-creation audit). It is single use and valid for at most 7 days either way.
+if ($EnrolmentTokenFile) {
+    if ($EnrolmentToken) { Stop-DrishtiInstall 'give the token or the token file, not both.' }
+    if (-not (Test-Path -LiteralPath $EnrolmentTokenFile -PathType Leaf)) { Stop-DrishtiInstall 'the token file does not exist.' }
+    $EnrolmentToken = ([System.IO.File]::ReadAllText($EnrolmentTokenFile)).Trim()
+}
+if (-not $EnrolmentToken) { Stop-DrishtiInstall 'give the enrolment token (-EnrolmentToken or -EnrolmentTokenFile).' }
 if ($EnrolmentToken -notmatch '^dke1_[A-Za-z0-9_-]{43}$') { Stop-DrishtiInstall 'the enrolment token is not in the expected form (dke1_ and 43 characters). Copy it again from the Endpoints page.' }
-if ($LocationCode -and $LocationCode -notmatch '^[A-Za-z0-9_-]{1,32}$') { Stop-DrishtiInstall 'the location code is not valid.' }
+if ($LocationCode -and $LocationCode -notmatch '^[A-Za-z0-9_-]{1,50}$') { Stop-DrishtiInstall 'the location code is not valid.' }
 if (-not $InstallDir.TrimEnd('\').EndsWith('Drishti\Agent') -or -not $DataRoot.TrimEnd('\').EndsWith('Drishti\Agent')) {
     Stop-DrishtiInstall 'the install and data folders must end in Drishti\Agent.'
 }
@@ -91,16 +105,32 @@ foreach ($f in $Files) {
 }
 
 $existing = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existing -or (Test-Path -LiteralPath (Join-Path $DataRoot 'credential.bin'))) {
-    Stop-DrishtiInstall 'the Drishti agent is already installed on this computer. Run Uninstall-DrishtiAgent.ps1 first (and revoke the old entry on the Endpoints page).'
+if ($existing -or (Test-Path -LiteralPath (Join-Path $DataRoot 'credential.bin')) -or (Test-Path -LiteralPath (Join-Path $DataRoot 'config.json'))) {
+    Stop-DrishtiInstall 'the Drishti agent is (or was partly) installed on this computer. Run Uninstall-DrishtiAgent.ps1 first (and revoke the old entry on the Endpoints page).'
 }
 
 $paths = Get-DrishtiAgentPaths -DataRoot $DataRoot
+$dataParent = Split-Path $DataRoot -Parent
+$installParent = Split-Path $InstallDir -Parent
 
-# 1. Folders, each locked before anything goes in.
-New-DrishtiPrivateFolder -Path $InstallDir -UsersRead
+# Fix round 1 (review I-2): every folder of the agent that already exists must be ours (owned by SYSTEM or the Administrators, writable
+# by nobody else, no junction or link). A standard user may create folders in C:\ProgramData: such a folder is refused, never reused.
+$problems = @()
+foreach ($d in @($dataParent, $DataRoot, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $installParent, $InstallDir)) {
+    $p = Get-DrishtiFolderProblem -Path $d
+    if ($p) { $problems += $p }
+}
+if ($problems.Count -gt 0) {
+    Stop-DrishtiInstall ('a folder of the agent already exists and is not safe to use: ' + ($problems -join '; ') + '. Remove it as an administrator (check who made it), then run this again.')
+}
+
+# 1. Folders, each locked before anything goes in: the Drishti parents too (owner Administrators; SYSTEM and Administrators only, the
+#    program folders readable by Users).
+New-DrishtiPrivateFolder -Path $dataParent
 New-DrishtiPrivateFolder -Path $DataRoot
 foreach ($d in @($paths.Outbox, $paths.Work, $paths.Logs)) { New-DrishtiPrivateFolder -Path $d }
+New-DrishtiPrivateFolder -Path $installParent -UsersRead
+New-DrishtiPrivateFolder -Path $InstallDir -UsersRead
 
 # 2. The scripts.
 foreach ($f in $Files) {
@@ -139,15 +169,18 @@ if ($PSCmdlet.ShouldProcess($ServerUrl, 'Enrol this computer (uses up the token)
         }
         Stop-DrishtiInstall $why
     }
-    $a = $r.Body | ConvertFrom-Json
-    try { Assert-DrishtiTransport -Url $ServerUrl -Environment ([string]$a.environment) }
-    catch { Stop-DrishtiInstall ($_.Exception.Message + ' The token is used up: revoke this computer on the Endpoints page and make a new token.') }
-    Save-DrishtiCredential -Path $paths.Credential -EndpointId ([string]$a.endpoint_id) -Secret ([string]$a.secret) -Generation ([int]$a.credential_generation)
-    $a = $null
-    $cfg = [ordered]@{ server_url = $ServerUrl.TrimEnd('/'); allow_insecure_dev_http = [bool]$AllowInsecureDevHttp; environment = 'development' }
-    if ($r.Body -match '"environment":"production"') { $cfg['environment'] = 'production' }
-    Write-DrishtiFileAtomic -Path $paths.Config -Text ($cfg | ConvertTo-Json -Compress)
-    Set-DrishtiPrivateAcl -Path $paths.Config -Confirm:$false
+    # Review M-7: from here on the token is used up; any failure says so and what to do.
+    try {
+        $a = $r.Body | ConvertFrom-Json
+        Assert-DrishtiTransport -Url $ServerUrl -Environment ([string]$a.environment)
+        Save-DrishtiCredential -Path $paths.Credential -EndpointId ([string]$a.endpoint_id) -Secret ([string]$a.secret) -Generation ([int]$a.credential_generation)
+        $a = $null
+        $cfg = [ordered]@{ server_url = $ServerUrl.TrimEnd('/'); allow_insecure_dev_http = [bool]$AllowInsecureDevHttp; environment = 'development' }
+        if ($r.Body -match '"environment":"production"') { $cfg['environment'] = 'production' }
+        Write-DrishtiFileAtomic -Path $paths.Config -Text ($cfg | ConvertTo-Json -Compress)
+        Set-DrishtiPrivateAcl -Path $paths.Config -Confirm:$false
+    }
+    catch { Stop-DrishtiInstall ($_.Exception.Message + $Orphaned) }
     $r = $null
 }
 
@@ -155,13 +188,16 @@ if ($PSCmdlet.ShouldProcess($ServerUrl, 'Enrol this computer (uses up the token)
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $arg = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + (Join-Path $InstallDir 'Drishti-Agent.ps1') + '"'
 if ($PSCmdlet.ShouldProcess($TaskPath + $TaskName, 'Register the scheduled task (SYSTEM, at start-up, restart on failure)')) {
-    $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $InstallDir
-    $boot = New-ScheduledTaskTrigger -AtStartup
-    $again = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5)
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $action -Trigger @($boot, $again) -Settings $settings -Principal $principal -Description 'CityKart Drishti agent: read-only check-in with the Drishti server.' | Out-Null
-    Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    try {
+        $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $InstallDir
+        $boot = New-ScheduledTaskTrigger -AtStartup
+        $again = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5)
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $action -Trigger @($boot, $again) -Settings $settings -Principal $principal -Description 'CityKart Drishti agent: read-only check-in with the Drishti server.' | Out-Null
+        Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    }
+    catch { Stop-DrishtiInstall ('the scheduled task could not be registered (' + $_.Exception.Message + ').' + $Orphaned) }
 }
 
 if ($dryRun) { Write-Output 'Dry run finished: nothing was changed.' }

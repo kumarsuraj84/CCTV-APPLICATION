@@ -647,14 +647,14 @@ isOneToOne: false
                   ]
                 },"endpoint_credentials": {
                   Row: {
-                    "confirmed_at": string | null,"created_at": string,"endpoint_id": string,"generation": number,"grace_until": string | null,"id": string,"org_id": string,"retired_at": string | null,"revoke_reason": string | null,"revoked_at": string | null,"secret_hash": string,"status": string
+                    "confirmed_at": string | null,"created_at": string,"endpoint_id": string,"generation": number,"grace_until": string | null,"id": string,"org_id": string,"retired_at": string | null,"revoke_reason": string | null,"revoked_at": string | null,"revoked_presented_at": string | null,"secret_hash": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id": string,"generation": number,"grace_until"?: string | null,"id"?: string,"org_id": string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"secret_hash": string,"status": string
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id": string,"generation": number,"grace_until"?: string | null,"id"?: string,"org_id": string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"secret_hash": string,"status": string
                   }
                   Update: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id"?: string,"generation"?: number,"grace_until"?: string | null,"id"?: string,"org_id"?: string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"secret_hash"?: string,"status"?: string
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id"?: string,"generation"?: number,"grace_until"?: string | null,"id"?: string,"org_id"?: string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"secret_hash"?: string,"status"?: string
                   }
                   Relationships: [
                     {

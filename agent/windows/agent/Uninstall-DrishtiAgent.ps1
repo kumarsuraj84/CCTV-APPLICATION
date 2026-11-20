@@ -50,6 +50,17 @@ if ($task) {
     }
 }
 
+# Review M-7: the Task Scheduler folder \Drishti\ goes too when nothing else is in it.
+if ($PSCmdlet.ShouldProcess($TaskPath, 'Delete the empty Task Scheduler folder')) {
+    try {
+        $svc = New-Object -ComObject 'Schedule.Service'
+        $svc.Connect()
+        $folder = $svc.GetFolder($TaskPath.TrimEnd('\'))
+        if ($folder.GetTasks(1).Count -eq 0 -and $folder.GetFolders(0).Count -eq 0) { $svc.GetFolder('\').DeleteFolder('Drishti', 0) }
+    }
+    catch { }
+}
+
 # The agent process may still be finishing its current wait: give it a moment after the task stopped it.
 if (-not $dryRun) { Start-Sleep -Seconds 2 }
 

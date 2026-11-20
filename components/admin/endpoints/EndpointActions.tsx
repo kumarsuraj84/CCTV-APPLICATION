@@ -25,7 +25,9 @@ export function EndpointActions({ endpointId, name, revoked }: { endpointId: str
     })
   if (mode === 'rotate') {
     return (
-      <span className="inline-flex flex-wrap gap-1">
+      <span className="inline-flex flex-wrap items-center gap-1">
+        {/* Review M-2: rotation is routine care, not the answer to a copied credential (whoever uses the new one first keeps it). */}
+        <span className="text-xs text-muted-foreground">Suspect a copy of its credential? Revoke it and enrol it again instead.</span>
         <Button size="sm" disabled={pending} aria-label={`Yes, rotate the credential of ${name}`}
           onClick={() => run(() => rotateEndpointCredentialAction(endpointId), 'A new credential is sent at the next check-in.')}>Yes, rotate</Button>
         <Button size="sm" variant="ghost" onClick={() => setMode('idle')} aria-label={`Cancel: ${name}`}>Cancel</Button>

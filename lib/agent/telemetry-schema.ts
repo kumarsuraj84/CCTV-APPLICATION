@@ -10,9 +10,15 @@ const str = z.string().max(256)
 const nstr = z.string().max(256).nullable()
 const strlist = z.array(z.string().max(256)).max(16)
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
-const utc = z.string().regex(UTC)
+// E-1 fix round 1 (review I-1, M-3): stricter than the JSON schema on purpose: the time must be a real calendar time (2026-02-30 or
+// 25:00 pass the pattern but not this), so the database's timestamp cast can never fail on a document the route accepted.
+export const isRealUtc = (s: string): boolean => {
+  const t = Date.parse(s)
+  return Number.isFinite(t) && new Date(t).toISOString().replace('.000Z', 'Z') === s
+}
+const utc = z.string().regex(UTC).refine(isRealUtc)
 const nutc = utc.nullable()
-const ndate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable()
+const ndate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => isRealUtc(`${s}T00:00:00Z`)).nullable()
 const int = z.number().int()
 const nonNegInt = int.min(0)
 const pct = z.number().min(0).max(100)

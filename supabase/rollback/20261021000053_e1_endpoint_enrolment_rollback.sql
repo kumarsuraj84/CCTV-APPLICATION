@@ -5,7 +5,10 @@
 -- rows, puts back verbatim privilege_violations() of 0051 and service_role_grants() of 0035, and removes the role agent_service.
 -- NOT undone: the enum value 'windows_pc' of device_type (enum values cannot be removed; harmless, nothing else uses it) and the assets
 -- rows of enrolled PCs (shared inventory: they stay, as history, with type windows_pc; archive them with the audited archive if wanted)
--- and their admin_audit_log rows (append-only).
+-- and their admin_audit_log rows (append-only). Review M-11: those windows_pc rows stay in assets; with the application code rolled
+-- back too (its filters lib/queries/inventory.ts and lib/queries/status.ts leave windows_pc out) they would show again on the Device
+-- Dashboard, Home and the location pages as devices without an address: archive them first if that is not wanted.
+-- Roll back 20261021000054_e1_review_fixes.sql first.
 -- BEFORE running it: stop the web app's agent routes (roll the application code back with it) and remove SUPABASE_AGENT_SERVICE_KEY.
 -- Every enrolled PC then fails its check-in (it keeps its outbox, bounded, and retries with back-off) until it is enrolled again.
 

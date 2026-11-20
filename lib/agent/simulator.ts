@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { AGENT_PROTOCOL, bearerOf, documentHash, type CheckinResponse, type EnrolResponse } from '@/lib/agent/protocol'
+import { AGENT_PROTOCOL, bearerOf, documentHash, fitDocument, type CheckinResponse, type EnrolResponse } from '@/lib/agent/protocol'
 import type { TelemetryDocument } from '@/lib/agent/telemetry-schema'
 
 // E-1 brief item 7: a TypeScript stand-in for the Windows agent (agent/windows/agent/Drishti-Agent.ps1) that speaks exactly the same
@@ -112,16 +112,18 @@ export class AgentSimulator {
   }
 
   /** Journals one check-in (with an optional document) in the outbox, then sends the outbox oldest first. */
-  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health' } = {}): Promise<SendResult[]> {
+  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean } = {}): Promise<SendResult[]> {
     this.queue(o)
     return this.flush()
   }
 
   /** Journals a check-in without sending (an offline cycle); the outbox keeps at most maxOutbox, dropping the oldest. */
-  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health' } = {}): number {
+  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean } = {}): number {
     const seq = this.disk.nextSeq++
-    const telemetry = o.doc ? (() => {
-      const text = JSON.stringify(o.doc)
+    // As the Windows agent: a document too large to send is trimmed before it is queued (noFit: send it as it is, for the tests).
+    const doc = o.doc && !o.noFit ? fitDocument(o.doc as never).doc : o.doc
+    const telemetry = doc ? (() => {
+      const text = JSON.stringify(doc)
       return { kind: o.kind ?? 'health', sha256: documentHash(text), document: text }
     })() : undefined
     const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}) })
@@ -142,8 +144,8 @@ export class AgentSimulator {
         break
       }
       out.push({ ...r, seq: next.seq })
-      // 400: this check-in can never be accepted (a bad document): drop it so it cannot block the rest (the real agent logs it).
-      if (r.status === 200 || r.status === 400) this.disk.outbox.shift()
+      // 400, 413, 415: this check-in can never be accepted: drop it so it cannot block the rest (the real agent logs it).
+      if (r.status === 200 || r.status === 400 || r.status === 413 || r.status === 415) this.disk.outbox.shift()
       else break
     }
     return out

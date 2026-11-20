@@ -44,9 +44,9 @@ export function EnrolmentTokenForm({ locations }: { locations: { id: string; cod
       {state.token && state.command && (
         <div role="status" className="space-y-2 rounded-lg border border-amber-500 bg-amber-50 p-3 text-sm text-[#071727] dark:bg-amber-950 dark:text-amber-50">
           <p className="font-medium">Copy this now: it is shown only once. It works for one computer, until {formatDateTime(state.expiresAt)}.</p>
-          <p>On the computer, open PowerShell as an administrator in the folder with the agent files and run:</p>
+          <p>On the computer, open PowerShell as an administrator in the folder with the agent files. If they came from a download, first run <code className="font-mono">Get-ChildItem *.ps1 | Unblock-File</code>. Then run:</p>
           <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-white p-2 font-mono text-xs text-[#071727] dark:bg-[#0B1220] dark:text-[#E6EAF0]" aria-label="Install command">{state.command}</pre>
-          <p className="text-xs">The token alone: <code className="break-all font-mono">{state.token}</code></p>
+          <p className="text-xs">The command line can stay in the PowerShell history: the token works once only. Or save the token in a file and use -EnrolmentTokenFile instead. The token alone: <code className="break-all font-mono">{state.token}</code></p>
         </div>
       )}
     </div>

@@ -27,7 +27,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 export type LimitName =
   | 'forgot_password' | 'change_password' | 'admin_action' | 'users_change' | 'access_preview' | 'access_apply' | 'access_keep'
   | 'hierarchy_preview' | 'camera_search' | 'check_now' | 'import_check' | 'import_apply' | 'discovery' | 'discover_all'
-  | 'connection_test' | 'merge_preview' | 'live_open' | 'playback_open' | 'playback_lookup' | 'vod_open' | 'agent_enrol' | 'agent_enrol_all' | 'agent_checkin' | 'agent_address' | 'agent_auth_failed'
+  | 'connection_test' | 'merge_preview' | 'live_open' | 'playback_open' | 'playback_lookup' | 'vod_open' | 'agent_enrol' | 'agent_checkin' | 'agent_address' | 'agent_auth_failed'
   | 'fast_stream'
 
 /**
@@ -63,12 +63,11 @@ export const LIMITS: Record<LimitName, { limit: number; windowSec: number; failC
   // P4-L2 review m-1: requests to the fast playback stream (each needs a token, itself counted as a playback opening); counted before a
   // refusal is written to the audit log, so a loop of junk tokens cannot flood it.
   fast_stream: { limit: 30, windowSec: 60, failClosed: false },
-  // E-1 (machine to server; subjects: a known client address, an endpoint id, or 'all'). An office behind one address enrols its PCs
-  // in one go (60 an hour); a device checks in every 5 minutes and sends its offline outbox on return (360 an hour, one per 10 s);
-  // every agent request of one known address together (3,000 an hour); failed credentials per address (60 in 10 minutes). Without a
-  // known address (no TRUSTED_PROXY_HOPS) only the per-device and the overall enrolment counts apply.
+  // E-1 (machine to server; subjects: a known client address or an endpoint id). An office behind one address enrols its PCs in one
+  // go (60 an hour); a device checks in every 5 minutes and sends its offline outbox on return (360 an hour, one per 10 s); every agent
+  // request of one known address together (3,000 an hour); failed credentials per address (60 in 10 minutes). Without a known address
+  // (no TRUSTED_PROXY_HOPS) only the per-device count applies (fix round 1, review I-4: no global enrolment count anybody could use up).
   agent_enrol: { limit: 60, windowSec: 3600, failClosed: true },
-  agent_enrol_all: { limit: 1000, windowSec: 3600, failClosed: true },
   agent_checkin: { limit: 360, windowSec: 3600, failClosed: true },
   agent_address: { limit: 3000, windowSec: 3600, failClosed: true },
   agent_auth_failed: { limit: 60, windowSec: 600, failClosed: true },
