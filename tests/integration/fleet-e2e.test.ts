@@ -221,7 +221,11 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       expect(row?.created_by).toBe(requester.id)
       // A person without the organisation-wide capability gets no ticket.
       expect((await call(locAdmin.client, 'fleet_upload_ticket', { p_action: 'software.install', p_sha256: sha })).error?.code).toBe('42501')
-      await operateRollout(web(), approver2.client, { id: approver2.id, orgId }, r.id, 'cancel', 'test done')
+      // Re-review 2 P-2: a rollout its requester never confirmed can still be cancelled by an administrator who may operate it; audited.
+      const cancelled = await operateRollout(web(), approver2.client, { id: approver2.id, orgId }, r.id, 'cancel', 'nobody confirmed this version')
+      expect(cancelled).toEqual({ ok: true, state: 'cancelled' })
+      const { data: cancelAudit } = await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'fleet_rollout_cancelled')
+      expect((cancelAudit ?? []).some((x) => (x.detail as { rollout_id?: string }).rollout_id === r.id)).toBe(true)
     })
 
     it('a high-risk change needs a session confirmed with the authenticator app and two approvers', async () => {

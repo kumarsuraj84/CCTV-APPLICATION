@@ -14,6 +14,7 @@ import { FakeLapsReader, lapsEligibility, notConfiguredLaps } from '@/lib/fleet/
 import { ACTION_CAPABILITY, ACTIONS, argumentProblem, BUILT_IN, checkDefinition, checkPackageBytes, checkParams, definitionHash, MSI_REBOOT_EXIT_CODES, packageTypeOf, patternProblem, processArguments } from '@/lib/fleet/library'
 import { reconcileAnswer } from '@/lib/fleet/agent-sim'
 import { proposalProblem } from '@/lib/fleet/admin'
+import { readFileSync as readSource } from 'node:fs'
 import { FleetSigner, windowEndAfter } from '@/lib/fleet/signer-core'
 import { signerHandler } from '@/lib/fleet/signer-http'
 import { loadKeyFile, loadSigningKey } from '@/lib/fleet/signer-key'
@@ -382,7 +383,7 @@ describe('fix round: the signer refuses a plan of an older policy (review M-1); 
 // F-1 fix round 2 (re-review N-1): the web app confirms a key proposal only when it verifies in code (the database cannot verify ECDSA).
 describe('fix round 2: a key proposal is confirmed only when its rotation verifies against the active key', () => {
   const row = (k: ReturnType<typeof generateSigningKey>, generation: number, status: string, rotation: { envelope: string; signature: string; signed_by: string } | null = null) =>
-    ({ key_id: k.keyId, public_x: k.x, public_y: k.y, status, generation, created_at: '', not_after: null, confirmed_at: null, confirmed_by: null, rotation_message: rotation })
+    ({ key_id: k.keyId, public_x: k.x, public_y: k.y, status, generation, created_at: '', not_after: null, confirmed_at: null, confirmed_by: null, proposed_old_not_after: '2026-11-21T10:00:00.000Z', rotation_message: rotation })
   it('genuine rotation passes; junk signature, a stranger, a wrong generation or a mismatched id do not', () => {
     const k1 = generateSigningKey()
     const k2 = generateSigningKey()
@@ -391,6 +392,9 @@ describe('fix round 2: a key proposal is confirmed only when its rotation verifi
     const active = row(k1, 1, 'active')
     const good = rotationMessage({ ...k1, generation: 1 }, k2, now + 86_400_000, now)
     expect(proposalProblem(row(k2, 2, 'pending', good), active)).toBeNull()
+    // Re-review 2 P-4: the old key's end given to the database must be the signed one (not stretched to 30 days).
+    expect(proposalProblem({ ...row(k2, 2, 'pending', good), proposed_old_not_after: '2026-12-19T10:00:00.000Z' }, active)).toMatch(/differs from the signed one/)
+    expect(proposalProblem({ ...row(k2, 2, 'pending', good), proposed_old_not_after: null }, active)).toMatch(/differs from the signed one/)
     expect(proposalProblem(row(k2, 2, 'pending', { ...good, signature: 'A'.repeat(86) }), active)).toMatch(/does not verify/)
     const byEvil = rotationMessage({ keyId: evil.keyId, privateKey: evil.privateKey, generation: 1 }, k2, now + 86_400_000, now)
     expect(proposalProblem(row(k2, 2, 'pending', byEvil), active)).toMatch(/not signed by the active key/)
@@ -400,5 +404,15 @@ describe('fix round 2: a key proposal is confirmed only when its rotation verifi
     expect(proposalProblem({ ...row(k2, 2, 'pending', good), key_id: evil.keyId }, active)).toMatch(/key id does not match/)
     // A first key (no active key): its id must match its point; the administrator compares it with the signer's.
     expect(proposalProblem(row(k1, 1, 'pending'), null)).toBeNull()
+  })
+})
+
+// Re-review 2 P-2: a rollout waiting for approval (also one its requester never confirmed) offers Cancel on its page.
+describe('fix round 3: the rollout page offers cancel while a rollout waits for approval', () => {
+  it('the controls are not hidden for pending_approval', () => {
+    const page = readSource(path.resolve(__dirname, '../../app/(app)/admin/fleet/rollouts/[id]/page.tsx'), 'utf8')
+    const m = /\{manage && !\[([^\]]*)\]\.includes\(r\.state\) && <RolloutControls/.exec(page)
+    expect(m, 'the RolloutControls condition').not.toBeNull()
+    expect(m![1]).not.toContain('pending_approval')
   })
 })
