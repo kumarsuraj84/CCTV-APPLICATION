@@ -993,6 +993,10 @@ describe('capability access model (P2-1)', () => {
       fleet_rollout_claim: ['authenticated'],
       fleet_upload_ticket: ['authenticated'],
       fleet_check_author_aal: [],
+      // F-1 fix round 2 (20261021000060, re-review N-1 / N-3): key decisions and the confirmation read as the person; the owner's restore for nobody.
+      fleet_key_decide: ['authenticated'],
+      fleet_rollout_confirmation: ['authenticated'],
+      fleet_key_owner_restore: [],
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)
@@ -1050,6 +1054,8 @@ describe('capability access model (P2-1)', () => {
       'fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_may_view', 'fleet_visible_targets',
       // F-1 fix round 1: the requester's confirmation of a version and the upload ticket, as the person.
       'fleet_rollout_claim', 'fleet_upload_ticket',
+      // F-1 fix round 2: a signing-key decision and the requester-confirmation read, as the person.
+      'fleet_key_decide', 'fleet_rollout_confirmation',
     ])
     for (const f of data ?? []) {
       expect(f.grantees.filter((g) => g === 'anon' || g.startsWith('PUBLIC')), `${f.name}(${f.args})`).toEqual([])

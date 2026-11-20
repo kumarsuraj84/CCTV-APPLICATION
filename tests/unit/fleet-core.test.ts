@@ -13,6 +13,7 @@ import {
 import { FakeLapsReader, lapsEligibility, notConfiguredLaps } from '@/lib/fleet/laps'
 import { ACTION_CAPABILITY, ACTIONS, argumentProblem, BUILT_IN, checkDefinition, checkPackageBytes, checkParams, definitionHash, MSI_REBOOT_EXIT_CODES, packageTypeOf, patternProblem, processArguments } from '@/lib/fleet/library'
 import { reconcileAnswer } from '@/lib/fleet/agent-sim'
+import { proposalProblem } from '@/lib/fleet/admin'
 import { FleetSigner, windowEndAfter } from '@/lib/fleet/signer-core'
 import { signerHandler } from '@/lib/fleet/signer-http'
 import { loadKeyFile, loadSigningKey } from '@/lib/fleet/signer-key'
@@ -375,5 +376,29 @@ describe('fix round: the signer refuses a plan of an older policy (review M-1); 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+// F-1 fix round 2 (re-review N-1): the web app confirms a key proposal only when it verifies in code (the database cannot verify ECDSA).
+describe('fix round 2: a key proposal is confirmed only when its rotation verifies against the active key', () => {
+  const row = (k: ReturnType<typeof generateSigningKey>, generation: number, status: string, rotation: { envelope: string; signature: string; signed_by: string } | null = null) =>
+    ({ key_id: k.keyId, public_x: k.x, public_y: k.y, status, generation, created_at: '', not_after: null, confirmed_at: null, confirmed_by: null, rotation_message: rotation })
+  it('genuine rotation passes; junk signature, a stranger, a wrong generation or a mismatched id do not', () => {
+    const k1 = generateSigningKey()
+    const k2 = generateSigningKey()
+    const evil = generateSigningKey()
+    const now = Date.parse('2026-11-20T10:00:00Z')
+    const active = row(k1, 1, 'active')
+    const good = rotationMessage({ ...k1, generation: 1 }, k2, now + 86_400_000, now)
+    expect(proposalProblem(row(k2, 2, 'pending', good), active)).toBeNull()
+    expect(proposalProblem(row(k2, 2, 'pending', { ...good, signature: 'A'.repeat(86) }), active)).toMatch(/does not verify/)
+    const byEvil = rotationMessage({ keyId: evil.keyId, privateKey: evil.privateKey, generation: 1 }, k2, now + 86_400_000, now)
+    expect(proposalProblem(row(k2, 2, 'pending', byEvil), active)).toMatch(/not signed by the active key/)
+    // The text of a genuine rotation re-used for another key, or another generation.
+    expect(proposalProblem(row(evil, 2, 'pending', good), active)).toMatch(/does not introduce this key/)
+    expect(proposalProblem(row(k2, 3, 'pending', good), active)).toMatch(/does not introduce this key/)
+    expect(proposalProblem({ ...row(k2, 2, 'pending', good), key_id: evil.keyId }, active)).toMatch(/key id does not match/)
+    // A first key (no active key): its id must match its point; the administrator compares it with the signer's.
+    expect(proposalProblem(row(k1, 1, 'pending'), null)).toBeNull()
   })
 })

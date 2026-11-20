@@ -5,7 +5,7 @@ import { AgentSimulator } from '@/lib/agent/simulator'
 import { FleetPC } from '@/lib/fleet/agent-sim'
 import type { Actor } from '@/lib/fleet/admin'
 import { cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
-import { approvedArtifact, approvedRollout, fleetClient, rolloutInput, rolloutState, testSigner, testWorker, transport } from '../helpers/fleet-world'
+import { approvedArtifact, approvedRollout, confirmKey, fleetClient, rolloutInput, rolloutState, testSigner, testWorker, transport } from '../helpers/fleet-world'
 
 // F-1 brief: bounded performance with 500 simulated endpoints. One rollout to 500 computers in 10 locations (canary of 5, batches of
 // 100, 100 at a time), driven by the real worker cycle (monitor_worker), the real signer code and the real check-in route, until every
@@ -31,10 +31,11 @@ describe(`F-1 performance: one rollout to ${N} simulated computers`, () => {
     orgId = await createOrg()
     requester = await createUser(orgId, 'admin')
     approver = await createUser(orgId, 'admin')
-    for (const u of [requester, approver]) await grant(orgId, u.id, ['it.software.manage', 'admin.inventory', 'it.inventory.view'], ORG_SCOPE)
+    for (const u of [requester, approver]) await grant(orgId, u.id, ['it.software.manage', 'it.script.run', 'admin.inventory', 'it.inventory.view'], ORG_SCOPE)
     actor = { id: requester.id, orgId }
     const sig = await testSigner()
     expect((await sig.signer.publish(orgId)).ok).toBe(true)
+    await confirmKey(approver, orgId, sig.key.keyId)
     ;(globalThis as Record<string, unknown>).__fleetPerfSigner = sig
     const locations = await Promise.all(Array.from({ length: 10 }, () => createLocation(orgId)))
     for (let i = 0; i < N; i += 25) {

@@ -2,14 +2,15 @@
 // fleet_signer, a key made for the test), the real worker cycle (monitor_worker role, a fenced worker lease of its own), the real web
 // administration code (app_web for the store, the person's own client for every decision) against the local database, and simulated
 // Windows computers (lib/agent/simulator.ts + lib/fleet/agent-sim.ts). Synthetic data in test organisations only.
-import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { createHmac, randomUUID } from 'node:crypto'
 import { expect } from 'vitest'
 import { createEnrolmentToken } from '@/lib/agent/admin'
 import type { EnrolResponse } from '@/lib/agent/protocol'
 import { asAgentDb, handleArtifact, handleCheckin, handleEnrol, type AgentDeps } from '@/lib/agent/service'
 import { AgentSimulator, type Transport } from '@/lib/agent/simulator'
 import { FleetPC, type Behaviour } from '@/lib/fleet/agent-sim'
-import { createRollout, decideRollout, reviewArtifact, uploadArtifact, type Actor, type RolloutInput } from '@/lib/fleet/admin'
+import { createRollout, decideRollout, decideSigningKey, reviewArtifact, uploadArtifact, type Actor, type RolloutInput } from '@/lib/fleet/admin'
 import { generateSigningKey } from '@/lib/fleet/envelope'
 import { FleetSigner, type SignerDb } from '@/lib/fleet/signer-core'
 import { directSignerClient, type SignerClient } from '@/lib/fleet/signer-http'
@@ -18,7 +19,7 @@ import type { Clock } from '@/lib/jobs/engine-deps'
 import { adminClient, type TestUser } from '../setup/fixtures'
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
-import { serviceClient, serviceKey, TEST_FIXTURE_HEADERS, type ServiceRole } from '../setup/service-keys'
+import { localJwtSecret, serviceClient, serviceKey, TEST_FIXTURE_HEADERS, type ServiceRole } from '../setup/service-keys'
 import { keepAliveFetch } from './keepalive-fetch'
 
 /** A service-role client over kept-alive connections (the fleet tests make many calls; see keepalive-fetch.ts). One per role. */
@@ -58,6 +59,43 @@ export class WorkerClock implements Clock {
   reset(): void {
     this.offset = 0
   }
+}
+
+/**
+ * A client for a test person in a session confirmed with the authenticator app (aal2, a sign-in now): a short-lived JWT signed with
+ * the LOCAL stack's secret, as the integration tests already do for the service roles. Test people only.
+ */
+export function aal2Client(user: TestUser): ReturnType<typeof serviceClient> {
+  const now = Math.floor(Date.now() / 1000)
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
+  const head = b64({ alg: 'HS256', typ: 'JWT' })
+  const body = b64({
+    aud: 'authenticated', iat: now, exp: now + 600, sub: user.id, email: user.email, role: 'authenticated', aal: 'aal2',
+    amr: [{ method: 'password', timestamp: now }, { method: 'totp', timestamp: now }], session_id: randomUUID(), is_anonymous: false,
+  })
+  const jwt = `${head}.${body}.${createHmac('sha256', localJwtSecret()).update(`${head}.${body}`).digest('base64url')}`
+  return createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: keepAliveFetch, headers: { Authorization: `Bearer ${jwt}` } },
+  })
+}
+
+/** An administrator (holding it.script.run for the organisation) confirms a proposed signing key as the person (aal2). */
+export async function confirmKey(admin: TestUser, orgId: string, keyId: string): Promise<void> {
+  const r = await decideSigningKey(aal2Client(admin), orgId, keyId, 'confirm')
+  if (!r.ok) throw new Error(`confirm ${keyId}: ${r.error}`)
+}
+
+/** psql as the database OWNER (break-glass functions no API role may call), local stack only. */
+export function ownerSql(sql: string): Promise<{ code: number | null; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const p = spawn('docker', ['exec', '-i', process.env.SUPABASE_DB_CONTAINER ?? 'supabase_db_cctv_hub', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-q', '-At', '-f', '-'])
+    let out = ''
+    let err = ''
+    p.stdout.on('data', (d) => (out += String(d)))
+    p.stderr.on('data', (d) => (err += String(d)))
+    p.on('close', (c) => resolve({ code: c, out, err }))
+    p.stdin.end(sql)
+  })
 }
 
 /** A real signer with a key made for this test and its database role fleet_signer; publish(orgId) before computers enrol. */

@@ -228,6 +228,8 @@ const MUST_BE_GUARDED = [
   'lib/actions/admin/fleet.ts#uploadFleetArtifactAction', 'lib/actions/admin/fleet.ts#reviewFleetArtifactAction', 'lib/actions/admin/fleet.ts#archiveFleetArtifactAction',
   'lib/actions/admin/fleet.ts#previewFleetRolloutAction', 'lib/actions/admin/fleet.ts#createFleetRolloutAction', 'lib/actions/admin/fleet.ts#decideFleetRolloutAction',
   'lib/actions/admin/fleet.ts#operateFleetRolloutAction', 'lib/actions/admin/fleet.ts#resolveFleetJobAction',
+  // F-1 fix round 2: the requester's confirmation again, and the administrator's decision about a signing-key proposal.
+  'lib/actions/admin/fleet.ts#confirmFleetRolloutAction', 'lib/actions/admin/fleet.ts#decideFleetKeyAction',
 ]
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])

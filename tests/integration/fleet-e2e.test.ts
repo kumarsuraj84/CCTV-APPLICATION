@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FleetPC } from '@/lib/fleet/agent-sim'
-import { createRollout, decideRollout, operateRollout, previewTargets, webStore, type Actor } from '@/lib/fleet/admin'
+import { confirmRollout, createRollout, decideRollout, decideSigningKey, operateRollout, previewTargets, rolloutConfirmation, webStore, type Actor } from '@/lib/fleet/admin'
+import { canonicalize } from '@/lib/jobs/canonical'
 import { checkEnvelope, COMMAND_DOMAIN, generateSigningKey, revocationMessage, rotationMessage, signText, type CommandEnvelope } from '@/lib/fleet/envelope'
 import { FleetSigner } from '@/lib/fleet/signer-core'
 import { directSignerClient } from '@/lib/fleet/signer-http'
@@ -9,7 +10,7 @@ import { analyseEvents } from '@/lib/jobs/testing'
 import { adminClient, atLocation, cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
 import { serviceClient } from '../setup/service-keys'
 import {
-  approvedArtifact, approvedRollout, call, drive, enrolPC, fakeMsi, iso, msiDefinition, productCode, releaseWorker, rolloutInput, rolloutState, subjectOf, testSigner, testWorker, WorkerClock,
+  aal2Client, approvedArtifact, approvedRollout, call, confirmKey, drive, enrolPC, ownerSql, fakeMsi, iso, msiDefinition, productCode, releaseWorker, rolloutInput, rolloutState, subjectOf, testSigner, testWorker, WorkerClock,
 } from '../helpers/fleet-world'
 
 // F-1 (migration 20261021000058, docs/drishti/fleet-changes.md): controlled fleet changes end to end, through the REAL code paths: the
@@ -49,6 +50,8 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     actor = { id: requester.id, orgId }
     sig = await testSigner()
     expect((await sig.signer.publish(orgId)).ok).toBe(true)
+    // Fix round 2 (N-1): the signer only proposes; an administrator confirms the key as the person (aal2).
+    await confirmKey(approver, orgId, sig.key.keyId)
   })
   afterAll(async () => {
     await cleanupOrg(orgId)
@@ -91,7 +94,8 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
         else expect(f.grantees, f.name).not.toContain('agent_service')
         if (f.name.startsWith('fleet_signer_')) expect(f.grantees, f.name).toEqual(['fleet_signer'])
         else expect(f.grantees, f.name).not.toContain('fleet_signer')
-        if (['fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_rollout_claim', 'fleet_upload_ticket'].includes(f.name)) expect(f.grantees, f.name).toEqual(['authenticated'])
+        if (['fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_rollout_claim', 'fleet_upload_ticket', 'fleet_key_decide', 'fleet_rollout_confirmation'].includes(f.name)) expect(f.grantees, f.name).toEqual(['authenticated'])
+        if (f.name === 'fleet_key_owner_restore') expect(f.grantees, f.name).toEqual([])
         // Review M-3: the worker's fenced functions are the worker's alone.
         if (f.name.startsWith('fleet_worker_')) expect(f.grantees, f.name).toEqual(['monitor_worker'])
         if (f.name === 'fleet_store_lease') expect(f.grantees, f.name).toEqual(['service_role'])
@@ -550,6 +554,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const next = generateSigningKey()
       const rot = await sig.signer.rotateTo({ keyId: next.keyId, privateKey: next.privateKey, x: next.x, y: next.y }, Date.now() + 86_400_000)
       expect(rot.ok).toBe(true)
+      await confirmKey(approver, orgId, next.keyId)
       await pc.cycle()
       expect(pc.disk.keys.map((k) => k.key_id)).toContain(next.keyId)
       expect(pc.disk.keys.find((k) => k.key_id === oldKeyId)?.not_after_ms).toBeGreaterThan(Date.now())
@@ -591,13 +596,17 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     it('a retiring key can neither revoke the newer key nor rotate in another; a rotation must be the next generation', async () => {
       const org = await createOrg()
       try {
+        const keyAdmin = await createUser(org, 'admin')
+        await grant(org, keyAdmin.id, FLEET, ORG_SCOPE)
         const k1 = generateSigningKey()
         const k2 = generateSigningKey()
         const k3 = generateSigningKey()
         const db = { rpc: (fn: string, args: Record<string, unknown>) => call(serviceClient('fleet_signer'), fn, args) }
         const s1 = new FleetSigner({ db: () => db, key: { keyId: k1.keyId, privateKey: k1.privateKey, x: k1.x, y: k1.y } })
         expect((await s1.publish(org)).ok).toBe(true)
+        await confirmKey(keyAdmin, org, k1.keyId)
         expect((await s1.rotateTo({ keyId: k2.keyId, privateKey: k2.privateKey, x: k2.x, y: k2.y }, Date.now() + 86_400_000)).ok).toBe(true)
+        await confirmKey(keyAdmin, org, k2.keyId)
         const keys = async () => ((await adminClient().from('fleet_signing_keys').select('key_id, status, generation').eq('org_id', org)).data ?? []).map((k) => [k.key_id === k1.keyId ? 'k1' : k.key_id === k2.keyId ? 'k2' : 'k3', k.status, k.generation]).sort()
         expect(await keys()).toEqual([['k1', 'retiring', 1], ['k2', 'active', 2]])
         // K1 (retiring) revokes K2: refused.
@@ -614,10 +623,149 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
         expect(await s2.revoke(k1.keyId)).toEqual({ ok: true, revoked: 1 })
         // A compromise rotation K2 -> K3 revokes K2 in the same step.
         expect((await s2.rotateTo({ keyId: k3.keyId, privateKey: k3.privateKey, x: k3.x, y: k3.y }, Date.now() + 86_400_000, { revokeOld: true })).ok).toBe(true)
+        await confirmKey(keyAdmin, org, k3.keyId)
         expect(await keys()).toEqual([['k1', 'revoked', 1], ['k2', 'revoked', 2], ['k3', 'active', 3]])
       } finally {
         await cleanupOrg(org)
       }
     })
   })
+
+  // F-1 fix round 2 (re-review 1): each test below fails on 0059.
+  describe('signing keys need an administrator (re-review N-1, N-2)', () => {
+    let org: string
+    let keyAdmin: TestUser
+    let orgActor: Actor
+    let where: string
+    const signerDb = { rpc: (fn: string, args: Record<string, unknown>) => call(serviceClient('fleet_signer'), fn, args) }
+    const keyRows = async () => ((await adminClient().from('fleet_signing_keys').select('key_id, status, generation, withdrawn_at').eq('org_id', org).order('generation')).data ?? []) as { key_id: string; status: string; generation: number; withdrawn_at: string | null }[]
+    beforeAll(async () => {
+      org = await createOrg()
+      keyAdmin = await createUser(org, 'admin')
+      await grant(org, keyAdmin.id, [...FLEET, 'admin.inventory', 'it.inventory.view'], ORG_SCOPE)
+      orgActor = { id: keyAdmin.id, orgId: org }
+      where = await createLocation(org)
+    })
+    afterAll(async () => {
+      await cleanupOrg(org)
+    })
+
+    it('the signer\'s database identity alone cannot revoke or replace the active key, nor plant a key new computers trust; a forged proposal is refused and rejected', async () => {
+      const k1 = generateSigningKey()
+      const s1 = new FleetSigner({ db: () => signerDb, key: { keyId: k1.keyId, privateKey: k1.privateKey, x: k1.x, y: k1.y } })
+      expect((await s1.publish(org)).ok).toBe(true)
+      // A proposed first key signs nothing and reaches no computer until it is confirmed.
+      expect((await keyRows()).map((k) => k.status)).toEqual(['pending'])
+      const early = await enrolPC(web(), orgActor, where)
+      expect(early.disk.keys).toEqual([])
+      // Deciding needs the person in an MFA session: not the signer, not a password-only session.
+      expect((await call(serviceClient('fleet_signer'), 'fleet_key_decide', { p_key_id: k1.keyId, p_decision: 'confirm' })).error?.code).toMatch(/^(42501|PGRST202)$/)
+      expect((await call(keyAdmin.client, 'fleet_key_decide', { p_key_id: k1.keyId, p_decision: 'confirm' })).error?.message).toMatch(/authenticator app/)
+      await confirmKey(keyAdmin, org, k1.keyId)
+      // The attack of N-1: with ONLY the signer's database key, a "compromise rotation" to the attacker's key with a junk signature.
+      const evil = generateSigningKey()
+      const text = canonicalize({ v: 1, type: 'key_rotation', new_key: { key_id: evil.keyId, x: evil.x, y: evil.y, generation: 2 }, old_key_id: k1.keyId,
+        old_key_not_after: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z'), revoke_old: true, issued_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), nonce: 'x' })
+      const forged = await call(serviceClient('fleet_signer'), 'fleet_signer_key_publish', {
+        p_org: org, p_key_id: evil.keyId, p_x: evil.x, p_y: evil.y, p_rotation: { envelope: text, signature: 'A'.repeat(86), signed_by: k1.keyId },
+        p_old_not_after: new Date(Date.now() + 86_400_000).toISOString(),
+      })
+      expect(forged.error).toBeNull()
+      // Nothing changed for the real key: still active and signing; the forged key is only a proposal.
+      expect((await keyRows()).map((k) => [k.key_id === k1.keyId ? 'k1' : 'evil', k.status])).toEqual([['k1', 'active'], ['evil', 'pending']])
+      // The signer's identity cannot revoke the active key either (the forged key is not active; the active key is never a target).
+      const rev = revocationMessage(k1.keyId, { keyId: evil.keyId, privateKey: evil.privateKey }, Date.now())
+      expect((await call(serviceClient('fleet_signer'), 'fleet_signer_key_revoke', { p_org: org, p_key_id: k1.keyId, p_message: { envelope: rev.envelope, signature: rev.signature, signed_by: rev.signed_by } })).error?.code).toBe('42501')
+      // A newly enrolled computer trusts the real key only; the forged rotation is never delivered.
+      const fresh = await enrolPC(web(), orgActor, where)
+      expect(fresh.disk.keys.map((k) => k.key_id)).toEqual([k1.keyId])
+      await fresh.cycle()
+      expect(fresh.disk.keys.map((k) => k.key_id)).toEqual([k1.keyId])
+      // The administrator cannot confirm it (its signature does not verify with the active key) and rejects it.
+      const tryConfirm = await decideSigningKey(aal2Client(keyAdmin), org, evil.keyId, 'confirm')
+      expect(tryConfirm.ok).toBe(false)
+      if (!tryConfirm.ok) expect(tryConfirm.error).toMatch(/does not verify/)
+      expect((await decideSigningKey(aal2Client(keyAdmin), org, evil.keyId, 'reject')).ok).toBe(true)
+      expect((await keyRows()).map((k) => k.status)).toEqual(['active', 'rejected'])
+      const { data: audit } = await adminClient().from('admin_audit_log').select('action').eq('org_id', org).in('action', ['fleet_signing_key_confirmed', 'fleet_signing_key_rejected'])
+      expect((audit ?? []).map((a) => a.action).sort()).toEqual(['fleet_signing_key_confirmed', 'fleet_signing_key_rejected'])
+    })
+
+    it('a computer that missed rotations catches up through the whole confirmed chain, also after a later compromise rotation; the owner restore is the owner\'s alone', async () => {
+      const org2 = await createOrg()
+      try {
+        const adm2 = await createUser(org2, 'admin')
+        await grant(org2, adm2.id, [...FLEET, 'admin.inventory', 'it.inventory.view'], ORG_SCOPE)
+        const loc2 = await createLocation(org2)
+        const a = generateSigningKey()
+        const b = generateSigningKey()
+        const c = generateSigningKey()
+        const sa = new FleetSigner({ db: () => signerDb, key: { keyId: a.keyId, privateKey: a.privateKey, x: a.x, y: a.y } })
+        expect((await sa.publish(org2)).ok).toBe(true)
+        await confirmKey(adm2, org2, a.keyId)
+        const off = await enrolPC(web(), { id: adm2.id, orgId: org2 }, loc2)
+        await off.cycle()
+        expect(off.disk.keys.map((k) => k.key_id)).toEqual([a.keyId])
+        // The computer is off while A -> B (normal) and B -> C (compromise: B revoked) happen.
+        expect((await sa.rotateTo({ keyId: b.keyId, privateKey: b.privateKey, x: b.x, y: b.y }, Date.now() + 86_400_000)).ok).toBe(true)
+        await confirmKey(adm2, org2, b.keyId)
+        const sb = new FleetSigner({ db: () => signerDb, key: { keyId: b.keyId, privateKey: b.privateKey, x: b.x, y: b.y } })
+        expect((await sb.rotateTo({ keyId: c.keyId, privateKey: c.privateKey, x: c.x, y: c.y }, Date.now() + 86_400_000, { revokeOld: true })).ok).toBe(true)
+        await confirmKey(adm2, org2, c.keyId)
+        // Back on: the whole chain arrives (A -> B although B is revoked now, then B -> C revoking B).
+        await off.cycle()
+        const held = Object.fromEntries(off.disk.keys.map((k) => [k.key_id === a.keyId ? 'a' : k.key_id === b.keyId ? 'b' : 'c', { gen: k.generation, revoked: k.revoked, retiring: k.not_after_ms !== null }]))
+        expect(held).toEqual({ a: { gen: 1, revoked: false, retiring: true }, b: { gen: 2, revoked: true, retiring: false }, c: { gen: 3, revoked: false, retiring: false } })
+        // A command signed by C passes the key and signature checks there (the made-up body is then refused as malformed).
+        const body = JSON.stringify({ v: 1, type: 'command', command_id: 'c-x', key_id: c.keyId })
+        expect(checkEnvelope({ command_id: 'c-x', key_id: c.keyId, envelope: body, signature: signText(COMMAND_DOMAIN, body, c.privateKey) }, { deviceId: 'x', keys: off.disk.keys, replay: { seen: new Map(), counter_floor: 0 }, nowMs: Date.now() })).toEqual({ ok: false, reason: 'malformed' })
+        // Break-glass: no API role may call the owner's restore; the owner (psql as postgres) restores B and withdraws C.
+        expect((await call(adminClient(), 'fleet_key_owner_restore', { p_org: org2, p_key_id: b.keyId, p_reason: 'not allowed here' })).error?.code).toMatch(/^(42501|PGRST202)$/)
+        expect((await call(aal2Client(adm2), 'fleet_key_owner_restore', { p_org: org2, p_key_id: b.keyId, p_reason: 'not allowed here' })).error?.code).toMatch(/^(42501|PGRST202)$/)
+        const restored = await ownerSql(`SELECT public.fleet_key_owner_restore('${org2}'::uuid, '${b.keyId}', 'integration test of the break-glass path');`)
+        expect(restored.code, restored.err).toBe(0)
+        const rows = ((await adminClient().from('fleet_signing_keys').select('key_id, status, withdrawn_at').eq('org_id', org2)).data ?? []) as { key_id: string; status: string; withdrawn_at: string | null }[]
+        expect(rows.find((k) => k.key_id === b.keyId)?.status).toBe('active')
+        expect(rows.find((k) => k.key_id === c.keyId)).toMatchObject({ status: 'revoked' })
+        expect(rows.find((k) => k.key_id === c.keyId)?.withdrawn_at).not.toBeNull()
+      } finally {
+        await cleanupOrg(org2)
+      }
+    })
+  })
+
+  // F-1 fix round 2 (re-review N-3): a confirmation that fails after submit leaves a visible, audited, retryable state.
+  it('a failed requester confirmation: the creation is audited, the rollout says it waits for the requester, who confirms again; then it can be approved', async () => {
+    const pc = await enrolPC(web(), actor, await place())
+    await pc.cycle()
+    const art = await approvedArtifact(web(), requester, orgId, approver)
+    // The requester's own client, with the confirmation call failing once (a transient error after submit).
+    const flaky = new Proxy(requester.client, {
+      get(t, p) {
+        if (p === 'rpc') return (fn: string, args: object) => (fn === 'fleet_rollout_claim' ? Promise.resolve({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } }) : (t.rpc as (f: string, a: object) => unknown)(fn, args))
+        return Reflect.get(t, p)
+      },
+    })
+    const c = await createRollout(web(), flaky, actor, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!] }))
+    expect(c.ok).toBe(false)
+    if (c.ok) return
+    expect(c.error).toMatch(/created, but your confirmation of it did not go through/)
+    const id = c.rolloutId!
+    const { data: created } = await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'fleet_rollout_created')
+    expect((created ?? []).some((a) => (a.detail as { rollout_id?: string }).rollout_id === id)).toBe(true)
+    // Visible to every fleet viewer; nobody can approve yet.
+    expect(await rolloutConfirmation(approver.client, id)).toMatchObject({ requested_by: requester.id, confirmed: false })
+    const subject = await subjectOf(orgId, id)
+    expect((await decideRollout(web(), approver.client, { id: approver.id, orgId }, id, { decision: 'approve', subject, acknowledged: true, note: null })).ok).toBe(false)
+    // Someone else cannot confirm it for the requester; the requester can, and it is audited.
+    expect((await confirmRollout(approver.client, id)).ok).toBe(false)
+    expect((await confirmRollout(requester.client, id)).ok).toBe(true)
+    expect(await rolloutConfirmation(approver.client, id)).toMatchObject({ confirmed: true })
+    const { data: conf } = await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'fleet_rollout_confirmed')
+    expect((conf ?? []).some((a) => (a.detail as { rollout_id?: string }).rollout_id === id)).toBe(true)
+    const d = await decideRollout(web(), approver.client, { id: approver.id, orgId }, id, { decision: 'approve', subject, acknowledged: true, note: null })
+    expect(d.ok).toBe(true)
+    await operateRollout(web(), requester.client, actor, id, 'cancel', 'test done')
+  })
+
 })
