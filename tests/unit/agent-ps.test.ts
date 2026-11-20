@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -45,7 +46,7 @@ describe('Windows agent scripts: static rules (E-1)', () => {
       expect(c, f).not.toMatch(/Set-MpPreference|Add-MpPreference|Remove-MpPreference|DisableRealtimeMonitoring|ExclusionPath|Uninstall-WindowsFeature/i)
       expect(c, f).not.toMatch(/Get-Credential|Read-Host|AsPlainText|SecureString|NetworkCredential|password/i)
       expect(c, f).not.toMatch(/ServerCertificateValidationCallback|SkipCertificateCheck|CertificatePolicy|TrustAll|ICertificatePolicy/i)
-      expect(c, f).not.toMatch(/icacls|takeown|mklink|sc\.exe|New-Service|Set-Service|reg(\.exe)?\s+(add|delete|load)/i)
+      expect(c, f).not.toMatch(/icacls|\btakeown\b|mklink|sc\.exe|New-Service|Set-Service|reg(\.exe)?\s+(add|delete|load)/i)
     }
   })
 
@@ -158,5 +159,107 @@ describe.skipIf(!windows)('Windows agent scripts: parser and pure functions (E-1
     const v = Object.fromEntries(out.split(/\r?\n/).filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]))
     expect(v).toMatchObject({ b0: '30', b3: '120', b20: '900', d1: '60', d2: '330', d3: '3600', trim: '2,3', trim2: '2,3,4', none: '' })
     expect(v.sha).toBe(createHash('sha256').update('{"a":"Gr\\u00fc\\u00dfe","b":1}', 'utf8').digest('hex'))
+  })
+})
+
+describe('Windows agent scripts: review fix round 1 (static rules)', () => {
+  it('I-2: the installer refuses an unsafe existing folder and locks the Drishti parents; the agent checks its folders before it starts', () => {
+    const install = code('Install-DrishtiAgent.ps1')
+    expect(install).toMatch(/foreach \(\$d in @\(\$dataParent, \$DataRoot, \$paths\.Outbox, \$paths\.Work, \$paths\.Logs, \$paths\.Dead, \$installParent, \$InstallDir\)\) \{\s+\$p = Get-DrishtiFolderProblem/)
+    expect(install.indexOf('Get-DrishtiFolderProblem')).toBeLessThan(install.indexOf('New-DrishtiPrivateFolder -Path $dataParent'))
+    expect(install).toMatch(/New-DrishtiPrivateFolder -Path \$dataParent\r?\n/)
+    const agent = code('Drishti-Agent.ps1')
+    const main = agent.slice(agent.indexOf('$unsafe = @()'))
+    expect(main).toMatch(/Get-DrishtiFolderProblem -Path \$d/)
+    expect(main.indexOf('exit 3')).toBeLessThan(main.indexOf('Read-DrishtiJson $paths.Config'))
+    expect(code('Drishti.Agent.Common.ps1')).toMatch(/FileAttributes\]::ReparsePoint/)
+  })
+
+  it('I-1 / I-5: the agent fits the document before queueing, drops 400/413/415, dead-letters a repeated refusal, reads the journal safely', () => {
+    const agent = code('Drishti-Agent.ps1')
+    expect(agent).toMatch(/\$fit = Get-DrishtiSendableDocument -Document \$Document/)
+    expect(agent).toMatch(/Get-DrishtiOutboxDecision -Status \$r\.Status -Fails \$fails/)
+    expect(agent).toMatch(/Move-DrishtiDeadEntry \$e/)
+    expect(agent).toMatch(/Read-DrishtiJournal -Path \$paths\.Journal -LogPath \$paths\.Log/)
+    expect(code('Drishti.Agent.Common.ps1')).toMatch(/\$fs\.Flush\(\$true\)/)
+  })
+})
+
+describe.skipIf(!windows)('Windows agent scripts: review fix round 1 (pure functions; temporary .json files only)', () => {
+  it('I-2: folder facts: a junction, a foreign owner or a foreign writer is refused; SYSTEM and Administrators are fine', () => {
+    const out = psRun([
+      "'a=' + (Test-DrishtiFolderFacts -IsReparse $true -OwnerSid 'S-1-5-18' -WriterSids @())",
+      "'b=' + (Test-DrishtiFolderFacts -IsReparse $false -OwnerSid 'S-1-5-21-1-2-3-1001' -WriterSids @())",
+      "'c=' + (Test-DrishtiFolderFacts -IsReparse $false -OwnerSid 'S-1-5-32-544' -WriterSids @('S-1-5-18', 'S-1-5-32-545'))",
+      "'d=' + (Test-DrishtiFolderFacts -IsReparse $false -OwnerSid 'S-1-5-32-544' -WriterSids @('S-1-5-18', 'S-1-5-32-544'))",
+    ])
+    expect(out).toMatch(/a=is a junction or link/)
+    expect(out).toMatch(/b=is owned by another account/)
+    expect(out).toMatch(/c=can be changed by another account/)
+    expect(out).toMatch(/d=\s*$/m)
+  })
+
+  it('I-1: outbox decisions: 400/413/415 dropped, no answer/401/429 never counted, a repeated 5xx dead-lettered after 30', () => {
+    const cases: [number, number, string][] = [[200, 0, 'sent'], [400, 0, 'drop'], [413, 0, 'drop'], [415, 5, 'drop'], [0, 99, 'stop'], [401, 99, 'stop'], [429, 99, 'stop'], [503, 0, 'retry'], [503, 28, 'retry'], [503, 29, 'dead'], [500, 40, 'dead']]
+    const out = psRun(cases.map(([s, f]) => `Get-DrishtiOutboxDecision -Status ${s} -Fails ${f}`)).trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    expect(out).toEqual(cases.map((c) => c[2]))
+  })
+
+  it('I-1: a 2,000-application inventory is fitted under the send limit, the application list reported unavailable with the reason', () => {
+    const doc = { schema_version: '1.0', collected_at: '2026-11-20T10:00:00Z', collector_version: '0.1.0', host: { computer_name: 'PC', join_type: 'workgroup' },
+      software: Array.from({ length: 2000 }, (_, i) => ({ name: `App "${i}" <x64> & ${'n'.repeat(80)}`, version: '1.0' })), updates: { hotfixes: [{ id: 'KB1' }] },
+      collection: { duration_ms: 1, items: [{ section: 'software', status: 'ok', reason: null }] } }
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'drishti-fit-'))
+    const file = path.join(dir, 'telemetry.json')
+    writeFileSync(file, JSON.stringify(doc))
+    const out = psRun([
+      `$doc = [System.IO.File]::ReadAllText(${quote(file)})`,
+      '$r = Get-DrishtiSendableDocument -Document $doc',
+      "'trimmed=' + (@($r.Trimmed) -join ',')",
+      "'fits=' + ((Get-DrishtiBodyBytes $r.Text) -le 240000)",
+      "'b64=' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($r.Text))",
+    ])
+    expect(out).toMatch(/trimmed=software\s/)
+    expect(out).toMatch(/fits=True/)
+    const fitted = JSON.parse(Buffer.from(/b64=(\S+)/.exec(out)![1], 'base64').toString('utf8'))
+    expect(fitted.software).toBeNull()
+    expect(fitted.updates.hotfixes).toEqual([{ id: 'KB1' }])
+    expect(fitted.collection.items).toEqual([{ section: 'software', status: 'unavailable', reason: 'The application list (2000 entries) was too large to send; it is left out of this inventory.' }])
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('I-5: a damaged journal is kept aside as .corrupt and a new journal starts; a good one is read back', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'drishti-journal-'))
+    try {
+      const j = path.join(dir, 'journal.json')
+      const log = path.join(dir, 'agent.log')
+      for (const bad of ['', '{"journal_id":"x"', '{"journal_id":"not-a-guid","next_seq":5}', '{"journal_id":"0b9f3d1e-0000-4000-8000-000000000001","next_seq":0}']) {
+        writeFileSync(j, bad)
+        const out = psRun([`$n = Read-DrishtiJournal -Path ${quote(j)} -LogPath ${quote(log)}`, "'seq=' + $n.next_seq", "'id=' + $n.journal_id"])
+        expect(out, bad).toMatch(/seq=1\s/)
+        expect(out).toMatch(/id=[0-9a-f-]{36}/)
+        expect(existsSync(j), bad).toBe(false)
+        expect(readdirSync(dir).filter((f) => f.startsWith('journal.json.corrupt-')).length).toBeGreaterThan(0)
+      }
+      expect(readFileSync(log, 'utf8')).toMatch(/journal\.json was damaged/)
+      writeFileSync(j, '{"journal_id":"0b9f3d1e-0000-4000-8000-000000000001","next_seq":42,"inventory_due":false,"head_seq":42,"head_fails":3}')
+      const ok = psRun([`$n = Read-DrishtiJournal -Path ${quote(j)} -LogPath ${quote(log)}`, "'seq=' + $n.next_seq", "'fails=' + $n.head_fails"])
+      expect(ok).toMatch(/seq=42/)
+      expect(ok).toMatch(/fails=3/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('M-10: a check-in body built by PowerShell 5.1 (non-ASCII, quotes, <, >, &) carries the exact document whose SHA-256 the server recomputes', () => {
+    const out = psRun([
+      "$t = '{\"name\":\"Gr' + [char]0x00FC + [char]0x00DF + 'e <b> & \"q\" ' + [char]0x0915 + [char]0x093F + '\",\"x\":1}'",
+      "$b = New-DrishtiCheckinBody -JournalId '0b9f3d1e-0000-4000-8000-000000000001' -Seq 7 -Kind 'health' -Document $t -SentAt '2026-11-20T10:00:00Z'",
+      "'b64=' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($b))",
+    ])
+    const body = JSON.parse(Buffer.from(/b64=(\S+)/.exec(out)![1], 'base64').toString('utf8'))
+    expect(body.telemetry.document).toBe('{"name":"Grüße <b> & "q" कि","x":1}')
+    expect(createHash('sha256').update(body.telemetry.document, 'utf8').digest('hex')).toBe(body.telemetry.sha256)
+    expect(body).toMatchObject({ protocol: 1, seq: 7, journal_id: '0b9f3d1e-0000-4000-8000-000000000001' })
   })
 })

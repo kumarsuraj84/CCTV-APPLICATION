@@ -54,6 +54,26 @@ describe('Windows lab: the agent scripts (E-1, UNVERIFIED until run on a lab PC)
     expect(out).toMatch(/clear=False/)
   })
 
+  it('fix round 1 (review I-2): a junction or a folder another account may change is refused; our own locked folder is accepted', () => {
+    const own = path.join(dir, 'own', 'Drishti')
+    const target = path.join(dir, 'elsewhere')
+    const link = path.join(dir, 'link')
+    const open = path.join(dir, 'open')
+    const out = run([
+      `New-DrishtiPrivateFolder -Path ${quote(own)} -Confirm:$false`,
+      `New-Item -ItemType Directory -Path ${quote(target)} | Out-Null`,
+      `New-Item -ItemType Junction -Path ${quote(link)} -Target ${quote(target)} | Out-Null`,
+      `New-Item -ItemType Directory -Path ${quote(open)} | Out-Null`,
+      `'own=' + (Get-DrishtiFolderProblem -Path ${quote(own)})`,
+      `'link=' + (Get-DrishtiFolderProblem -Path ${quote(link)})`,
+      // A folder made by a standard process under the scratch folder inherits the repository folder's entries (Users may write there).
+      `'open=' + (Get-DrishtiFolderProblem -Path ${quote(open)})`,
+    ])
+    expect(out).toMatch(/own=\s*$/m)
+    expect(out).toMatch(/link=.*is a junction or link/)
+    expect(out).toMatch(/open=.*(owned by another account|can be changed by another account)/)
+  })
+
   it('install -WhatIf and uninstall -WhatIf change nothing (no task, no folder)', () => {
     const install = path.join(dir, 'wi', 'Program Files', 'Drishti', 'Agent')
     const data = path.join(dir, 'wi', 'ProgramData', 'Drishti', 'Agent')

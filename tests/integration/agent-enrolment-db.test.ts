@@ -4,6 +4,7 @@ import { createEnrolmentToken, requestRotation, revokeEndpoint, revokeEnrolmentT
 import { bearerOf, documentHash, newEnrolmentToken, secretHash, tokenHash } from '@/lib/agent/protocol'
 import { asAgentDb, handleCheckin, handleEnrol, type AgentDeps } from '@/lib/agent/service'
 import { AgentSimulator, sampleDocument, type Transport } from '@/lib/agent/simulator'
+import { saveAsset } from '@/lib/inventory/assets'
 import { endpointDetail, listEndpoints } from '@/lib/queries/endpoints'
 import {
   adminClient, atLocation, cleanupOrg, createLocation, createOrg, createSite, createUser, grant, ORG_SCOPE, type TestUser,
@@ -418,6 +419,87 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       expect(await endpointDetail(camera.client, s.disk.endpointId!)).toBeNull()
       expect(await listEndpoints(camera.client)).toEqual([])
       expect(site.locationId).toBeTruthy()
+    })
+  })
+
+  describe('review fix round 1', () => {
+    it('M-1: two simultaneous enrolments with one token: exactly one succeeds and one endpoint exists', async () => {
+      const t = await token()
+      const [a, b] = await Promise.all([sim({ name: 'E1-RACE-A' }).enrol(t.token), sim({ name: 'E1-RACE-B' }).enrol(t.token)])
+      expect([a.status, b.status].sort()).toEqual([200, 403])
+      const ok = (a.status === 200 ? a : b).body as { endpoint_id: string; secret: string }
+      secrets.push(ok.secret)
+      const rows = (await adminClient().from('endpoint_enrolment_tokens').select('used_by_endpoint').eq('token_hash', tokenHash(t.token))).data!
+      expect(rows).toEqual([{ used_by_endpoint: ok.endpoint_id }])
+      const made = (await adminClient().from('assets').select('id').eq('org_id', orgId).in('name', ['E1-RACE-A', 'E1-RACE-B'])).data!
+      expect(made).toHaveLength(1)
+    })
+
+    it('I-1: a 2,000-application inventory is sent without its application list (reason kept) and never blocks the outbox', async () => {
+      const s = await enrolled('E1-BIG')
+      const big = sampleDocument({ kind: 'inventory', name: 'E1-BIG' })
+      big.software = Array.from({ length: 2000 }, (_, i) => ({ name: `Application with a long descriptive product name number ${i} "edition" <x64> & more`.slice(0, 120), version: `${i}.0.0.1`, publisher: 'Example Publisher Corporation', install_date: '2026-10-01', scope: 'machine' as const }))
+      expect(JSON.stringify(big).length).toBeGreaterThan(256 * 1024)
+      // Unfitted (an agent without the fix): the server refuses it as too large, and the simulator drops it as the agent now does.
+      const [raw] = await s.checkin({ doc: big, kind: 'inventory', noFit: true })
+      expect(raw.status).toBe(413)
+      expect(s.disk.outbox).toEqual([])
+      // Fitted (the agent and the simulator): accepted; the application list is unavailable, with the reason.
+      const [fit] = await s.checkin({ doc: big, kind: 'inventory' })
+      expect(fit.status).toBe(200)
+      expect(fit.body).toMatchObject({ telemetry: 'stored', inventory_due: false })
+      const e = (await adminClient().from('endpoints').select('latest').eq('asset_id', s.disk.endpointId!).single()).data!
+      const sw = (e.latest as { software: { value: unknown; items: { section: string; status: string; reason: string }[] } }).software
+      expect(sw.value).toBeNull()
+      expect(sw.items).toEqual([{ section: 'software', status: 'unavailable', reason: 'The application list (2000 entries) was too large to send; it is left out of this inventory.' }])
+    })
+
+    it('I-1 / M-3: a time that matches the pattern but is no real date (2026-02-30) is refused as 400, never 503', async () => {
+      const s = await enrolled()
+      const [r] = await s.checkin({ doc: { ...sampleDocument({ kind: 'health' }), collected_at: '2026-02-30T00:00:00Z' }, kind: 'health' })
+      expect(r.status).toBe(400)
+      // The database itself would raise 22008 for it (the route maps that to 400 too: tests/unit/agent-service.test.ts).
+      const direct = await call(serviceClient('agent_service') as never, 'agent_checkin', {
+        p_endpoint: s.disk.endpointId, p_secret_hash: secretHash(s.disk.secret!), p_journal: randomUUID(), p_seq: 1, p_agent_version: '0.2.0',
+        p_kind: 'health', p_doc: { collected_at: '2026-02-30T00:00:00Z' }, p_doc_sha256: '1'.repeat(64), p_doc_size: 40,
+      })
+      expect(code(direct)).toMatch(/^2200[78]$/)
+    })
+
+    it('I-3: an enrolled PC keeps its type and management mode through the Assets screen and any direct write', async () => {
+      const s = await enrolled('E1-ASSET')
+      const id = s.disk.endpointId!
+      // The Assets screen's save (lib/inventory/assets.ts) with the form's first type option and an empty management mode.
+      const r = await saveAsset({ admin: web(), rls: admin.client }, { id: admin.id, orgId, role: 'admin' }, {
+        id, name: 'E1-ASSET', type: 'server', locationId, criticality: 'high', managementMode: '', lifecycleState: 'active',
+      })
+      expect(r.ok).toBe(true)
+      const row = (await adminClient().from('assets').select('type, management_mode, criticality').eq('id', id).single()).data!
+      expect(row).toEqual({ type: 'windows_pc', management_mode: 'agent', criticality: 'high' })
+      // A direct write by the web app's role or the service key is refused by the database (DR053).
+      for (const c of [web(), adminClient()]) {
+        expect(code(await c.from('assets').update({ type: 'server' }).eq('id', id))).toBe('DR053')
+        expect(code(await c.from('assets').update({ management_mode: 'manual' }).eq('id', id))).toBe('DR053')
+      }
+      expect(code(await web().from('assets').insert({ org_id: orgId, location_id: locationId, type: 'windows_pc' as never, name: 'fake PC' }))).toBe('DR053')
+      const server = (await adminClient().from('assets').insert({ org_id: orgId, location_id: locationId, type: 'server', name: 'E1-SRV' }).select('id').single()).data!
+      expect(code(await web().from('assets').update({ type: 'windows_pc' as never }).eq('id', server.id))).toBe('DR053')
+      // It still checks in, and it stays off the Device Dashboard.
+      expect((await s.checkin())[0].status).toBe(200)
+    })
+
+    it('M-2: a revoked or superseded credential presented again is audited (once an hour), and still refused', async () => {
+      const s = await enrolled()
+      const old = s.disk.secret!
+      await requestRotation(web(), actor, s.disk.endpointId!)
+      await s.checkin() // gets generation 2
+      await s.checkin() // uses it: generation 1 is superseded
+      const copy = new AgentSimulator({ transport, disk: { ...s.crash(), secret: old, outbox: [] } })
+      expect((await copy.checkin())[0].status).toBe(401)
+      expect((await copy.checkin())[0].status).toBe(401)
+      const rows = (await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'endpoint_revoked_credential_presented').eq('entity_id', s.disk.endpointId!)).data!
+      expect(rows).toHaveLength(1)
+      expect(rows[0].detail).toMatchObject({ generation: 1, status: 'revoked', revoke_reason: 'superseded', endpoint_state: 'active' })
     })
   })
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { AGENT_BODY_LIMIT, bearerOf, documentHash, newEnrolmentToken, parseBearer, secretHash, tokenHash } from '@/lib/agent/protocol'
+import { AGENT_BODY_LIMIT, AGENT_SEND_LIMIT, bearerOf, bodyBytesOf, documentHash, fitDocument, newEnrolmentToken, parseBearer, secretHash, tokenHash } from '@/lib/agent/protocol'
 import { handleCheckin, handleEnrol, type AgentDb, type AgentDeps } from '@/lib/agent/service'
 import { sampleDocument } from '@/lib/agent/simulator'
 import { createSharedLimiter, LIMITS } from '@/lib/rate-limit-shared'
@@ -97,7 +97,7 @@ describe('enrolment route', () => {
     expect(big.status).toBe(413)
   })
 
-  it('is limited per known client address and overall; the limiter being unreachable refuses (fail closed)', async () => {
+  it('is limited per known client address; the limiter being unreachable refuses (fail closed)', async () => {
     const limiter = createSharedLimiter(memoryLimiterStore())
     const { db } = fakeDb({ enrol: { ok: false } })
     const env = { TRUSTED_PROXY_HOPS: '1' }
@@ -111,7 +111,7 @@ describe('enrolment route', () => {
     // Another address is not affected.
     expect((await handleEnrol(req('/api/agent/enrol', body(), { 'x-forwarded-for': '203.0.113.10' }), { ...deps(db).d, limiter, env })).status).toBe(403)
     const down = { hit: async () => ({ allowed: false as const, reason: 'unavailable' as const, retryAfterSec: 30 }) }
-    const r = await handleEnrol(req('/api/agent/enrol', body()), { ...deps(db).d, limiter: down })
+    const r = await handleEnrol(req('/api/agent/enrol', body(), { 'x-forwarded-for': '203.0.113.11' }), { ...deps(db).d, limiter: down, env })
     expect(r.status).toBe(503)
     expect(r.headers.get('retry-after')).toBe('30')
   })
@@ -228,5 +228,53 @@ describe('check-in route', () => {
     }
     expect(s3).toBe(429)
     expect(n).toBe(LIMITS.agent_address.limit + 1)
+  })
+})
+
+describe('review fix round 1', () => {
+  it('I-4: thousands of junk enrolments without a known address never block a real one (no global count)', async () => {
+    const limiter = createSharedLimiter(memoryLimiterStore())
+    const { db } = fakeDb()
+    for (let i = 0; i < 1500; i++) await handleEnrol(req('/api/agent/enrol', '{}'), { ...deps(db).d, limiter })
+    const real = await handleEnrol(req('/api/agent/enrol', { protocol: 1, token: newEnrolmentToken(), computer_name: 'PC', agent_version: '1' }), { ...deps(db).d, limiter })
+    expect(real.status).toBe(200)
+    expect(Object.keys(LIMITS)).not.toContain('agent_enrol_all')
+  })
+
+  it('I-1 / M-3: a date the database cannot read is a 400 (never retried), from the schema and from the database answer', async () => {
+    for (const bad of ['2026-02-30T00:00:00Z', '2026-10-22T25:00:00Z']) {
+      const { db, calls } = fakeDb()
+      const res = await handleCheckin(req('/api/agent/checkin', checkinBody({ doc: { ...sampleDocument(), collected_at: bad } }), auth), deps(db).d)
+      expect(res.status, bad).toBe(400)
+      expect(calls.map((c) => c.fn)).toEqual(['agent_authenticate'])
+    }
+    for (const code of ['22007', '22008']) {
+      const base = fakeDb()
+      const db: AgentDb = { rpc: async (fn, args) => (fn === 'agent_checkin' ? { data: null, error: { code } } : base.db.rpc(fn, args)) }
+      expect((await handleCheckin(req('/api/agent/checkin', checkinBody(), auth), deps(db).d)).status, code).toBe(400)
+    }
+  })
+
+  it('M-9: a document called a full inventory must carry the inventory sections', async () => {
+    const { db } = fakeDb()
+    const health = sampleDocument({ kind: 'health' })
+    const text = JSON.stringify(health)
+    const body = { ...checkinBody(), telemetry: { kind: 'inventory', sha256: documentHash(text), document: text } }
+    expect((await handleCheckin(req('/api/agent/checkin', body, auth), deps(db).d)).status).toBe(400)
+    const inv = JSON.stringify({ ...sampleDocument({ kind: 'inventory' }), software: null })
+    const ok = { ...checkinBody(), telemetry: { kind: 'inventory', sha256: documentHash(inv), document: inv } }
+    expect((await handleCheckin(req('/api/agent/checkin', ok, auth), deps(db).d)).status).toBe(200)
+  })
+
+  it('I-1: fitDocument leaves out the application list, then the hotfixes, then the whole document, saying why', () => {
+    const big = sampleDocument({ kind: 'inventory' })
+    big.software = Array.from({ length: 2000 }, (_, i) => ({ name: `App "${i}" <x64> & ${'n'.repeat(80)}` }))
+    const r = fitDocument(big as never)
+    expect(r.trimmed).toEqual(['software'])
+    expect(bodyBytesOf(JSON.stringify(r.doc))).toBeLessThanOrEqual(AGENT_SEND_LIMIT)
+    expect((r.doc as { collection: { items: { section: string }[] } }).collection.items.filter((i) => i.section === 'software')).toHaveLength(1)
+    expect(fitDocument(sampleDocument() as never).trimmed).toEqual([])
+    expect(fitDocument({ ...big, software: null, extra: 'x'.repeat(300_000) } as never).doc).toBeNull()
+    expect(AGENT_SEND_LIMIT).toBeLessThan(AGENT_BODY_LIMIT)
   })
 })
