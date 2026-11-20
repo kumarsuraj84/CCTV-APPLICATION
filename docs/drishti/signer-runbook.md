@@ -95,14 +95,26 @@ the job before it stores an envelope), but an attacker with the key and a way to
 signature. Before fix round 2, someone holding only `SUPABASE_FLEET_SIGNER_KEY` (not the private key) could publish a "compromise
 rotation" with a junk signature that revoked the real key **at once** (no recovery through the signer) and made their own key the only one
 newly enrolled computers trusted. Since migration 0060 that identity can only **propose**: a proposal changes nothing about the active
-key, signs nothing, is never handed to a computer, and at most five can wait per organisation. It can also revoke an older **retiring**
-key early (commands already signed with that key are then refused: a nuisance, never a new trust). What it can no longer do: revoke or
-replace the active key, or decide which key new computers trust.
+key, signs nothing, is never handed to a computer, and at most five can wait per organisation. What it can no longer do: revoke or
+replace the active key, or decide which key new computers trust. What it **can** still do, all availability only (exact, re-review 2):
+- **Fill the proposal slots.** Five open proposals per organisation make `fleet_signer_key_publish` refuse any further one, including the
+  real signer's rotation or compromise rotation, until an administrator rejects them; the attacker can refill them at once.
+- **Pre-empt a first key.** The signer proposes its key at start only to organisations with no active key **and no proposal**: an
+  organisation where the attacker proposed first gets no proposal from the real signer until the forged one is rejected (then restart
+  the signer, or run `npm run signer -- --publish`).
+- **Mark an older retiring key revoked in the database** with a junk revocation. Agents verify revocations and refuse that one, so they
+  keep accepting the key until its signed bound; commands are delivered regardless of key status. The real effects are only that the key
+  leaves the bootstrap list for computers enrolling from then on, and that the junk revocation is sent again to every computer holding
+  the key at each check-in (each refuses it and logs it).
 
 **Recovery when that identity leaked.**
 1. On **Fleet changes > Signing keys**, reject every proposal you did not start (a forged rotation shows "Does not verify" and cannot be
    confirmed).
-2. Rotate `SUPABASE_FLEET_SIGNER_KEY` (`node scripts/gen-secrets.mjs --rotate=SUPABASE_FLEET_SIGNER_KEY`), restart the signer.
+2. **Cut the leaked key off.** A rotated `SUPABASE_FLEET_SIGNER_KEY` alone does NOT do that: the keys are stateless signed tokens valid
+   for a year, so the old one keeps working until its `exp`. Follow `docs/drishti/runbooks/secret-rotation.md` section 3: revoke the role
+   from the API (`REVOKE fleet_signer FROM authenticator`), rotate the project JWT secret (every service key and the full service key
+   change: re-make them all with `gen-secrets`), grant the role back (`GRANT fleet_signer TO authenticator`), then restart the signer
+   (and every other service with its new key). Until that is done, step 1 may have to be repeated.
 3. Check the audit log for `fleet_signing_key_confirmed` / `fleet_signing_key_rejected` and the signer's own log.
 
 **Break-glass: a wrong key was confirmed** (an administrator was deceived about a first key, or their MFA session was stolen). As the

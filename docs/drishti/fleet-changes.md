@@ -106,7 +106,7 @@ whole cycle) refused with `WL001` and no row changed.
   (`authorship_unclaimed`) until that confirmation exists for the current subject. Fix round 2 (re-review N-3): the creation is audited
   before the confirmation; if the confirmation fails (a transient error, a right lost in between), the wizard says so and links the
   rollout, whose page shows "the requester has not confirmed this version yet" to everyone and a **Confirm this version as mine** button to
-  the requester (audited `fleet_rollout_confirmed`); it can also be cancelled as before.
+  the requester (audited `fleet_rollout_confirmed`). Any administrator who may operate it (`fleet_may_operate`) can also cancel it from its page while it waits for approval, confirmed or not (audited `fleet_rollout_cancelled`; re-review 2 P-2).
 - **Library**: an administrator holding the action's capability for the whole organisation adds a version; **another** such administrator
   reviews it (as the person, fresh sign-in; a **high-risk** version only in a session confirmed with the authenticator app, review M-2)
   before it can be used. Fix round 1 (review I-2): the uploader first asks for an **upload ticket as the signed-in person**
@@ -198,7 +198,7 @@ rotation. A proposal signs nothing (`fleet_signer_store` needs the active key), 
 rotation messages carry confirmed keys only) and leaves the active key as it is. An administrator holding `it.script.run` for the whole
 organisation confirms it **as the person** on Fleet changes > Signing keys (`fleet_key_decide`: a session confirmed with the
 authenticator app, signed in within the hour; recorded on the key and audited). The web app offers "confirm" only when the rotation's
-ECDSA signature verifies with the active key (the database cannot verify ECDSA; the database re-checks that the proposal rotates from the
+ECDSA signature verifies with the active key and the end for the old key the proposal gave the database equals the signed one, to the second (re-review 2 P-4; the database cannot verify ECDSA; the database re-checks that the proposal rotates from the
 active key to the next generation). The signer's database identity can no longer revoke or replace the active key: it may revoke only an
 older **retiring** key. Recovery: reject forged proposals; if a wrong key was ever confirmed, the database owner's
 `fleet_key_owner_restore` (no API role may call it) makes the right key active again and withdraws every later one (signer runbook).
