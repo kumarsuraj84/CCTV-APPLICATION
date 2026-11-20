@@ -69,7 +69,8 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       </dl>
       {r.pause_reason && <p role="status" className="rounded-lg border border-amber-500 bg-amber-50 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">Paused: {r.pause_reason}</p>}
 
-      {manage && !['draft', 'validated', 'targets_resolved', 'pending_approval', 'approved'].includes(r.state) && <RolloutControls rolloutId={r.id} state={r.state} />}
+      {/* Re-review 2 P-2: a rollout waiting for approval (confirmed or not) can be cancelled too (fleet_may_operate, audited). */}
+      {manage && !['draft', 'validated', 'targets_resolved', 'approved'].includes(r.state) && <RolloutControls rolloutId={r.id} state={r.state} />}
       {manage && r.state === 'pending_approval' && confirmation && !confirmation.confirmed && (
         <div role="status" className="space-y-2 rounded-lg border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
           <p>The requester has not confirmed this version as themselves yet, so nobody can approve it and nothing is signed.</p>

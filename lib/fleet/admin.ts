@@ -120,7 +120,7 @@ export async function archiveArtifact(web: Client, actor: Actor, artifactId: str
 
 export type SigningKeyRow = {
   key_id: string; public_x: string; public_y: string; status: string; generation: number; created_at: string; not_after: string | null
-  confirmed_at: string | null; confirmed_by: string | null; rotation_message: { envelope?: string; signature?: string; signed_by?: string } | null
+  confirmed_at: string | null; confirmed_by: string | null; proposed_old_not_after?: string | null; rotation_message: { envelope?: string; signature?: string; signed_by?: string } | null
 }
 
 /**
@@ -134,7 +134,7 @@ export function proposalProblem(p: SigningKeyRow, active: SigningKeyRow | null):
   const m = p.rotation_message
   if (!m?.envelope || !m.signature || m.signed_by !== active.key_id) return 'it is not signed by the active key'
   if (!verifyText(KEY_DOMAIN, m.envelope, m.signature, { x: active.public_x, y: active.public_y })) return 'its signature does not verify with the active key'
-  let body: { type?: string; old_key_id?: string; new_key?: { key_id?: string; x?: string; y?: string; generation?: number } }
+  let body: { type?: string; old_key_id?: string; old_key_not_after?: string; new_key?: { key_id?: string; x?: string; y?: string; generation?: number } }
   try {
     body = JSON.parse(m.envelope)
   } catch {
@@ -144,10 +144,16 @@ export function proposalProblem(p: SigningKeyRow, active: SigningKeyRow | null):
       || body.new_key?.y !== p.public_y || body.new_key?.generation !== active.generation + 1 || p.generation !== active.generation + 1) {
     return 'its rotation message does not introduce this key as the next generation of the active key'
   }
+  // Re-review 2 P-4: the database retires the old key until the bound it was given; it must be the bound the agents got (signed).
+  const signed = Date.parse(String(body.old_key_not_after ?? ''))
+  const given = p.proposed_old_not_after ? Date.parse(p.proposed_old_not_after) : NaN
+  if (!Number.isFinite(signed) || !Number.isFinite(given) || Math.floor(signed / 1000) !== Math.floor(given / 1000)) {
+    return 'the end for the old key it was published with differs from the signed one'
+  }
   return null
 }
 
-const KEY_COLUMNS = 'key_id, public_x, public_y, status, generation, created_at, not_after, confirmed_at, confirmed_by, rotation_message'
+const KEY_COLUMNS = 'key_id, public_x, public_y, status, generation, created_at, not_after, confirmed_at, confirmed_by, proposed_old_not_after, rotation_message'
 
 /** The organisation's signing keys as the person sees them (row-level security: fleet viewers), newest generation first. */
 export async function listSigningKeys(person: Client, orgId: string): Promise<SigningKeyRow[]> {
