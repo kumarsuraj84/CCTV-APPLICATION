@@ -18,6 +18,7 @@ import { getSecret } from '@/lib/secrets'
 import { startCentralLoop } from '@/lib/central/loop'
 import { realCentralProbes } from '@/lib/central/probes'
 import { CENTRAL_LEASE_NAME } from '@/lib/central/worker'
+import { centralPolicy } from '@/lib/central/correlate'
 import { registerEndpoints } from '@/lib/security/targets'
 
 /** How long a stop request waits for the checks in progress before the process exits anyway. */
@@ -136,6 +137,8 @@ async function main() {
     deps: {
       rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
       probes: realCentralProbes,
+      // Correlation time limits from CENTRAL_RECOVERY_GRACE_SEC / CENTRAL_HOLD_LIMIT_SEC, clamped to their bounds (central-monitoring.md section 4).
+      policy: centralPolicy(process.env),
       register: (list) => registerEndpoints(list),
       log: (e) => logger.info(e),
     },

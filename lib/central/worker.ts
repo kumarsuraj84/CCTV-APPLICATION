@@ -11,7 +11,7 @@
 //      changes and the evaluation time (a long silence before it is recorded as a gap: unknown time in availability).
 import { mapLimit } from '@/lib/async/pool'
 import { runCheck, type AgentFacts, type CentralProbes } from '@/lib/central/checks'
-import { evaluate, sameDevice, type DeviceEval, type DeviceInfo, type Evaluation, type MaintenanceHit, type OpenIncident } from '@/lib/central/correlate'
+import { evaluate, sameDevice, type CorrelationPolicy, type DeviceEval, type DeviceInfo, type Evaluation, type MaintenanceHit, type OpenIncident } from '@/lib/central/correlate'
 import { applyRun, schedule } from '@/lib/central/state-machine'
 import { freshState, NETWORK_KINDS, type CheckConfig, type CheckKind, type CheckRun, type CheckStateRow, type Outcome } from '@/lib/central/types'
 
@@ -40,6 +40,8 @@ export interface CentralDeps {
   clock?: () => number
   rand?: () => number
   limits?: Partial<Limits>
+  /** Correlation time limits (recovery grace, hold limit); defaults when left out (lib/central/correlate.ts centralPolicy). */
+  policy?: Partial<CorrelationPolicy>
   log?: (e: Record<string, unknown>) => void
 }
 
@@ -50,7 +52,7 @@ export type Snapshot = {
   assets: { id: string; loc: string | null; lc: string | null; name: string; type: string; ip: string | null; port: number | null; parents: string[] | null; uplink: string | null; cams: number }[]
   checks: { id: string; asset: string; kind: CheckKind; interval: number; timeout: number; fresh: number; open: number; close: number; params: Record<string, number>; st: SnapState | null }[]
   agents: { asset: string; checkin: string | null; next_sec: number | null; metrics_at: string | null; disks: { drive: string; free_pct: number | null }[] | null; updates_at: string | null; pending: boolean | null; last_install: string | null; hotfix: string | null }[]
-  devices: { a: string; loc: string | null; state: DeviceEval['state']; display: DeviceEval['display']; cause: DeviceEval['cause']; reason: string; ev: string | null; fu: string | null; sb: string | null; via: string | null; mw: string | null; checks: DeviceEval['checks']; rs?: string | null; ps?: DeviceEval['period'] | null }[]
+  devices: { a: string; loc: string | null; state: DeviceEval['state']; display: DeviceEval['display']; cause: DeviceEval['cause']; reason: string; ev: string | null; fu: string | null; sb: string | null; via: string | null; mw: string | null; checks: DeviceEval['checks']; rs?: string | null; ps?: DeviceEval['period'] | null; at?: string | null; gu?: string | null; hs?: string | null }[]
   maintenance: { asset: string; window: string; dep: boolean }[]
   incidents: { id: string; root: string; alert: 'alerting' | 'held'; affected: number; cams: number; title: string; cause: string; we?: string | null }[]
 }
@@ -139,11 +141,15 @@ export async function runCentralOrg(deps: CentralDeps, orgId: string): Promise<T
   })
 
   // Correlation.
-  const rootSince = new Map(snap.devices.map((d) => [d.a, d.rs ?? null]))
-  const devices: DeviceInfo[] = snap.assets.map((a) => ({ id: a.id, locationId: a.loc, parents: a.parents ?? [], uplink: a.uplink, name: a.name, locationCode: a.lc, cameraCount: a.cams ?? 0, rootSince: rootSince.get(a.id) ?? null }))
+  const carried = new Map(snap.devices.map((d) => [d.a, d]))
+  const devices: DeviceInfo[] = snap.assets.map((a) => {
+    const c = carried.get(a.id)
+    return { id: a.id, locationId: a.loc, parents: a.parents ?? [], uplink: a.uplink, name: a.name, locationCode: a.lc, cameraCount: a.cams ?? 0,
+      rootSince: c?.rs ?? null, attachedRoot: c?.at ?? null, graceUntil: c?.gu ?? null, heldSince: c?.hs ?? null }
+  })
   const maintenance: MaintenanceHit[] = snap.maintenance.map((m) => ({ assetId: m.asset, windowId: m.window, includeDependants: m.dep }))
   const openIncidents: OpenIncident[] = snap.incidents.map((i) => ({ id: i.id, rootAssetId: i.root, alert: i.alert, affectedCount: i.affected, cameraCount: i.cams, title: i.title, cause: i.cause, windowEndedAt: i.we ?? null }))
-  const ev = evaluate({ now, devices, checks: all, maintenance, openIncidents })
+  const ev = evaluate({ now, devices, checks: all, maintenance, openIncidents, policy: deps.policy })
   const payload = buildPayload(snap, runs, updated, ev)
   const applied = (await fenced(deps, 'mon_worker_apply', { p_org: orgId, p_payload: payload })) as { devices?: number } | null
   if (ev.issues.length) deps.log?.({ event: 'central_topology_issues', org: orgId, issues: ev.issues.slice(0, 20) })
@@ -157,13 +163,14 @@ export function buildPayload(snap: Snapshot, runs: CheckRun[], updated: CheckSta
   const previous = new Map<string, DeviceEval>(snap.devices.map((d) => [d.a, {
     assetId: d.a, locationId: d.loc, state: d.state, display: d.display, cause: d.cause, reason: d.reason, evidenceAt: d.ev, freshUntil: d.fu,
     suppressedBy: d.sb, via: d.via, maintenanceWindowId: d.mw, checks: d.checks ?? [], rootSince: d.rs ?? null, period: d.ps ?? d.display,
+    attachedRoot: d.at ?? null, graceUntil: d.gu ?? null, heldSince: d.hs ?? null,
   }]))
   const changed = [...ev.devices.values()].filter((d) => !sameDevice(previous.get(d.assetId), d))
   const removed = [...previous.keys()].filter((id) => !ev.devices.has(id))
   return {
     results: runs.map((r) => ({ c: r.checkId, at: r.at, o: r.outcome, d: r.detail, ms: r.durationMs })),
     checks: updated.map((s) => ({ c: s.checkId, state: s.state, reason: s.reason.slice(0, 500), ev: s.evidenceAt, since: s.stateSince, cf: s.consecutiveFail, co: s.consecutiveOk, lo: s.lastOutcome, ld: s.lastDetail?.slice(0, 300) ?? null, run: s.lastRunAt, due: s.nextDueAt, bo: s.backoff })),
-    devices: changed.map((d) => ({ a: d.assetId, loc: d.locationId, state: d.state, display: d.display, cause: d.cause, reason: d.reason.slice(0, 1000), ev: d.evidenceAt, fu: d.freshUntil, sb: d.suppressedBy, via: d.via, mw: d.maintenanceWindowId, rs: d.rootSince, ps: d.period, checks: d.checks.map((c) => ({ ...c, reason: c.reason.slice(0, 300) })) })),
+    devices: changed.map((d) => ({ a: d.assetId, loc: d.locationId, state: d.state, display: d.display, cause: d.cause, reason: d.reason.slice(0, 1000), ev: d.evidenceAt, fu: d.freshUntil, sb: d.suppressedBy, via: d.via, mw: d.maintenanceWindowId, rs: d.rootSince, ps: d.period, at: d.attachedRoot, gu: d.graceUntil, hs: d.heldSince, checks: d.checks.map((c) => ({ ...c, reason: c.reason.slice(0, 300) })) })),
     removed,
     incidents: ev.incidents,
     // Review findings 1 and 3: checks to run at the next tick (dependants of a parent that recovered; held roots at the end of a window).

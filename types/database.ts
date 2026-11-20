@@ -1653,14 +1653,14 @@ isOneToOne: false
                   ]
                 },"mon_device_state": {
                   Row: {
-                    "asset_id": string,"cause": string,"checks": NonNullable<Json>,"display": string,"evaluated_at": string,"evidence_at": string | null,"fresh_until": string | null,"location_id": string | null,"maintenance_window_id": string | null,"org_id": string,"period_state": string,"reason": string,"root_since": string | null,"state": string,"state_since": string,"suppressed_by": string | null,"suppressed_via": string | null
+                    "asset_id": string,"attached_root": string | null,"cause": string,"checks": NonNullable<Json>,"display": string,"evaluated_at": string,"evidence_at": string | null,"fresh_until": string | null,"grace_until": string | null,"held_since": string | null,"location_id": string | null,"maintenance_window_id": string | null,"org_id": string,"period_state": string,"reason": string,"root_since": string | null,"state": string,"state_since": string,"suppressed_by": string | null,"suppressed_via": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "asset_id": string,"cause": string,"checks"?: NonNullable<Json>,"display": string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id": string,"period_state": string,"reason": string,"root_since"?: string | null,"state": string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
+                    "asset_id": string,"attached_root"?: string | null,"cause": string,"checks"?: NonNullable<Json>,"display": string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"grace_until"?: string | null,"held_since"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id": string,"period_state": string,"reason": string,"root_since"?: string | null,"state": string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
                   }
                   Update: {
-                    "asset_id"?: string,"cause"?: string,"checks"?: NonNullable<Json>,"display"?: string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id"?: string,"period_state"?: string,"reason"?: string,"root_since"?: string | null,"state"?: string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
+                    "asset_id"?: string,"attached_root"?: string | null,"cause"?: string,"checks"?: NonNullable<Json>,"display"?: string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"grace_until"?: string | null,"held_since"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id"?: string,"period_state"?: string,"reason"?: string,"root_since"?: string | null,"state"?: string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
                   }
                   Relationships: [
                     {
@@ -3145,6 +3145,9 @@ isOneToOne: false
                            },
 "mon_may_manage":
 { Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"mon_purge_test":
+{ Args: { "p_limit"?: number,"p_org": string }; Returns: number
                            },
 "mon_require_manage":
 { Args: { "p_id": string,"p_kind": string,"p_noun": string }; Returns: undefined

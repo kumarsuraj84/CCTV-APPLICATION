@@ -15,15 +15,19 @@
 //       device of that chain) and the nearest DOWN parent;
 //     * an ancestor IN DOUBT (its reachability is failing but not confirmed yet, STALE, or failed with no confirmed state): the device
 //       is held as UNKNOWN (cause parent, "waiting for <parent>"): it is not a root while the parent's own evidence is still coming in;
-//     * an ancestor that RECOVERED after the device's last result: the device is held and re-checked at once (`recheck`); its old
-//       failure was taken while the parent was down and decides nothing.
+//     * held for at most the HOLD LIMIT (round 2, N-2); after it the device is judged on its own, or, when many devices behind that parent
+//       fail, they are ONE incident on the parent ("cannot be verified");
+//     * a device explained by a DOWN root stays ATTACHED to it: when the root recovers, a device not back yet is held under the root's
+//       incident (re-checked at once) for a RECOVERY GRACE, then counted there as "did not come back" (round 2, N-1 / N-5 / N-7).
 //   A failure a parent cannot explain (cause check: disk, restart, certificate, recording) is never suppressed (finding 5).
 //   A root candidate must be ACTIVELY failing (its last result a failure) and, when its failure is one a parent could explain, stay a
-//   candidate for a settle time (the longest reachability interval among its ancestors + one tick) before its incident opens. So one
-//   cause opens one incident at the onset and none at the recovery, whatever the order the jittered checks land in.
+//   candidate until every ancestor has a result taken after it became one (forced at once) and a settle time has passed (the longest
+//   ancestor reachability interval, capped at 120 s, + one tick). What the seeded tests show for real timings is stated in
+//   docs/drishti/central-monitoring.md section 4.9 (and nothing more is claimed).
 //
 //   Incidents close only on POSITIVE evidence (finding 2): the root OK again (recovered), the root now explained by a parent (merged), or
-//   the device gone (removed). A root that turns STALE or UNKNOWN keeps its incident open.
+//   the device gone (removed). A root that turns STALE or UNKNOWN keeps its incident open, and so does a root with devices behind it still
+//   not back; an incident about a device's own check stays open while that check is NOT OK (round 2, N-6).
 //
 //   Maintenance. A device inside an active window shows MAINTENANCE (its state is still recorded). A root inside a window opens its
 //   incident HELD (no alert). When the window is over (finding 3) the incident is marked, the root and its dependants are re-checked at
@@ -142,8 +146,14 @@ export type DeviceInfo = TopologyAsset & {
   name: string
   locationCode: string | null
   cameraCount: number
-  /** Since when the device has been a root candidate (from its last evaluation), or null. */
+  /** Carried from the device's last evaluation (mon_device_state): since when it is a root candidate. */
   rootSince?: string | null
+  /** Carried: the DOWN root it was last explained by (it stays attached to that root's incident while it comes back). */
+  attachedRoot?: string | null
+  /** Carried: until when it may come back after its root recovered, without an incident of its own. */
+  graceUntil?: string | null
+  /** Carried: since when it is held because a parent cannot be verified. */
+  heldSince?: string | null
 }
 
 /** What a device's state period is recorded as (availability): its shown state, or "suppressed" (unknown because of a parent). */
@@ -158,15 +168,18 @@ export type DeviceEval = {
   reason: string
   evidenceAt: string | null
   freshUntil: string | null
-  /** The root cause device (topmost DOWN ancestor), or the ancestor in doubt / just recovered the device waits for. */
+  /** The root cause device (DOWN, recovered with dependants not back, or unverifiable with many failing), or the parent waited for. */
   suppressedBy: string | null
   /** The nearest DOWN (or doubtful) parent. */
   via: string | null
   maintenanceWindowId: string | null
   checks: CheckView[]
-  /** Since when it is a root candidate (null when it is not one); the incident opens once it has settled. */
+  /** Since when it is a root candidate (kept while it is only held, so a flapping parent cannot restart the wait). */
   rootSince: string | null
   period: PeriodState
+  attachedRoot: string | null
+  graceUntil: string | null
+  heldSince: string | null
 }
 
 export type OpenIncident = {
@@ -185,28 +198,54 @@ export type IncidentOps = {
   close: { id: string; reason: 'recovered' | 'merged' | 'removed'; mergedIntoRoot: string | null }[]
 }
 
+/**
+ * Time limits of correlation (fix round 2), stated and bounded (``centralPolicy``): ``recoveryGraceMs`` how long the devices behind a
+ * recovered root may take to come back while still counted under the root's incident (review N-1); ``holdLimitMs`` the longest a device
+ * is held because a parent cannot be verified before it is judged on its own (review N-2), also the longest a held incident waits for a
+ * result after its window ended (review N-3).
+ */
+export type CorrelationPolicy = { recoveryGraceMs: number; holdLimitMs: number }
+export const POLICY_BOUNDS = { recoveryGraceSec: { min: 60, max: 3600 }, holdLimitSec: { min: 120, max: 3600 } } as const
+export const DEFAULT_POLICY: CorrelationPolicy = { recoveryGraceMs: 900_000, holdLimitMs: 600_000 }
+
+/** The policy from the environment (CENTRAL_RECOVERY_GRACE_SEC, CENTRAL_HOLD_LIMIT_SEC), clamped to its bounds; defaults otherwise. */
+export function centralPolicy(env: Record<string, string | undefined>): CorrelationPolicy {
+  const pick = (v: string | undefined, b: { min: number; max: number }, d: number) => {
+    const n = Number(v)
+    return v !== undefined && v.trim() !== '' && Number.isFinite(n) ? Math.min(b.max, Math.max(b.min, Math.round(n))) * 1000 : d
+  }
+  return {
+    recoveryGraceMs: pick(env.CENTRAL_RECOVERY_GRACE_SEC, POLICY_BOUNDS.recoveryGraceSec, DEFAULT_POLICY.recoveryGraceMs),
+    holdLimitMs: pick(env.CENTRAL_HOLD_LIMIT_SEC, POLICY_BOUNDS.holdLimitSec, DEFAULT_POLICY.holdLimitMs),
+  }
+}
+
 export type EvaluationInput = {
   now: number
   devices: readonly DeviceInfo[]
   checks: readonly { cfg: CheckConfig; row: CheckStateRow }[]
   maintenance: readonly MaintenanceHit[]
   openIncidents: readonly OpenIncident[]
+  policy?: Partial<CorrelationPolicy>
 }
 
-/** `recheck`: checks to run at once (dependants of a parent that just recovered; roots and dependants at the end of a window). */
+/** `recheck`: checks to run at once (dependants of a root that recovered; ancestors of a new candidate; held roots at a window's end). */
 export type Evaluation = { devices: Map<string, DeviceEval>; roots: string[]; incidents: IncidentOps; recheck: string[]; issues: string[] }
 
 /** At most this many affected device ids are kept with an incident (the count is exact). */
 export const AFFECTED_SAMPLE = 50
 /** One worker tick: added to settle times so a parent's next result has landed. */
 export const SETTLE_TICK_MS = 15_000
-/** A child's result taken this close to its parent's recovery is not trusted to be after it. */
-export const RECOVERY_MARGIN_MS = 5_000
+/** The settle wait is never longer than this (plus one tick), whatever the ancestors' intervals (review N-4). */
+export const SETTLE_CAP_MS = 120_000
 
 const ms = (s: string | null | undefined) => (s ? Date.parse(s) : NaN)
+const iso = (t: number) => new Date(t).toISOString()
+const OWN_CHECK_KINDS = new Set<CheckKind>(['disk_free', 'pending_reboot', 'patch_age', 'cert_expiry', 'recording_health'])
 
 export function evaluate(input: EvaluationInput): Evaluation {
   const now = input.now
+  const policy: CorrelationPolicy = { ...DEFAULT_POLICY, ...input.policy }
   const topo = buildTopology(input.devices)
   const byId = new Map(input.devices.map((d) => [d.id, d]))
   const checksOf = new Map<string, { cfg: CheckConfig; row: CheckStateRow }[]>()
@@ -219,6 +258,7 @@ export function evaluate(input: EvaluationInput): Evaluation {
   const own = new Map<string, OwnState>()
   for (const d of input.devices) own.set(d.id, deviceOwnState(checksOf.get(d.id) ?? [], now))
   const reachOf = (id: string) => (checksOf.get(id) ?? []).find((c) => c.cfg.kind === 'reachability')
+  const openByRoot = new Map(input.openIncidents.map((i) => [i.rootAssetId, i]))
 
   /** DOWN: confirmed NOT OK because the host does not answer. */
   const down = (id: string) => {
@@ -237,13 +277,9 @@ export function evaluate(input: EvaluationInput): Evaluation {
     if (r.row.lastOutcome === 'error' && r.row.state !== 'unknown') return true
     return eff === 'unknown' && r.row.lastOutcome === 'fail'
   }
-  /** When its reachability last turned OK (null when it is not OK). */
-  const okSince = (id: string): number | null => {
-    const r = reachOf(id)
-    if (!r || r.row.state !== 'ok' || down(id)) return null
-    const t = ms(r.row.stateSince)
-    return Number.isFinite(t) ? t : null
-  }
+  /** A check of its own (not reachability or agent check-in) is NOT OK or has no current evidence (review N-6). */
+  const ownCheckFailing = (id: string) =>
+    (checksOf.get(id) ?? []).some((c) => OWN_CHECK_KINDS.has(c.cfg.kind) && ['not_ok', 'stale'].includes(effectiveState(c.row, c.cfg, now).state) && c.row.state === 'not_ok')
   const ancestorsOf = (id: string): string[] => {
     const out: string[] = []
     const seen = new Set<string>([id])
@@ -274,7 +310,7 @@ export function evaluate(input: EvaluationInput): Evaluation {
   }
   const label = (id: string) => {
     const d = byId.get(id)
-    return d ? `${d.name}${d.locationCode ? ` (${d.locationCode})` : ''}` : 'its parent'
+    return d ? `${d.name}${d.locationCode ? ` (${d.locationCode})` : ''}` : 'a device no longer monitored'
   }
 
   // Maintenance: direct hits, and the dependants (descendants) of windows that include them.
@@ -302,87 +338,152 @@ export function evaluate(input: EvaluationInput): Evaluation {
   }
 
   const recheck = new Set<string>()
-  const recheckDevice = (id: string) => {
-    for (const c of checksOf.get(id) ?? []) if (!c.row.nextDueAt || ms(c.row.nextDueAt) > now) recheck.add(c.cfg.id)
+  const recheckCheck = (c: { cfg: CheckConfig; row: CheckStateRow }) => {
+    if (!c.row.nextDueAt || ms(c.row.nextDueAt) > now) recheck.add(c.cfg.id)
   }
+  const recheckDevice = (id: string) => {
+    for (const c of checksOf.get(id) ?? []) recheckCheck(c)
+  }
+  const minutes = (t: number) => `${Math.max(1, Math.round(t / 60_000))} min`
+
   const devices = new Map<string, DeviceEval>()
+  const unverifiable = new Map<string, string[]>() // doubtful parent -> devices held past the limit
+  const failingBehind = new Map<string, string[]>() // doubtful parent -> every device failing behind it (held or past the limit)
   for (const d of [...input.devices].sort((a, b) => a.id.localeCompare(b.id))) {
     const o = own.get(d.id)!
     const mw = windowOf.get(d.id) ?? null
+    const activelyFailing = o.state === 'not_ok' && o.last?.outcome === 'fail'
     // A parent explains a host or agent problem, or the lack of current evidence; never a check of the device's own (finding 5).
     const explainable = o.state !== 'ok' && o.cause !== 'check'
     let e: DeviceEval = {
       assetId: d.id, locationId: d.locationId, state: o.state, display: o.state, cause: o.cause, reason: o.reason, evidenceAt: o.evidenceAt,
       freshUntil: o.freshUntil, suppressedBy: null, via: null, maintenanceWindowId: mw, checks: o.checks, rootSince: null, period: o.state,
+      attachedRoot: null, graceUntil: null, heldSince: null,
     }
+    const keepRootSince = () => (activelyFailing ? (d.rootSince ?? iso(now)) : null)
     if (explainable) {
       const list = anc(d.id)
       const near = list.find(down)
-      const doubt = near ? undefined : list.find(doubtful)
-      const lastAt = ms(o.last?.at)
-      const recovered = near || doubt ? undefined
-        : list.find((p) => { const t = okSince(p); return t !== null && (!Number.isFinite(lastAt) || lastAt < t + RECOVERY_MARGIN_MS) && o.last?.outcome !== null })
+      const attached = d.attachedRoot ?? null
+      const graceEnd = ms(d.graceUntil)
       if (near) {
+        // 1. Explained by a DOWN ancestor: suppressed, attached to the root of that chain.
         const root = rootOf(near)
         const ro = own.get(root)!
-        e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: root, via: near, evidenceAt: ro.evidenceAt, freshUntil: ro.freshUntil,
+        e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: root, via: near, evidenceAt: ro.evidenceAt, freshUntil: ro.freshUntil, attachedRoot: root,
           reason: `Not known while ${label(root)} is NOT OK: caused by ${label(root)}.${near !== root ? ' The nearest parent that is down is on the way to it.' : ''}` }
-      } else if (doubt) {
-        e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: doubt, via: doubt,
-          reason: `Not known yet: waiting for the evidence of ${label(doubt)}, which may be down. Own result: ${o.reason}` }
-      } else if (recovered && o.state !== 'unknown') {
-        e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: recovered, via: recovered,
-          reason: `Re-checking: its last result was taken while ${label(recovered)} was down.` }
-        recheckDevice(d.id)
+      } else if (attached && (byId.has(attached) || openByRoot.has(attached) || (Number.isFinite(graceEnd) && now < graceEnd))) {
+        // 2. Review N-1: its root recovered (or left) but the device is not back yet. It stays counted under the root's incident: within
+        //    the grace "not back yet" (re-checked at once when the grace starts), after it "did not come back". Never an incident of its own.
+        //    Review N-5: a root that was archived or lost its check keeps its devices for the grace too.
+        const until = Number.isFinite(graceEnd) ? graceEnd : now + policy.recoveryGraceMs
+        if (!Number.isFinite(graceEnd)) recheckDevice(d.id)
+        // After the grace the device stays counted only under an incident that exists; otherwise it is judged on its own.
+        const rootKnown = openByRoot.has(attached)
+        if (now < until || rootKnown) {
+          e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: attached, via: attached, attachedRoot: attached, graceUntil: iso(until),
+            reason: now < until
+              ? `Not back yet after ${label(attached)} recovered (counted under its incident for up to ${minutes(policy.recoveryGraceMs)}). Own result: ${o.reason}`
+              : `Did not come back after ${label(attached)} recovered (counted under its incident). Own result: ${o.reason}` }
+        }
+      } else {
+        const doubt = list.find(doubtful)
+        if (doubt) {
+          // 3. A parent in doubt: held, but only for a bounded time (review N-2); the first-failure time is kept (no restart by flapping).
+          const hs = ms(d.heldSince)
+          const since = Number.isFinite(hs) ? hs : now
+          if (activelyFailing) failingBehind.set(doubt, [...(failingBehind.get(doubt) ?? []), d.id])
+          if (now - since < policy.holdLimitMs) {
+            e = { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: doubt, via: doubt, heldSince: iso(since), rootSince: keepRootSince(),
+              reason: `Not known yet: waiting for the evidence of ${label(doubt)}, which may be down (at most ${minutes(policy.holdLimitMs)}). Own result: ${o.reason}` }
+          } else {
+            e = { ...e, heldSince: iso(since), reason: `${label(doubt)} cannot be verified (no confirmed evidence for ${minutes(now - since)}): judged on its own. ${o.reason}` }
+            if (activelyFailing) unverifiable.set(doubt, [...(unverifiable.get(doubt) ?? []), d.id])
+          }
+        }
       }
-    }
-    if (e.cause === 'parent') e.period = 'suppressed'
-    if (mw) {
-      e.display = 'maintenance'
-      e.period = 'maintenance'
     }
     devices.set(d.id, e)
   }
 
-  // Root candidates: NOT OK, not explained by a parent, and still being seen failing (the last result a failure).
+  // Review N-2: many devices behind an unverifiable parent failing together are ONE incident on that parent; a few are judged each on its own.
+  const groupedRoots = new Set<string>()
+  for (const [p] of unverifiable) {
+    // Decided on everything failing behind it, so the devices whose own limit ran out first do not open incidents of their own.
+    const list = failingBehind.get(p) ?? []
+    const behind = descendants(p).filter((x) => (checksOf.get(x) ?? []).length > 0).length
+    if (list.length >= 2 && list.length * 2 >= behind) {
+      groupedRoots.add(p)
+      for (const x of list) {
+        const e = devices.get(x)!
+        devices.set(x, { ...e, state: 'unknown', display: 'unknown', cause: 'parent', suppressedBy: p, via: p, rootSince: null,
+          reason: `Not known: ${label(p)} cannot be verified and ${list.length} devices behind it are failing (one incident on ${label(p)}).` })
+      }
+    }
+  }
+  for (const e of devices.values()) {
+    e.period = e.cause === 'parent' ? 'suppressed' : e.state
+    if (e.maintenanceWindowId) {
+      e.display = 'maintenance'
+      e.period = 'maintenance'
+    }
+  }
+
+  // Root candidates: NOT OK, not explained, still being seen failing (a NOT OK that is recovering opens nothing).
   const candidates = [...devices.values()].filter((e) => e.state === 'not_ok' && !e.suppressedBy && own.get(e.assetId)?.last?.outcome === 'fail')
   const settleMs = (id: string) => {
     if (own.get(id)?.cause === 'check') return 0 // nothing above explains it
     const intervals = anc(id).map((p) => reachOf(p)?.cfg.intervalSec ?? 0)
     const max = Math.max(0, ...intervals)
-    return max > 0 ? max * 1000 + SETTLE_TICK_MS : 0
+    return max > 0 ? Math.min(max * 1000, SETTLE_CAP_MS) + SETTLE_TICK_MS : 0
   }
   const roots: string[] = []
   for (const e of candidates) {
     const prev = ms(byId.get(e.assetId)?.rootSince)
     const since = Number.isFinite(prev) ? prev : now
-    e.rootSince = new Date(since).toISOString()
-    if (now - since >= settleMs(e.assetId)) roots.push(e.assetId)
+    e.rootSince = iso(since)
+    if (own.get(e.assetId)?.cause === 'check') {
+      roots.push(e.assetId)
+      continue
+    }
+    // Review N-4: every ancestor must have a result taken after the device became a candidate (forced at once), and the wait is capped.
+    const stale = anc(e.assetId).map(reachOf).filter((c): c is { cfg: CheckConfig; row: CheckStateRow } => !!c && !(ms(c.row.lastRunAt) > since))
+    for (const c of stale) recheckCheck(c)
+    if (stale.length === 0 && now - since >= settleMs(e.assetId)) roots.push(e.assetId)
   }
+  for (const p of groupedRoots) if (!roots.includes(p)) roots.push(p)
 
   const affected = new Map<string, string[]>()
-  for (const e of devices.values()) if (e.suppressedBy && down(e.suppressedBy)) affected.set(e.suppressedBy, [...(affected.get(e.suppressedBy) ?? []), e.assetId])
+  for (const e of devices.values()) if (e.cause === 'parent' && e.suppressedBy) affected.set(e.suppressedBy, [...(affected.get(e.suppressedBy) ?? []), e.assetId])
+  const counted = (root: string) => (affected.get(root) ?? []).filter((x) => down(root) || groupedRoots.has(root) || devices.get(x)?.attachedRoot === root || openByRoot.has(root))
   const camerasUnder = (root: string) => {
     let n = byId.get(root)?.cameraCount ?? 0
-    for (const a of affected.get(root) ?? []) n += byId.get(a)?.cameraCount ?? 0
+    for (const a of counted(root)) n += byId.get(a)?.cameraCount ?? 0
     return n
   }
+  const plural = (n: number) => `${n} device${n === 1 ? '' : 's'}`
   const title = (root: string) => {
-    const e = devices.get(root)!
-    const what = e.cause === 'host' ? 'not reachable' : e.cause === 'agent' ? 'agent not checking in' : e.cause === 'check' ? 'check failing' : 'no current evidence'
-    const n = affected.get(root)?.length ?? 0
-    return `${label(root)}: ${what}${n > 0 ? `; ${n} device${n === 1 ? '' : 's'} behind it not known` : ''}`
+    const e = devices.get(root)
+    const n = counted(root).length
+    if (!e) return `${label(root)}: no longer monitored`
+    if (groupedRoots.has(root)) return `${label(root)}: cannot be verified; ${plural(n)} behind it failing`
+    if (e.state === 'ok' && n > 0) {
+      const waiting = counted(root).some((x) => { const g = ms(devices.get(x)?.graceUntil); return Number.isFinite(g) && now < g })
+      return `${label(root)}: recovered; ${plural(n)} behind it ${waiting ? 'not back yet' : 'did not come back'}`
+    }
+    if (e.state !== 'not_ok') return `${label(root)}: no current evidence (${e.display.toUpperCase()}); last seen failing${n > 0 ? `; ${plural(n)} behind it not known` : ''}`
+    const what = e.cause === 'host' ? 'not reachable' : e.cause === 'agent' ? 'agent not checking in' : e.cause === 'check' ? 'check failing' : 'not known'
+    return `${label(root)}: ${what}${n > 0 ? `; ${plural(n)} behind it not known` : ''}`
   }
 
   const ops: IncidentOps = { open: [], update: [], release: [], windowEnded: [], close: [] }
-  const openByRoot = new Map(input.openIncidents.map((i) => [i.rootAssetId, i]))
-  const rootSet = new Set(roots)
   for (const r of roots.sort()) {
     if (openByRoot.has(r)) continue
     const e = devices.get(r)!
-    const list = (affected.get(r) ?? []).sort()
+    const list = counted(r).sort()
+    const cause: Cause = groupedRoots.has(r) ? 'host' : e.cause
     ops.open.push({
-      rootAssetId: r, locationId: e.locationId, cause: e.cause, title: title(r), held: !!e.maintenanceWindowId, windowId: e.maintenanceWindowId,
+      rootAssetId: r, locationId: e.locationId, cause, title: title(r), held: !!e.maintenanceWindowId, windowId: e.maintenanceWindowId,
       affectedCount: list.length, cameraCount: camerasUnder(r), affected: list.slice(0, AFFECTED_SAMPLE),
     })
   }
@@ -392,23 +493,29 @@ export function evaluate(input: EvaluationInput): Evaluation {
       ops.close.push({ id: i.id, reason: 'removed', mergedIntoRoot: null })
       continue
     }
-    // Close only on positive evidence: OK again, or now explained by a DOWN parent. STALE / UNKNOWN / recovering keep it open.
-    if (e.state === 'ok') {
+    const list = counted(i.rootAssetId).sort()
+    // Review N-6: an incident about the device's own check stays open while that check is still NOT OK, whatever its host does.
+    const keepForCheck = i.cause === 'check' && ownCheckFailing(i.rootAssetId)
+    // Close only on positive evidence: OK again with nothing behind it still out, or now explained by a DOWN parent.
+    if (e.state === 'ok' && list.length === 0 && !keepForCheck) {
       ops.close.push({ id: i.id, reason: 'recovered', mergedIntoRoot: null })
       continue
     }
-    if (e.suppressedBy && down(e.suppressedBy)) {
+    if (e.suppressedBy && down(e.suppressedBy) && !keepForCheck) {
+      ops.close.push({ id: i.id, reason: 'merged', mergedIntoRoot: rootOf(e.suppressedBy) })
+      continue
+    }
+    if (e.suppressedBy && groupedRoots.has(e.suppressedBy) && !keepForCheck) {
       ops.close.push({ id: i.id, reason: 'merged', mergedIntoRoot: e.suppressedBy })
       continue
     }
-    const list = (affected.get(i.rootAssetId) ?? []).sort()
-    const t = rootSet.has(i.rootAssetId) || e.state === 'not_ok' ? title(i.rootAssetId) : `${label(i.rootAssetId)}: no current evidence (${e.display.toUpperCase()}); last seen failing`
-    const cause = e.cause === 'parent' || e.cause === 'none' || e.cause === 'no_checks' ? (i.cause as Cause) : e.cause
+    const t = keepForCheck && e.cause !== 'check' ? `${label(i.rootAssetId)}: check failing (its host is not answering now)` : title(i.rootAssetId)
+    const cause = keepForCheck ? 'check' : groupedRoots.has(i.rootAssetId) ? 'host' : e.cause === 'parent' || e.cause === 'none' || e.cause === 'no_checks' ? (i.cause as Cause) : e.cause
     if (i.affectedCount !== list.length || i.title !== t || i.cameraCount !== camerasUnder(i.rootAssetId) || i.cause !== cause) {
       ops.update.push({ id: i.id, title: t, affectedCount: list.length, cameraCount: camerasUnder(i.rootAssetId), affected: list.slice(0, AFFECTED_SAMPLE), cause })
     }
     // Held during the window. At its end: mark it and re-check the root and its dependants at once; alert only on a failure taken
-    // after the end (a pass closes it, never alerted, through the recovery above once the state is OK).
+    // after the end (a pass closes it, never alerted). Review N-3: no result at all within the hold limit after the end -> it alerts too.
     if (i.alert === 'held' && !e.maintenanceWindowId) {
       const ended = ms(i.windowEndedAt)
       if (!Number.isFinite(ended)) {
@@ -417,7 +524,11 @@ export function evaluate(input: EvaluationInput): Evaluation {
         for (const x of descendants(i.rootAssetId)) recheckDevice(x)
       } else {
         const last = own.get(i.rootAssetId)?.last
-        if (e.state === 'not_ok' && last?.outcome === 'fail' && ms(last.at) > ended) ops.release.push({ id: i.id })
+        const failedAfter = e.state === 'not_ok' && last?.outcome === 'fail' && ms(last.at) > ended
+        // Only when no usable result (a pass or a failure) was taken after the end: a passing root that is still closing is left alone.
+        const usableAfter = ms(last?.at) > ended && last?.outcome !== 'error'
+        const silentTooLong = e.state !== 'ok' && !usableAfter && now - ended >= policy.holdLimitMs
+        if (failedAfter || silentTooLong) ops.release.push({ id: i.id })
       }
     }
   }
@@ -429,5 +540,6 @@ export function sameDevice(a: DeviceEval | undefined, b: DeviceEval): boolean {
   if (!a) return false
   return a.state === b.state && a.display === b.display && a.cause === b.cause && a.reason === b.reason && a.evidenceAt === b.evidenceAt &&
     a.freshUntil === b.freshUntil && a.suppressedBy === b.suppressedBy && a.via === b.via && a.maintenanceWindowId === b.maintenanceWindowId &&
-    a.locationId === b.locationId && a.rootSince === b.rootSince && a.period === b.period && JSON.stringify(a.checks) === JSON.stringify(b.checks)
+    a.locationId === b.locationId && a.rootSince === b.rootSince && a.period === b.period && a.attachedRoot === b.attachedRoot &&
+    a.graceUntil === b.graceUntil && a.heldSince === b.heldSince && JSON.stringify(a.checks) === JSON.stringify(b.checks)
 }
