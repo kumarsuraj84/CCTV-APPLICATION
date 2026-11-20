@@ -88,6 +88,46 @@ describe('Windows lab: fleet executor (F-1, UNVERIFIED until run on a lab PC)', 
     expect(out).toMatch(/again_marker=False/)
   })
 
+  // F-1 fix round (review I-4): the acknowledgement leaves before the run and the agent keeps checking in while a command runs.
+  it('a long-running script: the heartbeat check-in carries ack and start before the run and is called again while it runs', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string }
+    const fleet = path.join(dir, 'f3')
+    const script = 'Start-Sleep -Seconds 12\r\nWrite-Output "slept"\r\n'
+    const sha = createHash('sha256').update(script).digest('hex')
+    const now = Math.floor(Date.now() / 1000)
+    const utc = (s: number) => new Date(s * 1000).toISOString().replace('.000Z', 'Z')
+    const env = canonicalize({
+      v: 1, type: 'command', command_id: '22222222-2222-4222-8222-222222222222', key_id: 'k-lab', device_id: 'lab-device', job_id: 'lab-job-2', idempotency_key: 'lab-job-2:h', attempt: 1,
+      action: 'script.run', artifact: { id: 'a', family_id: 'f', version: '1', sha256: sha, size_bytes: script.length, package_type: 'ps1', file_name: 'lab.ps1' },
+      definition: { params_schema: {}, run: { args: [], timeout_sec: 60, success_exit_codes: [0], reboot_exit_codes: [] }, detection: { type: 'file_absent', path: path.join(dir, 'never-there.txt') } },
+      params: {}, not_before: utc(now - 60), not_after: utc(now + 3600), counter: 1,
+    })
+    const sigText = sign('sha256', Buffer.from(`drishti.command.v1\n${env}`, 'utf8'), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+    const out = run([
+      `$script:FleetHeartbeatSec = 1`,
+      `$fp = Get-DrishtiFleetPaths -DataRoot ${quote(fleet)}`,
+      `New-Item -ItemType Directory -Path $fp.Root, $fp.Staging, $fp.Journal, $fp.Work -Force | Out-Null`,
+      `Set-Content -LiteralPath (Join-Path $fp.Staging '${sha}.ps1') -Value ${quote(script)} -NoNewline -Encoding ASCII`,
+      `$keys = @{ 'k-lab' = @{ x = ${quote(jwk.x)}; y = ${quote(jwk.y)}; not_after = $null; revoked = $false; generation = 1 } }`,
+      `$chk = Get-DrishtiEnvelopeCheck -Command @{ command_id = '22222222-2222-4222-8222-222222222222'; key_id = 'k-lab'; envelope = ${quote(env)}; signature = ${quote(sigText)} } -DeviceId 'lab-device' -Keys $keys -Seen @{} -CounterFloor 0 -NowSec ${now}`,
+      `$script:beats = @()`,
+      `$hb = { param($Upload) $script:beats += , ((@($Upload.reports) | ForEach-Object { $_.kind }) -join '+'); return $null }`,
+      `$state = @{ seen = @{}; counter_floor = 0; pending = @(); queued = @() }`,
+      `Invoke-DrishtiFleetCommand -Paths $fp -State $state -Envelope $chk.Envelope -BaseUrl 'https://lab.invalid' -Bearer 'x' -LogPath (Join-Path $fp.Work 'lab.log') -NowSec ${now} -Heartbeat $hb`,
+      `'first=' + $script:beats[0]`,
+      `'beats=' + $script:beats.Count`,
+    ])
+    expect(out).toMatch(/first=ack\+start/)
+    expect(Number(/beats=(\d+)/.exec(out)?.[1] ?? 0)).toBeGreaterThanOrEqual(2)
+  })
+
+  it.skipIf(process.env.DRISHTI_WINDOWS_LAB_WU !== '1')('Windows Update work is bounded: past its deadline the background job is stopped and the outcome is unknown (review I-4)', () => {
+    const out = run([`$r = Invoke-DrishtiWindowsUpdate -Classes @('security') -TimeoutSec 1; 'outcome=' + $r.Outcome; 'jobs=' + @(Get-Job).Count`])
+    expect(out).toMatch(/outcome=unknown/)
+    expect(out).toMatch(/jobs=0/)
+  })
+
   it.skipIf(process.env.DRISHTI_WINDOWS_LAB_RESTART !== '1')('a controlled restart shows the warning and is aborted by the stop request (scheduled 60 minutes ahead, aborted at once)', () => {
     const now = Math.floor(Date.now() / 1000)
     const out = run([
@@ -118,5 +158,8 @@ describe('Windows lab: fleet executor (F-1, UNVERIFIED until run on a lab PC)', 
   it.todo('MANUAL: power off the PC right after "started": after boot the job is reconciled from the journal and the detection rule, never re-run')
   it.todo('MANUAL: a signed-in user sees the restart warning; the administrator cancels the rollout and the restart is aborted')
   it.todo('MANUAL: Windows patching on a lab PC with missing updates; pending restart reported; no automatic restart')
+  it.todo('MANUAL (review M-10): a lab .msi with INSTALLDIR="C:\\Program Files\\Drishti Lab" installs into that folder (msiexec reads PROPERTY="value")')
+  it.todo('MANUAL (review I-5): a lab .msi that asks for a restart (exit 3010) is reported "reboot pending" and the PC does not restart; a lab .exe runs only with its silent switches')
+  it.todo('MANUAL (review I-4): a 40-minute lab script keeps the PC checking in every minute; the job shows running (not unknown) until it ends')
   it.todo('MANUAL: AMSI / Defender view of the ECDSA verification (CNG import of the public blob) and of RemoteSigned script runs')
 })

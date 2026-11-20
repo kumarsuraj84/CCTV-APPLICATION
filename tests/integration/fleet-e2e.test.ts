@@ -2,15 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FleetPC } from '@/lib/fleet/agent-sim'
 import { createRollout, decideRollout, operateRollout, previewTargets, webStore, type Actor } from '@/lib/fleet/admin'
-import { checkEnvelope, generateSigningKey, type CommandEnvelope } from '@/lib/fleet/envelope'
+import { checkEnvelope, COMMAND_DOMAIN, generateSigningKey, revocationMessage, rotationMessage, signText, type CommandEnvelope } from '@/lib/fleet/envelope'
 import { FleetSigner } from '@/lib/fleet/signer-core'
 import { directSignerClient } from '@/lib/fleet/signer-http'
 import { analyseEvents } from '@/lib/jobs/testing'
-import { tokenHash } from '@/lib/jobs/redact'
 import { adminClient, atLocation, cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
 import { serviceClient } from '../setup/service-keys'
 import {
-  approvedArtifact, approvedRollout, call, drive, enrolPC, rolloutInput, rolloutState, subjectOf, testSigner, testWorker, WorkerClock,
+  approvedArtifact, approvedRollout, call, drive, enrolPC, fakeMsi, iso, msiDefinition, productCode, releaseWorker, rolloutInput, rolloutState, subjectOf, testSigner, testWorker, WorkerClock,
 } from '../helpers/fleet-world'
 
 // F-1 (migration 20261021000058, docs/drishti/fleet-changes.md): controlled fleet changes end to end, through the REAL code paths: the
@@ -58,7 +57,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
   it('happy path: library -> review -> rollout -> approval -> canary -> batches; signed, verified on each computer, executed once, audited', async () => {
     const pcs = [await enrolPC(web(), actor, await place()), await enrolPC(web(), actor, await place()), await enrolPC(web(), actor, await place())]
     for (const pc of pcs) await pc.cycle() // keys -> fleet ready
-    const art = await approvedArtifact(web(), actor, approver)
+    const art = await approvedArtifact(web(), requester, orgId, approver)
     const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, pcs.map((p) => p.sim.disk.endpointId!), { scopeKind: 'endpoint' }))
     const worker = await testWorker({ signer: sig.client })
     const steps = await drive(worker, pcs, async () => ['completed', 'partially_failed', 'failed'].includes((await rolloutState(orgId, id)).state))
@@ -92,7 +91,10 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
         else expect(f.grantees, f.name).not.toContain('agent_service')
         if (f.name.startsWith('fleet_signer_')) expect(f.grantees, f.name).toEqual(['fleet_signer'])
         else expect(f.grantees, f.name).not.toContain('fleet_signer')
-        if (['fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate'].includes(f.name)) expect(f.grantees, f.name).toEqual(['authenticated'])
+        if (['fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_rollout_claim', 'fleet_upload_ticket'].includes(f.name)) expect(f.grantees, f.name).toEqual(['authenticated'])
+        // Review M-3: the worker's fenced functions are the worker's alone.
+        if (f.name.startsWith('fleet_worker_')) expect(f.grantees, f.name).toEqual(['monitor_worker'])
+        if (f.name === 'fleet_store_lease') expect(f.grantees, f.name).toEqual(['service_role'])
       }
       expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(
         ['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_fleet_artifact', 'agent_fleet_exchange', 'agent_rotate'])
@@ -106,7 +108,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
           ['fleet_store_commit', { p_ns: forged.ns, p_org: orgId, p_changes: {} }],
           ['fleet_store_read', { p_ns: forged.ns, p_org: orgId, p_op: 'rollouts' }],
           ['fleet_approval_record', { p_rollout: 'x', p_decision: 'approve', p_subject: '0'.repeat(64), p_acknowledged: true }],
-          ['fleet_artifact_create', { p_org: orgId, p_actor: requester.id, p_family: null, p_name: 'x', p_description: null, p_action: 'script.run', p_package_type: 'none', p_file_name: null, p_data_b64: null, p_sha256: '0'.repeat(64), p_risk: 'high', p_definition: {}, p_definition_sha256: '0'.repeat(64) }],
+          ['fleet_artifact_create', { p_org: orgId, p_ticket: randomUUID(), p_family: null, p_name: 'x', p_description: null, p_action: 'script.run', p_package_type: 'none', p_file_name: null, p_data_b64: null, p_sha256: '0'.repeat(64), p_risk: 'high', p_definition: {}, p_definition_sha256: '0'.repeat(64) }],
           ['fleet_artifact_review', { p_artifact: randomUUID(), p_decision: 'approved' }],
           ['fleet_worker_store', { p_lease_name: 'fleet', p_fencing_token: 1, p_ns: forged.ns, p_org: orgId, p_op: 'rollouts', p_arg: {} }],
         ] as const) expect(code(await call(c, fn, args)), `${fn}`).toMatch(/^(42501|PGRST202)$/)
@@ -131,11 +133,10 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const pc2 = await enrolPC(web(), actor, loc2)
       await pc1.cycle()
       await pc2.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       // A library version is never reviewed by its author.
       const { reviewArtifact, uploadArtifact } = await import('@/lib/fleet/admin')
-      const { fakeMsi, msiDefinition, productCode } = await import('../helpers/fleet-world')
-      const up = await uploadArtifact(web(), actor, { family: null, name: 'own review', description: null, action: 'software.install', risk: 'medium', file: { name: 'p.msi', bytes: fakeMsi() }, definitionJson: msiDefinition(productCode()), rollbackFamily: null })
+      const up = await uploadArtifact(web(), requester.client, { orgId, family: null, name: 'own review', description: null, action: 'software.install', risk: 'medium', file: { name: 'p.msi', bytes: fakeMsi() }, definitionJson: msiDefinition(productCode()), rollbackFamily: null })
       expect(up.ok).toBe(true)
       if (up.ok) {
         const ownReview = await reviewArtifact(requester.client, up.id, 'approved', null)
@@ -174,10 +175,57 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       await operateRollout(web(), requester.client, actor, c.rolloutId, 'cancel', 'test done')
     })
 
+    // Review I-2: one administrator with the web app's key names someone else as the author, then approves "someone else's" change.
+    it('authorship comes from the signed-in person: a rollout or upload attributed by the web app to someone else cannot be approved or recorded', async () => {
+      const pc = await enrolPC(web(), actor, await place())
+      await pc.cycle()
+      const art = await approvedArtifact(web(), requester, orgId, approver)
+      // The web app (its key) writes a rollout naming approver2 as author and requester; the requester then tries to approve it.
+      const forged = await createRollout(web(), requester.client, { id: approver2.id, orgId }, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!] }))
+      expect(forged.ok).toBe(false)
+      if (!forged.ok) expect(forged.error).toMatch(/only the person who wrote this version/i)
+      const { data: rows } = await adminClient().from('fleet_rollouts').select('id, record').eq('ns', `org:${orgId}`).order('seq', { ascending: false }).limit(1)
+      const r = rows![0] as unknown as { id: string; record: { approval_subject: string; plan: { requested_by: string }; state: string } }
+      expect([r.record.plan.requested_by, r.record.state]).toEqual([approver2.id, 'pending_approval'])
+      const self = await decideRollout(web(), requester.client, actor, r.id, { decision: 'approve', subject: r.record.approval_subject, acknowledged: true, note: null })
+      expect(self.ok).toBe(false)
+      if (!self.ok) expect(self.error).toMatch(/has not confirmed this version/)
+      // Nobody else can approve it either until the named requester confirms it as themselves; the signer refuses it too.
+      const other = await decideRollout(web(), approver.client, { id: approver.id, orgId }, r.id, { decision: 'approve', subject: r.record.approval_subject, acknowledged: true, note: null })
+      expect(other.ok).toBe(false)
+      const { data: ledger } = await adminClient().from('fleet_approvals').select('id').eq('rollout_id', r.id)
+      expect(ledger ?? []).toEqual([])
+      // Library: the upload is recorded under the person who asked for the ticket, never a value the web app passes.
+      const bytes = fakeMsi()
+      const sha = (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex')
+      const def = JSON.parse(msiDefinition(productCode()))
+      const { definitionHash, checkDefinition } = await import('@/lib/fleet/library')
+      const d = checkDefinition('software.install', 'msi', def)
+      if (!d.ok) throw new Error('definition')
+      const create = (ticket: unknown, hash = sha) => call(web(), 'fleet_artifact_create', {
+        p_org: orgId, p_ticket: ticket, p_family: null, p_name: 'forged author', p_description: null, p_action: 'software.install', p_package_type: 'msi',
+        p_file_name: 'p.msi', p_data_b64: bytes.toString('base64'), p_sha256: hash, p_risk: 'medium', p_definition: d.value, p_definition_sha256: definitionHash(d.value),
+      })
+      expect((await create(randomUUID())).error?.code).toBe('42501')
+      const ticket = await call(requester.client, 'fleet_upload_ticket', { p_action: 'software.install', p_sha256: sha })
+      expect(ticket.error).toBeNull()
+      expect((await create(ticket.data, 'e'.repeat(64))).error?.code).toBe('42501') // the ticket names another package
+      const made = await create(ticket.data)
+      expect(made.error).toBeNull()
+      expect((await create(ticket.data)).error?.code).toBe('42501') // used once only
+      const { data: row } = await adminClient().from('fleet_artifacts').select('created_by').eq('id', (made.data as { id: string }).id).single()
+      expect(row?.created_by).toBe(requester.id)
+      // A person without the organisation-wide capability gets no ticket.
+      expect((await call(locAdmin.client, 'fleet_upload_ticket', { p_action: 'software.install', p_sha256: sha })).error?.code).toBe('42501')
+      await operateRollout(web(), approver2.client, { id: approver2.id, orgId }, r.id, 'cancel', 'test done')
+    })
+
     it('a high-risk change needs a session confirmed with the authenticator app and two approvers', async () => {
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver, { risk: 'high' })
+      // Review M-2: a high-risk library version is reviewed only in a session confirmed with the authenticator app.
+      await expect(approvedArtifact(web(), requester, orgId, approver, { risk: 'high' })).rejects.toThrow(/authenticator app/)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const c = await createRollout(web(), requester.client, actor, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], risk: 'high' }))
       expect(c.ok).toBe(true)
       if (!c.ok) return
@@ -193,7 +241,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     it('approvals forged into the engine record (no ledger row by a person) are refused: nothing is signed, the job fails, the refusal is audited', async () => {
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const c = await createRollout(web(), requester.client, actor, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       expect(c.ok).toBe(true)
       if (!c.ok) return
@@ -224,7 +272,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       await a.cycle()
       await b.cycle()
       a.holdQueue = true
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [a.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: sig.client })
       await worker.run()
@@ -259,7 +307,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const clock = new WorkerClock()
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: sig.client, clock })
       await worker.run()
@@ -282,7 +330,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const clock = new WorkerClock()
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: sig.client, clock })
       await worker.run()
@@ -299,12 +347,48 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     })
   })
 
+  // Review I-3: an installer that hung and was ended may have changed something. Reconcile never says "not applied" for it, so the job
+  // is never offered again and never ends as "failed, attempts exhausted": it stays unknown until a person settles it.
+  describe('a run that timed out', () => {
+    it('lost result after a timed-out run: reconcile answers unknown from the detection rule; nothing re-runs; a person must decide', async () => {
+      const clock = new WorkerClock()
+      const timedOut = () => ({ outcome: 'unknown' as const, exit_code: -1, message: 'timed out after 600 s (ended)' })
+      const pc = await enrolPC(web(), actor, await place(), { behaviour: timedOut })
+      await pc.cycle()
+      const art = await approvedArtifact(web(), requester, orgId, approver)
+      const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' }, maxAttempts: 3, expiresAt: iso(Date.now() + 20 * 86_400_000) }))
+      const worker = await testWorker({ signer: sig.client, clock })
+      await worker.run()
+      await pc.cycle()
+      expect([...pc.executions.values()]).toEqual([1])
+      pc.disk.pending = [] // the acknowledgement and the result are lost; the journal says "done, unknown"
+      const seen = new Set<string>()
+      for (let i = 0; i < 24; i++) {
+        clock.advance(6 * 3_600_000)
+        await worker.run()
+        await pc.cycle()
+        const j = (await rolloutState(orgId, id)).jobs[0]
+        seen.add(j.state)
+        if ((j.record as { needs_manual: boolean }).needs_manual && j.state === 'unknown') break
+      }
+      const job = (await rolloutState(orgId, id)).jobs[0]
+      expect([job.state, (job.record as { needs_manual: boolean }).needs_manual], JSON.stringify([...seen])).toEqual(['unknown', true])
+      expect(job.attempt).toBe(1)
+      expect(seen.has('failed')).toBe(false)
+      expect([...pc.executions.values()]).toEqual([1])
+      const { data: rec } = await adminClient().from('fleet_agent_reports').select('body').eq('job_id', job.id).eq('kind', 'reconcile')
+      expect((rec ?? []).map((r) => (r.body as { state: string }).state).every((s) => s === 'unknown')).toBe(true)
+      expect((rec ?? []).length).toBeGreaterThan(0)
+      await operateRollout(web(), requester.client, actor, id, 'cancel', 'test done')
+    })
+  })
+
   describe('rollout controls', () => {
     it('cancel while a command waits on the computer: the stop request drops it unrun; an expired waiting command is refused on return', async () => {
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
       pc.holdQueue = true
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: sig.client })
       await worker.run()
@@ -321,7 +405,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       let now = Date.now()
       const late = new FleetPC(pc.sim, { now: () => now, disk: pc.disk })
       late.holdQueue = true
-      const art2 = await approvedArtifact(web(), actor, approver)
+      const art2 = await approvedArtifact(web(), requester, orgId, approver)
       const id2 = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art2.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       await worker.run()
       await late.cycle()
@@ -340,7 +424,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const others = [await enrolPC(web(), actor, where), await enrolPC(web(), actor, where)]
       const pcs = [failing, ...others]
       for (const pc of pcs) await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: pcs.map((p) => p.sim.disk.endpointId!), canary: { mode: 'first_n', count: 1, soakMinutes: 0 } }))
       // Which computer is the canary depends on the order of ids: both outcomes are checked.
       // Make the failing computer the canary (first in order): the order is by computer id; find who is the canary.
@@ -367,7 +451,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     it('pause stops new offers; resume continues to completion', async () => {
       const pcs = [await enrolPC(web(), actor, await place()), await enrolPC(web(), actor, await place())]
       for (const pc of pcs) await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: pcs.map((p) => p.sim.disk.endpointId!), canary: { mode: 'first_n', count: 1, soakMinutes: 0 } }))
       const worker = await testWorker({ signer: sig.client })
       await worker.run()
@@ -384,14 +468,14 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     it('a newer started rollout of the same library item supersedes the queued job of an older one (computer offline meanwhile)', async () => {
       const pc = await enrolPC(web(), actor, await place())
       await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const a = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: sig.client })
       // The computer has not checked in for hours: offline.
       expect((await call(adminClient(), 'endpoint_age_test', { p_org: orgId, p_token: null, p_endpoint: pc.sim.disk.endpointId, p_seconds: 3 * 3600 })).error).toBeNull()
       await worker.run()
       expect((await rolloutState(orgId, a)).jobs[0].state).toBe('queued')
-      const v2 = await approvedArtifact(web(), actor, approver, { family: art.family, code: art.code })
+      const v2 = await approvedArtifact(web(), requester, orgId, approver, { family: art.family, code: art.code })
       const b = await approvedRollout(web(), requester, approver, orgId, rolloutInput(v2.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       await worker.run()
       const old = await rolloutState(orgId, a)
@@ -405,7 +489,7 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
     it('only the holder of the engine lease offers; a worker with a stale worker-lease token writes nothing', async () => {
       const pcs = [await enrolPC(web(), actor, await place()), await enrolPC(web(), actor, await place())]
       for (const pc of pcs) await pc.cycle()
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: pcs.map((p) => p.sim.disk.endpointId!), canary: { mode: 'none' } }))
       const w1 = await testWorker({ signer: sig.client })
       const w2 = await testWorker({ signer: sig.client, holder: randomUUID() })
@@ -415,11 +499,45 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       expect(Math.min(r1.offered, r2.offered)).toBe(0)
       const st = await rolloutState(orgId, id)
       expect(st.jobs.every((j) => j.attempt === 1)).toBe(true)
-      // A worker whose worker-lease token is stale is refused by the database (WL001) on its first write.
-      const stale = { ...w1, lease: { name: w1.leaseName, token: () => 999_999 } }
-      const res = await call(serviceClient('monitor_worker'), 'fleet_worker_orgs', { p_lease_name: stale.lease.name, p_fencing_token: 999_999 })
-      expect(res.error?.code).toBe('WL001')
       await operateRollout(web(), requester.client, actor, id, 'cancel', 'test done')
+    })
+
+    // Review I-6: worker A reads, loses its worker lease to B (A gave it up, B took it), then tries every kind of fenced write.
+    it('a worker that lost its worker lease between reading and writing is refused (WL001) on every write and changes nothing', async () => {
+      const pc = await enrolPC(web(), actor, await place())
+      await pc.cycle()
+      const art = await approvedArtifact(web(), requester, orgId, approver)
+      const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
+      const a = await testWorker({ signer: sig.client, holder: randomUUID() })
+      // A reads (fenced read with its valid token): the job and its version.
+      const read = await call(serviceClient('monitor_worker'), 'fleet_worker_store', { p_lease_name: a.leaseName, p_fencing_token: a.token, p_ns: `org:${orgId}`, p_org: orgId, p_op: 'rollout', p_arg: { id } })
+      expect(read.error).toBeNull()
+      const ro = read.data as { id: string; version: number; state: string }
+      expect(ro.state).toBe('scheduled')
+      const before = (await adminClient().from('fleet_rollouts').select('version, state, record').eq('ns', `org:${orgId}`).eq('id', id).single()).data
+      // A loses the lease; B takes the same lease (a higher token).
+      await releaseWorker({ leaseName: a.leaseName, holder: a.holder, token: a.token })
+      // B is the process that holds the engine's offering lease of this organisation (if any), so it may offer at once.
+      const { data: eng } = await adminClient().from('fleet_engine_leases').select('holder, until_ms').eq('ns', `org:${orgId}`).eq('name', 'offering').maybeSingle()
+      const engHolder = eng && Number(eng.until_ms) > Date.now() ? String(eng.holder) : undefined
+      const b = await testWorker({ signer: sig.client, holder: engHolder, leaseName: a.leaseName })
+      expect(b.token).toBeGreaterThan(a.token)
+      const fenced = (fn: string, args: Record<string, unknown>) => call(serviceClient('monitor_worker'), fn, { p_lease_name: a.leaseName, p_fencing_token: a.token, ...args })
+      // A's commit of what it read (a cancelled job), its report write, its request write, its offer lease: all refused.
+      const commit = await fenced('fleet_worker_store', { p_ns: `org:${orgId}`, p_org: orgId, p_op: 'commit', p_arg: { rollouts: [{ record: { ...ro, state: 'cancelled' }, expected_version: ro.version }] } })
+      expect(commit.error?.code).toBe('WL001')
+      expect((await fenced('fleet_worker_reports_done', { p_org: orgId, p_done: [] })).error?.code).toBe('WL001')
+      expect((await fenced('fleet_worker_request_open', { p_org: orgId, p_job: 'none', p_kind: 'reconcile', p_token: 'stale-worker-token', p_idempotency_key: 'k' })).error?.code).toBe('WL001')
+      expect((await fenced('fleet_worker_store', { p_ns: `org:${orgId}`, p_org: orgId, p_op: 'lease', p_arg: { name: 'offering', holder: a.holder, now: Date.now(), ttl: 60_000 } })).error?.code).toBe('WL001')
+      // A's whole cycle stops at its first fenced call; nothing changed.
+      await expect(a.run()).rejects.toThrow(/WL001/)
+      const after = (await adminClient().from('fleet_rollouts').select('version, state, record').eq('ns', `org:${orgId}`).eq('id', id).single()).data
+      expect(after).toEqual(before)
+      const { data: jobsNow } = await adminClient().from('fleet_jobs').select('id').eq('ns', `org:${orgId}`).eq('rollout_id', id)
+      expect(jobsNow ?? []).toEqual([])
+      // B, holding the lease now, drives the rollout to completion.
+      await drive(b, [pc], async () => (await rolloutState(orgId, id)).state === 'completed')
+      expect([...pc.executions.values()]).toEqual([1])
     })
   })
 
@@ -439,20 +557,67 @@ describe('F-1: controlled fleet changes (database, signer, worker, agent protoco
       const rogue = generateSigningKey()
       const before = pc.disk.keys.length
       const { applyKeyMessage, rotationMessage } = await import('@/lib/fleet/envelope')
-      expect(applyKeyMessage(pc.disk.keys, rotationMessage({ keyId: rogue.keyId, privateKey: rogue.privateKey }, generateSigningKey(), Date.now() + 1000, Date.now()), Date.now()).ok).toBe(false)
+      expect(applyKeyMessage(pc.disk.keys, rotationMessage({ keyId: rogue.keyId, privateKey: rogue.privateKey, generation: 1 }, generateSigningKey(), Date.now() + 1000, Date.now()), Date.now()).ok).toBe(false)
       expect(pc.disk.keys.length).toBe(before)
       // The new signer works; the old key is revoked by the new one and refused from then on.
       const nextSigner = new FleetSigner({ db: () => ({ rpc: (fn, args) => call(serviceClient('fleet_signer'), fn, args) }), key: { keyId: next.keyId, privateKey: next.privateKey, x: next.x, y: next.y } })
       expect((await nextSigner.revoke(oldKeyId)).ok).toBe(true)
       await pc.cycle()
       expect(pc.disk.keys.find((k) => k.key_id === oldKeyId)?.revoked).toBe(true)
-      const art = await approvedArtifact(web(), actor, approver)
+      const art = await approvedArtifact(web(), requester, orgId, approver)
       const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
       const worker = await testWorker({ signer: directSignerClient(nextSigner) })
       await drive(worker, [pc], async () => (await rolloutState(orgId, id)).state === 'completed')
       expect(pc.executions.size).toBe(1)
-      // The old signer can no longer sign here (its key is not active for this organisation).
-      expect(tokenHash('x')).toMatch(/^[0-9a-f]{64}$/)
+      // Review I-6: the old signer really tries to sign an offered job and is refused by the database (key_not_active)...
+      const art2 = await approvedArtifact(web(), requester, orgId, approver)
+      const id2 = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art2.id, [], { scopeKind: 'endpoint', scopeIds: [pc.sim.disk.endpointId!], canary: { mode: 'none' } }))
+      const answers: { ok: boolean; reason?: string }[] = []
+      const spy = { health: () => sig.client.health(), sign: async (r: Parameters<typeof sig.client.sign>[0]) => { const x = await sig.client.sign(r); answers.push(x); return x } }
+      const oldWorker = await testWorker({ signer: spy })
+      const rep = await oldWorker.run()
+      expect(rep.offered).toBe(1)
+      expect(answers).toEqual([{ ok: false, reason: 'key_not_active', retry: true }])
+      const { data: oldCmds } = await adminClient().from('fleet_commands').select('id').eq('rollout_id', id2)
+      expect(oldCmds ?? []).toEqual([])
+      // ... and a command signed with the revoked key reaches nothing on the computer: it is refused as revoked_key.
+      const envText = JSON.stringify({ v: 1, type: 'command', command_id: randomUUID(), key_id: oldKeyId, device_id: pc.sim.disk.endpointId })
+      const forged = { command_id: JSON.parse(envText).command_id as string, key_id: oldKeyId, envelope: envText, signature: signText(COMMAND_DOMAIN, envText, sig.key.privateKey) }
+      expect(checkEnvelope(forged, { deviceId: pc.sim.disk.endpointId!, keys: pc.disk.keys, replay: { seen: new Map(), counter_floor: 0 }, nowMs: Date.now() })).toEqual({ ok: false, reason: 'revoked_key' })
+      await operateRollout(web(), requester.client, actor, id2, 'cancel', 'test done')
+    })
+
+    // Review I-1: the database takes a key message only from the ACTIVE key, and a revocation only of an OLDER key.
+    it('a retiring key can neither revoke the newer key nor rotate in another; a rotation must be the next generation', async () => {
+      const org = await createOrg()
+      try {
+        const k1 = generateSigningKey()
+        const k2 = generateSigningKey()
+        const k3 = generateSigningKey()
+        const db = { rpc: (fn: string, args: Record<string, unknown>) => call(serviceClient('fleet_signer'), fn, args) }
+        const s1 = new FleetSigner({ db: () => db, key: { keyId: k1.keyId, privateKey: k1.privateKey, x: k1.x, y: k1.y } })
+        expect((await s1.publish(org)).ok).toBe(true)
+        expect((await s1.rotateTo({ keyId: k2.keyId, privateKey: k2.privateKey, x: k2.x, y: k2.y }, Date.now() + 86_400_000)).ok).toBe(true)
+        const keys = async () => ((await adminClient().from('fleet_signing_keys').select('key_id, status, generation').eq('org_id', org)).data ?? []).map((k) => [k.key_id === k1.keyId ? 'k1' : k.key_id === k2.keyId ? 'k2' : 'k3', k.status, k.generation]).sort()
+        expect(await keys()).toEqual([['k1', 'retiring', 1], ['k2', 'active', 2]])
+        // K1 (retiring) revokes K2: refused.
+        const rev = revocationMessage(k2.keyId, k1, Date.now())
+        expect((await call(serviceClient('fleet_signer'), 'fleet_signer_key_revoke', { p_org: org, p_key_id: k2.keyId, p_message: { envelope: rev.envelope, signature: rev.signature, signed_by: rev.signed_by } })).error?.code).toBe('42501')
+        // K1 rotates to K3: refused (K1 is not the active key); the signer finds nothing to rotate.
+        const rot = rotationMessage({ ...k1, generation: 2 }, k3, Date.now() + 86_400_000, Date.now())
+        expect((await call(serviceClient('fleet_signer'), 'fleet_signer_key_publish', { p_org: org, p_key_id: k3.keyId, p_x: k3.x, p_y: k3.y, p_rotation: { envelope: rot.envelope, signature: rot.signature, signed_by: rot.signed_by }, p_old_not_after: new Date(Date.now() + 86_400_000).toISOString() })).error?.code).toBe('42501')
+        expect(await s1.rotateTo({ keyId: k3.keyId, privateKey: k3.privateKey, x: k3.x, y: k3.y }, Date.now() + 86_400_000)).toEqual({ ok: true, rotated: 0 })
+        // K2 introducing K3 with a skipped generation: refused; K2 revoking K1 (older): accepted.
+        const skip = rotationMessage({ ...k2, generation: 4 }, k3, Date.now() + 86_400_000, Date.now())
+        expect((await call(serviceClient('fleet_signer'), 'fleet_signer_key_publish', { p_org: org, p_key_id: k3.keyId, p_x: k3.x, p_y: k3.y, p_rotation: { envelope: skip.envelope, signature: skip.signature, signed_by: skip.signed_by }, p_old_not_after: new Date(Date.now() + 86_400_000).toISOString() })).error?.code).toBe('42501')
+        const s2 = new FleetSigner({ db: () => db, key: { keyId: k2.keyId, privateKey: k2.privateKey, x: k2.x, y: k2.y } })
+        expect(await s2.revoke(k1.keyId)).toEqual({ ok: true, revoked: 1 })
+        // A compromise rotation K2 -> K3 revokes K2 in the same step.
+        expect((await s2.rotateTo({ keyId: k3.keyId, privateKey: k3.privateKey, x: k3.x, y: k3.y }, Date.now() + 86_400_000, { revokeOld: true })).ok).toBe(true)
+        expect(await keys()).toEqual([['k1', 'revoked', 1], ['k2', 'revoked', 2], ['k3', 'active', 3]])
+      } finally {
+        await cleanupOrg(org)
+      }
     })
   })
 })

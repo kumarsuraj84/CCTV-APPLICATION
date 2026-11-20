@@ -72,18 +72,26 @@ export async function testSigner(): Promise<{ signer: FleetSigner; client: Signe
 const FILE_HOLDER = randomUUID()
 
 /** A worker lease of its own (fenced like the real one) and the worker's database role. */
-export async function testWorker(o: { signer: SignerClient; clock?: Clock; holder?: string }): Promise<FleetWorkerDeps & { leaseName: string; run(): Promise<CycleReport> }> {
+export async function testWorker(o: { signer: SignerClient; clock?: Clock; holder?: string; leaseName?: string }): Promise<FleetWorkerDeps & { leaseName: string; token: number; run(): Promise<CycleReport> }> {
   const db = fleetClient('monitor_worker')
-  const leaseName = `fleet:t${randomUUID().slice(0, 8)}`
+  const leaseName = o.leaseName ?? `fleet:t${randomUUID().slice(0, 8)}`
   // One engine-lease holder per test file (a new holder would wait for the previous one's 60 s engine lease to run out).
   const holder = o.holder ?? FILE_HOLDER
   const got = await call(db, 'worker_acquire_lease', { p_name: leaseName, p_holder: holder, p_ttl_sec: 900 })
   if (got.error) throw new Error(got.error.message)
-  const token = Number((got.data as { fencing_token: number }[])[0].fencing_token)
+  const row = (got.data as { acquired?: boolean; fencing_token: number }[])[0]
+  if (row.acquired === false) throw new Error(`the worker lease ${leaseName} is held by another worker`)
+  const token = Number(row.fencing_token)
   const deps: FleetWorkerDeps = {
     rpc: (fn, args) => call(db, fn, args), lease: { name: leaseName, token: () => token }, signer: o.signer, holder, clock: o.clock,
   }
-  return { ...deps, leaseName, run: () => runFleetCycle(deps) }
+  return { ...deps, leaseName, token, run: () => runFleetCycle(deps) }
+}
+
+/** A worker gives its lease up (as at shutdown): its token is stale from now on. */
+export async function releaseWorker(w: { leaseName: string; holder: string; token: number }): Promise<void> {
+  const r = await call(fleetClient('monitor_worker'), 'worker_release_lease', { p_name: w.leaseName, p_holder: w.holder, p_fencing_token: w.token })
+  if (r.error) throw new Error(r.error.message)
 }
 
 export async function enrolPC(web: ReturnType<typeof serviceClient>, actor: Actor, location: string, o: { behaviour?: Behaviour; version?: string; name?: string } = {}): Promise<FleetPC> {
@@ -104,15 +112,16 @@ export const productCode = () => `{${randomUUID().toUpperCase()}}`
 
 export const msiDefinition = (code: string) => JSON.stringify({
   params_schema: { channel: { type: 'string', label: 'Update channel', required: false, max_length: 20, enum: ['stable', 'beta'], default: 'stable' } },
-  run: { args: ['/qn', '/norestart', 'CHANNEL={channel}'], timeout_sec: 600, success_exit_codes: [0, 3010], reboot_exit_codes: [3010] },
+  // An msi takes PROPERTY=value only: the agent itself runs it /qn /norestart (fix round, review I-5).
+  run: { args: ['CHANNEL={channel}'], timeout_sec: 600, success_exit_codes: [0, 3010], reboot_exit_codes: [3010] },
   detection: { type: 'msi_product', product_code: code, present: true },
 })
 
-/** A library item uploaded by `author` and approved by `reviewer` (their own client). */
-export async function approvedArtifact(web: ReturnType<typeof serviceClient>, author: Actor, reviewer: TestUser, o: { name?: string; family?: string | null; risk?: 'medium' | 'high'; code?: string } = {}) {
+/** A library item uploaded by `author` (the upload ticket as their own client) and approved by `reviewer` (their own client). */
+export async function approvedArtifact(web: ReturnType<typeof serviceClient>, author: TestUser, orgId: string, reviewer: TestUser, o: { name?: string; family?: string | null; risk?: 'medium' | 'high'; code?: string } = {}) {
   const code = o.code ?? productCode()
-  const up = await uploadArtifact(web, author, {
-    family: o.family ?? null, name: o.name ?? `Test package ${randomUUID().slice(0, 4)}`, description: null, action: 'software.install', risk: o.risk ?? 'medium',
+  const up = await uploadArtifact(web, author.client, {
+    orgId, family: o.family ?? null, name: o.name ?? `Test package ${randomUUID().slice(0, 4)}`, description: null, action: 'software.install', risk: o.risk ?? 'medium',
     file: { name: 'package.msi', bytes: fakeMsi() }, definitionJson: msiDefinition(code), rollbackFamily: null,
   })
   if (!up.ok) throw new Error(`${up.error} ${(up.issues ?? []).join('; ')}`)

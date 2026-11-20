@@ -2,13 +2,12 @@
 // failing tests first. Fakes only.
 import { describe, expect, it } from 'vitest'
 import {
-  FAKE_CAPABILITIES, analyseEvents, approvedRollout, createWorld, makeCandidate, makePlan, must, secretRef, setupEngine, type World,
+  FAKE_CAPABILITIES, analyseEvents, approvedRollout, createWorld, makeCandidate, makePlan, must, newTestStore, secretRef, setupEngine, type World,
 } from '@/lib/jobs/testing'
 import { payloadHash, validatePlan } from '@/lib/jobs/plan'
 import { canTransitionRollout } from '@/lib/jobs/machines'
 import { redactDetails, REDACTED } from '@/lib/jobs/redact'
 import { thresholdBreach } from '@/lib/jobs/planner'
-import { InMemoryJobStore } from '@/lib/jobs/store'
 import { JobEngine } from '@/lib/jobs/engine'
 import { FakeAdapter } from '@/lib/jobs/fake-adapter'
 import { buildRestorePlan } from '@/lib/jobs/recovery'
@@ -158,8 +157,9 @@ describe('I4: offering is safe by construction', () => {
     expect(Math.max(...a.maxActivePerRollout.values())).toBe(2)
   })
 
+  // F-1 fix round (review I-6): through the store factory, so the contract file runs this race against the DATABASE store too.
   it('two engines writing at once with the same fence still cannot break the caps (commit guards)', async () => {
-    const store = new InMemoryJobStore()
+    const store = newTestStore()
     const s = setupEngine({ store })
     const cands = stores(6)
     await approvedRollout(s.engine, makePlan({ canary: { mode: 'none' }, batch: { batch_size: 6, global_concurrency: 3, per_location_concurrency: 1, block_location_on_unknown: false, batch_soak_ms: 0 } }), cands)
@@ -518,7 +518,7 @@ describe('minor findings', () => {
   })
 
   it('m14: events are ordered by sequence, not wall time', async () => {
-    const st = new InMemoryJobStore()
+    const st = newTestStore()
     const ev = (at: number): NewJobEvent => ({ at, actor: 'u', entity: 'rollout', rollout_id: 'r', job_id: null, target_id: null, type: 'recorded', from: null, to: 'draft', reason: 'x', payload_hash: 'h', details: {} })
     expect((await st.commit({ events: [ev(5)] })).ok).toBe(true)
     expect((await st.commit({ events: [ev(3)] })).ok).toBe(true)

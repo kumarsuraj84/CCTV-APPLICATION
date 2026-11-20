@@ -989,6 +989,10 @@ describe('capability access model (P2-1)', () => {
       fleet_capabilities: [],
       fleet_immutable: [],
       fleet_rollout_guard: [],
+      // F-1 fix round 1 (20261021000059, review I-2): authorship as the person; an internal author check counting the session's MFA.
+      fleet_rollout_claim: ['authenticated'],
+      fleet_upload_ticket: ['authenticated'],
+      fleet_check_author_aal: [],
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)
@@ -1044,6 +1048,8 @@ describe('capability access model (P2-1)', () => {
       'branding_status_endpoints', 'branding_status_sessions', 'branding_may_view',
       // F-1: fleet decisions as the person (approval ledger, library review, target preview, may operate) and the row-level security checks.
       'fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_may_view', 'fleet_visible_targets',
+      // F-1 fix round 1: the requester's confirmation of a version and the upload ticket, as the person.
+      'fleet_rollout_claim', 'fleet_upload_ticket',
     ])
     for (const f of data ?? []) {
       expect(f.grantees.filter((g) => g === 'anon' || g.startsWith('PUBLIC')), `${f.name}(${f.args})`).toEqual([])

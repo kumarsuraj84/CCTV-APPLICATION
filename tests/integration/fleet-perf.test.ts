@@ -67,7 +67,7 @@ describe(`F-1 performance: one rollout to ${N} simulated computers`, () => {
       }
     }
     await cycle() // keys -> fleet ready
-    const art = await approvedArtifact(web(), actor, approver)
+    const art = await approvedArtifact(web(), requester, orgId, approver)
     const id = await approvedRollout(web(), requester, approver, orgId, rolloutInput(art.id, pcs.map((p) => p.sim.disk.endpointId!), {
       scopeKind: 'endpoint', canary: { mode: 'first_n', count: 5, soakMinutes: 0 }, batchSize: 100, globalConcurrency: 100, perLocationConcurrency: 50,
       stopAfterFailures: 10, stopAfterFailurePct: 50, stopAfterConsecutive: 10,

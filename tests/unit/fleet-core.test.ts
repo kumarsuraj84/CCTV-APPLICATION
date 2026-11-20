@@ -11,10 +11,11 @@ import {
   type CommandEnvelope, type TrustedKey,
 } from '@/lib/fleet/envelope'
 import { FakeLapsReader, lapsEligibility, notConfiguredLaps } from '@/lib/fleet/laps'
-import { ACTION_CAPABILITY, ACTIONS, BUILT_IN, checkDefinition, checkPackageBytes, checkParams, definitionHash, packageTypeOf } from '@/lib/fleet/library'
+import { ACTION_CAPABILITY, ACTIONS, argumentProblem, BUILT_IN, checkDefinition, checkPackageBytes, checkParams, definitionHash, MSI_REBOOT_EXIT_CODES, packageTypeOf, patternProblem, processArguments } from '@/lib/fleet/library'
+import { reconcileAnswer } from '@/lib/fleet/agent-sim'
 import { FleetSigner, windowEndAfter } from '@/lib/fleet/signer-core'
 import { signerHandler } from '@/lib/fleet/signer-http'
-import { loadSigningKey } from '@/lib/fleet/signer-key'
+import { loadKeyFile, loadSigningKey } from '@/lib/fleet/signer-key'
 import { makePlan } from '@/lib/jobs/testing'
 
 // F-1 (docs/drishti/fleet-changes.md): the pure parts of fleet changes: the library's rules, the signed envelope and key messages (the
@@ -23,7 +24,7 @@ import { makePlan } from '@/lib/jobs/testing'
 
 const msiDef = {
   params_schema: { channel: { type: 'string', label: 'Channel', required: false, max_length: 20, enum: ['stable', 'beta'], default: 'stable' } },
-  run: { args: ['/qn', 'CHANNEL={channel}'], timeout_sec: 600, success_exit_codes: [0, 3010], reboot_exit_codes: [3010] },
+  run: { args: ['CHANNEL={channel}'], timeout_sec: 600, success_exit_codes: [0, 3010], reboot_exit_codes: [3010] },
   detection: { type: 'msi_product', product_code: '{11111111-2222-3333-4444-555555555555}', present: true },
 }
 
@@ -41,7 +42,7 @@ describe('library rules', () => {
 
   it('refuses free-form or dangerous definitions: unknown placeholders, metacharacters in arguments, no verification, unanchored patterns, UNC paths', () => {
     const bad = (d: object) => checkDefinition('software.install', 'msi', { ...msiDef, ...d })
-    expect(bad({ run: { ...msiDef.run, args: ['/qn', '{nope}'] } })).toMatchObject({ ok: false })
+    expect(bad({ run: { ...msiDef.run, args: ['CHANNEL={nope}'] } })).toMatchObject({ ok: false })
     expect(bad({ run: { ...msiDef.run, args: ['/qn & del c:\\'] } })).toMatchObject({ ok: false })
     expect(bad({ detection: { type: 'none', reason: 'trust me' } })).toMatchObject({ ok: false })
     expect(bad({ detection: { type: 'file_sha256', path: '\\\\server\\share\\x.exe', sha256: 'a'.repeat(64) } })).toMatchObject({ ok: false })
@@ -86,7 +87,7 @@ describe('library rules', () => {
 
 describe('signed envelope', () => {
   const key = generateSigningKey()
-  const trusted: TrustedKey[] = [{ key_id: key.keyId, x: key.x, y: key.y, not_after_ms: null, revoked: false }]
+  const trusted: TrustedKey[] = [{ key_id: key.keyId, x: key.x, y: key.y, not_after_ms: null, revoked: false, generation: 1 }]
   const now = Date.parse('2026-11-20T10:00:00Z')
   const env = (o: Partial<CommandEnvelope> = {}): CommandEnvelope => ({
     v: 1, type: 'command', command_id: 'c1', org_id: 'o', device_id: 'd1', job_id: 'j', rollout_id: 'r', idempotency_key: 'j:h', attempt: 1, action: 'software.install',
@@ -131,16 +132,50 @@ describe('signed envelope', () => {
 
   it('key messages: rotation by the trusted key (bounded), never by a stranger; revocation only by another trusted key', () => {
     const next = generateSigningKey()
-    const keys: TrustedKey[] = [{ key_id: key.keyId, x: key.x, y: key.y, not_after_ms: null, revoked: false }]
-    expect(applyKeyMessage(keys, rotationMessage({ keyId: next.keyId, privateKey: next.privateKey }, next, now + 1000, now), now).ok).toBe(false)
-    expect(applyKeyMessage(keys, rotationMessage({ keyId: key.keyId, privateKey: key.privateKey }, next, now + 40 * 86_400_000, now), now)).toEqual({ ok: false, reason: 'unbounded old key' })
-    expect(applyKeyMessage(keys, rotationMessage({ keyId: key.keyId, privateKey: key.privateKey }, next, now + 86_400_000, now), now).ok).toBe(true)
-    expect(keys.map((k) => k.key_id)).toEqual([key.keyId, next.keyId])
+    const keys: TrustedKey[] = [{ key_id: key.keyId, x: key.x, y: key.y, not_after_ms: null, revoked: false, generation: 1 }]
+    expect(applyKeyMessage(keys, rotationMessage({ keyId: next.keyId, privateKey: next.privateKey, generation: 1 }, next, now + 1000, now), now).ok).toBe(false)
+    expect(applyKeyMessage(keys, rotationMessage({ keyId: key.keyId, privateKey: key.privateKey, generation: 1 }, next, now + 40 * 86_400_000, now), now)).toEqual({ ok: false, reason: 'unbounded old key' })
+    expect(applyKeyMessage(keys, rotationMessage({ keyId: key.keyId, privateKey: key.privateKey, generation: 1 }, next, now + 86_400_000, now), now).ok).toBe(true)
+    expect(keys.map((k) => [k.key_id, k.generation])).toEqual([[key.keyId, 1], [next.keyId, 2]])
     expect(keys[0].not_after_ms).toBe(Math.floor((now + 86_400_000) / 1000) * 1000)
     expect(applyKeyMessage(keys, revocationMessage(key.keyId, { keyId: key.keyId, privateKey: key.privateKey }, now), now).ok).toBe(false)
     expect(applyKeyMessage(keys, revocationMessage(key.keyId, { keyId: next.keyId, privateKey: next.privateKey }, now), now).ok).toBe(true)
     expect(keys[0].revoked).toBe(true)
     expect(keyIdOf(next)).toBe(next.keyId)
+  })
+
+  // Review I-1: K1 is suspected stolen; the operator rotates K1 -> K2 (K1 retiring). The thief holding K1 then tries both attacks.
+  it('review I-1: an older or retiring key can neither revoke the newer key nor rotate in a key of its own choosing', () => {
+    const k1 = generateSigningKey()
+    const k2 = generateSigningKey()
+    const k3 = generateSigningKey()
+    const keys: TrustedKey[] = [{ key_id: k1.keyId, x: k1.x, y: k1.y, not_after_ms: null, revoked: false, generation: 1 }]
+    expect(applyKeyMessage(keys, rotationMessage({ ...k1, generation: 1 }, k2, now + 7 * 86_400_000, now), now).ok).toBe(true)
+    // 1. K1 revokes K2: refused (K1 is retiring; K2 is newer).
+    expect(applyKeyMessage(keys, revocationMessage(k2.keyId, k1, now), now)).toEqual({ ok: false, reason: 'a retiring key may neither rotate nor revoke' })
+    expect(keys.find((k) => k.key_id === k2.keyId)?.revoked).toBe(false)
+    // 2. K1 rotates to K3 (any generation): refused; K3 is never trusted.
+    expect(applyKeyMessage(keys, rotationMessage({ ...k1, generation: 1 }, k3, now + 86_400_000, now), now).ok).toBe(false)
+    expect(applyKeyMessage(keys, rotationMessage({ ...k1, generation: 2 }, k3, now + 86_400_000, now), now).ok).toBe(false)
+    expect(keys.some((k) => k.key_id === k3.keyId)).toBe(false)
+    // Even an older key whose retirement was not received (no bound end here) may not act while a newer key is held.
+    const stale: TrustedKey[] = [{ ...keys[0], not_after_ms: null }, { ...keys[1] }]
+    expect(applyKeyMessage(stale, revocationMessage(k2.keyId, k1, now), now)).toEqual({ ok: false, reason: 'a newer key exists: an older key may not act' })
+    // The active newest key may revoke the older one, never the other way round.
+    expect(applyKeyMessage(keys, revocationMessage(k1.keyId, k2, now), now).ok).toBe(true)
+    // A rotation must name exactly the next generation.
+    const skip: TrustedKey[] = [{ key_id: k2.keyId, x: k2.x, y: k2.y, not_after_ms: null, revoked: false, generation: 2 }]
+    expect(applyKeyMessage(skip, rotationMessage({ ...k2, generation: 5 }, k3, now + 86_400_000, now), now)).toEqual({ ok: false, reason: 'the new key must be the next generation' })
+  })
+
+  it('review I-1: a compromise rotation revokes the old key in the same signed message', () => {
+    const k1 = generateSigningKey()
+    const k2 = generateSigningKey()
+    const keys: TrustedKey[] = [{ key_id: k1.keyId, x: k1.x, y: k1.y, not_after_ms: null, revoked: false, generation: 1 }]
+    expect(applyKeyMessage(keys, rotationMessage({ ...k1, generation: 1 }, k2, now + 86_400_000, now, { revokeOld: true }), now).ok).toBe(true)
+    expect(keys.map((k) => [k.generation, k.revoked])).toEqual([[1, true], [2, false]])
+    const c = signed(env())
+    expect(checkEnvelope(c, { deviceId: 'd1', keys: [{ ...keys[0], x: key.x, y: key.y, key_id: key.keyId }], replay: fresh(), nowMs: now })).toEqual({ ok: false, reason: 'revoked_key' })
   })
 })
 
@@ -254,5 +289,91 @@ describe('LAPS (eligible joined computers; workgroup is a separate design)', () 
     const fake = new FakeLapsReader(new Map([['e1', { account: 'LocalAdmin', secret: 'synthetic-only', expires_at: null }]]))
     expect(await fake.read({ ...base, join_type: 'domain' })).toMatchObject({ ok: true, account: 'LocalAdmin' })
     expect(await fake.read({ ...base, join_type: 'workgroup' })).toMatchObject({ ok: false })
+  })
+})
+
+// F-1 fix round (review of 2026-11-20): each test below fails on the code before the fix.
+describe('fix round: installs are silent and never restart by themselves (review I-5)', () => {
+  it('an msi takes only PROPERTY=value (never a restart property or switch); the agent adds /qn /norestart', () => {
+    expect(argumentProblem('msi', 'CHANNEL={channel}')).toBeNull()
+    expect(argumentProblem('msi', '/qn')).toMatch(/PROPERTY=value/)
+    expect(argumentProblem('msi', 'REBOOT=Force')).toMatch(/fixed/)
+    expect(argumentProblem('msi', 'rebootprompt=S')).toMatch(/fixed/)
+    expect(argumentProblem('exe', '/forcerestart')).toMatch(/restart/)
+    expect(argumentProblem('exe', '-reboot')).toMatch(/restart/)
+    expect(argumentProblem('exe', '/norestart')).toBeNull()
+    expect(checkDefinition('software.install', 'msi', { ...msiDef, run: { ...msiDef.run, args: ['REBOOT=Force'] } })).toMatchObject({ ok: false })
+    const d = checkDefinition('software.install', 'msi', msiDef)
+    if (!d.ok) throw new Error('def')
+    expect(processArguments('msi', 'software.install', d.value, { channel: 'beta' })).toEqual(['/i', '<staged>', '/qn', '/norestart', 'CHANNEL=beta'])
+    expect(processArguments('msi', 'software.uninstall', d.value, { channel: 'beta' })?.slice(0, 4)).toEqual(['/x', '<staged>', '/qn', '/norestart'])
+    expect(MSI_REBOOT_EXIT_CODES).toEqual([3010, 1641])
+  })
+
+  it('an exe needs its reviewed silent switches and a declared restart behaviour; they come before the arguments', () => {
+    const exe = { ...msiDef, run: { args: ['--channel={channel}'], timeout_sec: 600, success_exit_codes: [0] } }
+    expect(checkDefinition('software.install', 'exe', exe)).toMatchObject({ ok: false, issues: expect.arrayContaining([expect.stringMatching(/silent switches/), expect.stringMatching(/restart behaviour/)]) })
+    const ok = { ...exe, run: { ...exe.run, silent_args: ['/S', '/norestart'], restart: 'none' } }
+    const d = checkDefinition('software.install', 'exe', ok)
+    expect(d.ok).toBe(true)
+    if (!d.ok) return
+    expect(processArguments('exe', 'software.install', d.value, { channel: 'stable' })).toEqual(['/S', '/norestart', '--channel=stable'])
+    expect(checkDefinition('software.install', 'exe', { ...ok, run: { ...ok.run, silent_args: ['/S', '/forcerestart'] } })).toMatchObject({ ok: false })
+    expect(checkDefinition('software.install', 'msi', { ...msiDef, run: { ...msiDef.run, silent_args: ['/S'] } })).toMatchObject({ ok: false })
+  })
+})
+
+describe('fix round: library items that could never run are refused (review M-8); patterns are bounded (M-12)', () => {
+  it('no package-less uninstall or diagnostics', () => {
+    const none = { params_schema: {}, run: null, detection: { type: 'none', reason: 'read-only checks' } }
+    expect(checkDefinition('diagnostics.run', 'none', none)).toMatchObject({ ok: false })
+    expect(checkDefinition('software.uninstall', 'none', { ...none, detection: msiDef.detection })).toMatchObject({ ok: false })
+  })
+
+  it('patterns: short, no nested repetition, no back-references', () => {
+    expect(patternProblem('^(a+)+$')).toMatch(/repeats/)
+    expect(patternProblem('^(\\w)\\1$')).toMatch(/back-references/)
+    expect(patternProblem(`^${'a'.repeat(120)}$`)).toMatch(/100/)
+    expect(patternProblem('^[A-Z]{2}-[0-9]{3}$')).toBeNull()
+    expect(checkDefinition('software.install', 'msi', { ...msiDef, params_schema: { x: { type: 'string', label: 'X', pattern: '^(a*)*$' } } })).toMatchObject({ ok: false })
+  })
+})
+
+describe('fix round: reconcile never answers "not applied" for a run that started (review I-3)', () => {
+  const done = (outcome: string) => ({ state: 'done' as const, launched: true, outcome: { outcome } })
+  it('a recorded outcome other than applied is decided by the detection rule', () => {
+    expect(reconcileAnswer(done('unknown'), 'mismatch')).toBe('unknown')
+    expect(reconcileAnswer(done('failed'), 'mismatch')).toBe('unknown')
+    expect(reconcileAnswer(done('unknown'), 'match')).toBe('applied')
+    expect(reconcileAnswer(done('partial'), 'mismatch')).toBe('partial')
+    expect(reconcileAnswer(done('applied'), 'unsupported')).toBe('applied')
+  })
+  it('an intent is not applied only when the action never launched', () => {
+    expect(reconcileAnswer({ state: 'intent', launched: false, outcome: null }, 'mismatch')).toBe('not_applied')
+    expect(reconcileAnswer({ state: 'intent', launched: true, outcome: null }, 'mismatch')).toBe('unknown')
+    expect(reconcileAnswer({ state: 'intent', launched: true, outcome: null }, 'match')).toBe('applied')
+    expect(reconcileAnswer(null, 'unsupported')).toBe('not_applied')
+  })
+})
+
+describe('fix round: the signer refuses a plan of an older policy (review M-1); key files obey one rule (M-4)', () => {
+  it('policy_changed is a final refusal', async () => {
+    const key = generateSigningKey()
+    const plan = makePlan({ policy_version: 1 })
+    const db = { rpc: async () => ({ data: { ok: true, policy_version: 2, rollout: { plan, payload_hash: 'x' }, job: {} }, error: null }) }
+    const signer = new FleetSigner({ db: () => db, key: { keyId: key.keyId, privateKey: key.privateKey, x: key.x, y: key.y } })
+    expect(await signer.sign({ org_id: 'o', job_id: 'j', lease_token: 't' })).toEqual({ ok: false, reason: 'policy_changed', retry: false })
+  })
+  it('the --rotate-to key file is refused inside the project folder or as a relative path', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'drishti-signer-'))
+    try {
+      const file = path.join(dir, 'next.pem')
+      writeFileSync(file, generateSigningKey().pem)
+      expect(loadKeyFile(file, path.resolve(__dirname, '../..')).ok).toBe(true)
+      expect(loadKeyFile(file, dir)).toMatchObject({ ok: false, error: expect.stringMatching(/inside the project folder/) })
+      expect(loadKeyFile('next.pem')).toMatchObject({ ok: false })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
