@@ -29,7 +29,7 @@ real Windows lab or pilot has run it.
 |---|---|---|---|
 | E-1 | Endpoint enrolment, device identity, credentials, authenticated check-in, telemetry ingest, admin screens, Windows agent + installer (PowerShell 5.1) | builder (background) | In progress |
 | W-1 | Wallpaper and screensaver: policy model, asset library, machine service staging, per-user helper, logon task, session read-back, verification states, screens | builder | Built, awaiting review (server and screens locally verified; Windows side UNVERIFIED) |
-| F-1 | Signed commands, durable jobs/leases/journal, approved script/package library, canaries, verification, recovery | builder | Built, awaiting review (Windows side UNVERIFIED) |
+| F-1 | Signed commands, durable jobs/leases/journal, approved script/package library, canaries, verification, recovery | builder | Review fix round 1 done (`f1-review.md` I-1..I-6 and 11 of 12 Minors; migration 0059), awaiting re-review (Windows side UNVERIFIED) |
 | M-1 | Central monitoring: parent/child correlation, stale/unknown/maintenance states, proactive checks, availability/unknown/coverage reports | not started | Not started |
 | C-1 | CCTV: export jobs, quotas/retention, recording health/gaps, codec honesty | not started | Not started |
 | R-1 | Remote support (view/control separation, protocol enforcement, audit) | not started | Not started |

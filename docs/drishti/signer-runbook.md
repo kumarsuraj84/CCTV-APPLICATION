@@ -49,22 +49,44 @@ ACL above (DPAPI-protecting the PEM with the service account's machine scope is 
 
 ## 4. Rotation (planned, every 12 months or on staff change)
 
-1. Make a new key file (section 2).
+Keys have a **generation** per organisation (1 for the first key, +1 per rotation). Agents and the database accept a key message only
+from the **active** key of the **newest** generation: a retiring key can neither rotate nor revoke, and a key revokes only an **older**
+generation (fix round 1, review I-1).
+
+1. Make a new key file (section 2), outside the project folder (`--rotate-to` refuses a relative path or a file inside the project, as the
+   serving key does).
 2. With the CURRENT key configured: `npm run signer -- --rotate-to C:\DrishtiSigner\keys\signer-2027-11.pem --old-days 7`.
-   For every organisation where the current key is active, the current key signs a rotation message introducing the new key and bounding
-   its own acceptance (`--old-days`, at most 30). Agents apply it at their next check-in (they verify it with the key they trust).
+   For every organisation where the current key is active, the current key signs a rotation message introducing the new key as the next
+   generation and bounding its own acceptance (`--old-days`, at most 30). Agents apply it at their next check-in (they verify it with the
+   key they trust; an agent that missed earlier rotations receives every rotation message it lacks, oldest generation first).
 3. Point `DRISHTI_SIGNER_KEY_FILE` at the new file and restart the signer. Commands already delivered and signed with the old key are
    accepted until their own end or the bound, whichever comes first.
 4. After the bound has passed, archive the old key file offline (never delete it before then).
 
 ## 5. Revocation (a lost or suspected key)
 
-With the OTHER (new) key configured: `npm run signer -- --revoke <old key id>`. Every organisation's agents receive a revocation message
-signed by a key they trust and refuse the revoked key from then on. If the ONLY key is compromised (no other trusted key exists): stop the
-signer, stop the fleet loop (the worker offers nothing without the signer), revoke the computers' trust by reinstalling the agent with a
-new key pinned at enrolment, and treat it as an incident (docs/drishti/runbooks). A compromised key can sign commands only for jobs the
-database has offered with a valid lease and approvals in the ledger (the store re-checks the job before it stores an envelope), but an
-attacker with the key and a way to deliver could bypass that: protect the key accordingly.
+**Suspected current key: a compromise rotation.** `npm run signer -- --rotate-to <new key file> --compromise` (with the suspected key
+still configured, because only the active key can introduce the next one): the same signed message introduces the new key AND revokes the
+old one, so there is no window in which the old key is still accepted. Then serve with the new key. Commands signed with the old key are
+refused by the agents (`revoked_key`) and by the database (`key_not_active`).
+
+**An older key** (a retired one found lost): with the ACTIVE key configured, `npm run signer -- --revoke <old key id>`. Every organisation's
+agents receive a revocation message signed by their newest key and refuse the old key from then on. The database and the agents refuse a
+revocation of the active key or of any newer key.
+
+**Limits (stated honestly).** If a thief holds the active key **before** you rotate, they can rotate first (to a key of their own), and
+your rotation is then refused by the agents: only an offline root key or an installer-pinned key would prevent that, and neither is built.
+If the ONLY key is compromised or the race was lost: stop the signer, stop the fleet loop (the worker offers nothing without the signer),
+re-establish the computers' trust by reinstalling the agent (it takes the keys from its enrolment answer: trust on first use over the
+authenticated TLS channel; **the installer has no key-pin parameter yet**), and treat it as an incident (docs/drishti/runbooks). A
+compromised key can sign commands only for jobs the database has offered with a valid lease and approvals in the ledger (the store re-checks
+the job before it stores an envelope), but an attacker with the key and a way to deliver could bypass that: protect the key accordingly.
+
+**What the signer's database identity alone can do (review M-5).** The database cannot verify an ECDSA signature. Someone holding only
+`SUPABASE_FLEET_SIGNER_KEY` (not the private key) can publish a "rotation" whose signature is junk: agents refuse it (they verify), but the
+database marks the real key retiring and, after its bound, `fleet_signer_store` refuses to store new commands (`key_not_active`): a denial of
+service, not a way to run anything. The signer itself never sends a message its own key does not verify. Protect that key like the
+private key, and if this happens, rotate the database key and publish a fresh key with a compromise rotation from the real key.
 
 ## 6. Operations
 
@@ -74,3 +96,7 @@ attacker with the key and a way to deliver could bypass that: protect the key ac
 - Secret rotation: `SIGNER_SECRET` (both the signer and the worker), `SUPABASE_FLEET_SIGNER_KEY` (yearly): `node scripts/gen-secrets.mjs
   --rotate=SIGNER_SECRET` / `--rotate=SUPABASE_FLEET_SIGNER_KEY`, then restart both processes.
 - Rollback of migration 0058: stop the signer and the worker's fleet loop first (`supabase/rollback/20261021000058_f1_fleet_changes_rollback.sql`).
+  Roll back 0059 first (`supabase/rollback/20261021000059_f1_review_fixes_rollback.sql`; it drops the key generations, requester
+  confirmations and upload tickets, and needs the web app of before the fix round).
+- Refusals added by fix round 1: `policy_changed` (the plan was made under an older execution policy, review M-1) and
+  `authorship_unclaimed` (the requester has not confirmed the current version as themselves, review I-2); both are final.

@@ -68,6 +68,17 @@ unknown jobs, verify for jobs in verification, stop for a cancelled restart).
 Leases sized for agents that check in every 5 minutes (every 60 s while they have fleet work): offer 30 min, run 3 h (longest package
 timeout 2 h), reconcile 30 min with backoff 10 min doubling to 6 h, 6 automatic tries, verification deadline 2 h.
 
+**Lease sizes from the real sequence (fix round 1, review I-4).** The agent journals the intent and then sends a check-in **at once**
+carrying the acknowledgement and "started" (the engine moves the job to running with the 3 h run lease) **before** it starts the action, and
+keeps checking in every 60 s while the action runs. So: the offer lease (30 min) covers only "signed → delivered → acknowledged" (at most a
+few check-ins); the run lease (3 h) covers the longest run (package timeout at most 2 h; Windows Updates bounded by the same 2 h deadline in
+a background job) plus the result's check-in. A long run no longer goes unknown because its acknowledgement waited for the run's end.
+
+**Fencing tests (fix round 1, review I-6).** The engine's two-writers race ("two engines writing at once with the same fence ...") and
+the event-order probe now take their store from the factory, so the contract file runs them against the database too; a new e2e makes
+worker A lose its worker lease to B between its read and its writes and shows every fenced write (commit, report, request, offer lease, a
+whole cycle) refused with `WL001` and no row changed.
+
 ## 4. Permissions and approvals (brief decision 7)
 
 | Action | Capability at every target computer's scope |
@@ -89,8 +100,16 @@ timeout 2 h), reconcile 30 min with backoff 10 min doubling to 6 h, 6 automatic 
   authenticator app for **high** risk, never an author of any version (ledger), never twice, only the **current** subject. Rules: every
   fleet change needs one such approver; high risk needs two. The engine then records the approval and checks the same four-eyes rules on its
   record; once enough approvals count, the rollout is scheduled.
+- **Requester's confirmation (fix round 1, review I-2)**: after submitting, the requester confirms the **current version** as the
+  signed-in person (`fleet_rollout_claim`, `auth.uid()`: they must be the plan's requester and in its author record and hold the capability
+  on every target). Their id joins the author ledger. `fleet_approval_record` refuses an approval and `fleet_signer_prepare` refuses to sign
+  (`authorship_unclaimed`) until that confirmation exists for the current subject.
 - **Library**: an administrator holding the action's capability for the whole organisation adds a version; **another** such administrator
-  reviews it (as the person, fresh sign-in) before it can be used.
+  reviews it (as the person, fresh sign-in; a **high-risk** version only in a session confirmed with the authenticator app, review M-2)
+  before it can be used. Fix round 1 (review I-2): the uploader first asks for an **upload ticket as the signed-in person**
+  (`fleet_upload_ticket`: their role, their organisation-wide capability counted with their session's MFA, fresh sign-in; bound to the
+  package's SHA-256 and action, 15 minutes, used once); the web app's upload consumes it, so `created_by` is the person, never a value the web
+  app passes.
 - **Operating** (pause, resume, cancel, settle a job by hand): `fleet_may_operate` as the person.
 - **Audit** (`admin_audit_log`): library created / approved / rejected / archived; rollout created / approved / rejected / paused / resumed
   / cancelled; job settled by hand; every **signature** (`fleet_command_signed`, with envelope hash, counter, key, approvers) and every
@@ -99,7 +118,11 @@ timeout 2 h), reconcile 30 min with backoff 10 min doubling to 6 h, 6 automatic 
 **Trust boundary (stated honestly).** The web app's role writes the engine store after the person checks, as every other action of the
 web app does. A compromised web app could forge engine records, but **cannot forge approvals** (they are written only by the person's own
 session) and **cannot sign**: the signer counts approvals from the ledger, never from the record (test "approvals forged into the engine
-record ... are refused").
+record ... are refused"). Since fix round 1 it also **cannot move authorship**: a rollout record naming someone else as author or
+requester cannot be approved or signed until that person confirms it as themselves, and a library upload is recorded under the person who
+took the ticket (test "authorship comes from the signed-in person ..."). What remains: two people acting together (a requester who
+confirms and an approver) can still ship a change — that is the four-eyes rule itself. Archiving a library version is still on the web
+app's word (it only takes a version out of use).
 
 ## 5. Library (brief decision 4)
 
@@ -111,6 +134,11 @@ database and again by the signer and the agent):
   command line from a screen.** Every string value: letters, digits, space and `. _ : / \ @ = , + { } # -` only (no quote, no shell or
   cmd.exe metacharacter), and never starting with `-` or `/` (a value never becomes a switch).
 - `run`: argument templates with `{param}` placeholders (same safe characters), timeout (30 s – 2 h), success and restart-pending exit codes.
+  Fix round 1 (review I-5): an **msi** takes only `PROPERTY=value` arguments (never `REBOOT` / `REBOOTPROMPT`, never a switch): the agent
+  itself runs it `/qn /norestart`; an **exe** must declare its reviewed silent switches (`silent_args`, placed first) and its restart
+  behaviour (`restart`: none or may_request); a restart switch (`/forcerestart`, `/promptrestart`, `/restart`, `/reboot` ...) is refused
+  everywhere. A restart is only ever a controlled restart rollout. Uninstall and diagnostics items need a package (review M-8: the agent has
+  no built-in for them). A parameter pattern is at most 100 characters without nested repetition, back-references or lookarounds (M-12).
 - `detection`: `msi_product` (product code, present, minimum version), `file_sha256`, `file_version`, `file_absent`, `registry_value`
   (HKLM only), `service_state`, `boot_after_command` (restart), `no_missing_updates` (patching), or — for read-only diagnostics only —
   `none` (the job then ends "accepted but not verified": never "verified" by an exit code).
@@ -120,7 +148,8 @@ database and again by the signer and the agent):
 
 Upload discipline as for wallpapers: the declared size is checked before the file is read (10 MB; the page's body limit is 11 MB), the bytes
 must be what the name says (`.msi` OLE header, `.exe` MZ, scripts plain text), scripts with `Invoke-Expression`, encoded commands or
-`-ExecutionPolicy Bypass` are refused, the database re-checks the SHA-256, fresh sign-in. Built-in actions (restart, Windows Updates) have no
+`-ExecutionPolicy Bypass` are refused (a speed bump only, review M-7: a script can still build code at run time; the **review** of the
+version by another administrator is the real control), the database re-checks the SHA-256, fresh sign-in. Built-in actions (restart, Windows Updates) have no
 package; their SHA-256 is the definition's. **Deviation**: packages are capped at 10 MB because they are stored in the database like the
 wallpapers; larger installers need an object store with the same hash and approval rules (not built).
 
@@ -141,11 +170,16 @@ window is open, builds the envelope **from the database's facts** and signs it; 
 with that lease and that the envelope names this job, computer, counter, key and payload, and stores it. Refusals are audited; a final
 refusal fails the job (nothing was delivered), a transient one leaves the offer to run out (unknown → reconcile, never a blind re-send).
 
-Keys: per organisation, `fleet_signing_keys` (active / retiring until a bound end / revoked). The first key of an organisation is
-published bare (the signer publishes to every organisation without a key at start and every 5 minutes); agents receive it in the
-**enrolment answer** (or their first fleet check-in) over the authenticated TLS channel. A new key is accepted by agents **only through a
-rotation message signed by the current key** that bounds the old key's acceptance (at most 30 days); a key is revoked by a message signed by
-**another** trusted key. Production key store: see `signer-runbook.md` (the Windows CNG store is the design; it is **not built**: production
+Keys: per organisation, `fleet_signing_keys` (active / retiring until a bound end / revoked), each with a **generation** (1 for the first
+key, +1 per rotation; fix round 1, review I-1). The first key of an organisation is published bare (the signer publishes to every
+organisation without a key at start and every 5 minutes); agents receive it in the **enrolment answer** (or their first fleet check-in) over
+the authenticated TLS channel (trust on first use: see the signer runbook). A new key is accepted by agents **only through a rotation
+message signed by the ACTIVE key of the newest generation**, introducing exactly the next generation and bounding the old key's acceptance
+(at most 30 days) — or, in a **compromise rotation** (`--compromise`), revoking the old key in the same message. A **retiring** key may
+neither rotate nor revoke, and a key may revoke **only an older generation**: a stolen old key can no longer revoke the new key or rotate
+in a key of the thief's choosing (agent, simulator and database apply the same rules; tests in `fleet-core`, `fleet-ps` and `fleet-e2e`).
+Residual: a thief who holds the active key **before** the operator rotates can rotate first; only an offline root key or an
+installer-pinned key would close that (not built). Production key store: see `signer-runbook.md` (the Windows CNG store is the design; it is **not built**: production
 refuses a file key unless `DRISHTI_SIGNER_ALLOW_FILE_KEY=1` records the accepted risk).
 
 ## 7. Command envelope (brief decision 3)
@@ -175,26 +209,37 @@ it checks in every 60 s.
 Per command (Drishti.Agent.Fleet.ps1): verify (above) → queue (state.json) → before running, re-check its end and the server's
 **withdrawn** list (cancelled / superseded / expired) and stop requests → stage: download through `/api/agent/artifact` (only the package of
 one of the computer's own live commands; 404 otherwise), check SHA-256, keep it as `<sha256>.<type>` in `C:\ProgramData\Drishti\Agent\fleet\staging`
-(SYSTEM and Administrators only; never a user-writable path) → **journal the intent** (with the envelope and attempt) **before acting** →
-acknowledge and "started" → execute with a timeout, output to files in the private work folder, read back as a 4 KB tail and scrubbed →
-journal the outcome → **verify with the detection rule** → report (`report_id` per report; the server stores each once per computer).
+(SYSTEM and Administrators only; never a user-writable path) → decide the process plan (a refused argument runs nothing) → **journal the
+intent** (with the envelope and attempt) **before acting** → acknowledge and "started" **in a check-in sent at once** → mark the intent
+"launched" → execute with a timeout, **checking in every 60 s while it runs**, output to files in the private work folder of which only the
+tail (16 KB) is read back, 4 KB sent, scrubbed; a program writing more than 64 MB of output is ended → journal the outcome → **verify with
+the detection rule** → report (`report_id` per report; the server stores each once per computer).
 
-- msi `msiexec.exe /i|/x <staged> <args>`; exe `<staged> <args>`; ps1 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned
-  -File <staged> <args>`; cmd `cmd.exe /d /c <staged> <args>`. Never `Invoke-Expression`, never an encoded command, never
-  `-ExecutionPolicy Bypass`. A package past its timeout is ended with its children (`taskkill /T /F`) and reported **unknown** (verified
-  later, never assumed).
+- msi `msiexec.exe /i|/x <staged> /qn /norestart PROPERTY="value"...` (always silent, never restarting by itself; 3010 / 1641 are reported
+  as success with a **pending restart**, which only a controlled restart rollout acts on); exe `<staged> <silent switches> <args>`; ps1
+  `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File <staged> <args>`; cmd `cmd.exe /d /c <staged> <args>`.
+  Never `Invoke-Expression`, never an encoded command, never `-ExecutionPolicy Bypass`. A package past its timeout is ended with its children
+  (`taskkill /T /F`) and reported **unknown** (verified later, never assumed).
 - **Controlled restart**: `shutdown.exe /r /t <delay> /c "<message>"` with a delay of at least 5 minutes (or the library's / the parameter's
   larger warning), which must end before the signed end; signed-in users see Windows' own warning; the administrator's cancel sends a stop
   request and the agent runs `shutdown.exe /a`. Never an immediate restart. Verified after boot (`boot_after_command`).
-- **Windows Updates** through the Windows Update Agent API (`Microsoft.Update.Session`: search, download, install the chosen classes);
-  updates that need a licence acceptance are left out with a reason; the result code and **pending restart** are reported; this action
-  never restarts (a restart is its own approved rollout).
-- **Reconciliation**: on the server's reconcile request the journal answers — a recorded outcome as recorded; an **intent without an
-  outcome** (a crash or power loss mid-action) by the **detection rule** (match: applied; mismatch: not applied, and the entry is marked so
-  that only a LATER attempt may run; otherwise unknown → a person decides). Nothing is ever re-run blindly (tests: "a crash after the intent
-  record ...", "a lost result after the change ran ...").
-- No user sign-in secret is asked for or handled, no local administrator account is enabled or changed, antivirus settings are never
-  touched (static rules in `tests/unit/fleet-ps.test.ts`).
+- **Windows Updates** through the Windows Update Agent API (`Microsoft.Update.Session`: search, download, install the chosen classes) in a
+  **background PowerShell job with a deadline** (fix round 1, review I-4): the agent keeps checking in while it runs; past the deadline the
+  job is stopped and the outcome is **unknown** (some updates may have installed; the detection rule decides). Updates that need a licence
+  acceptance are left out with a reason; the result code and **pending restart** are reported; this action never restarts (a restart is
+  its own approved rollout).
+- **Reconciliation** (fix round 1, review I-3): on the server's reconcile request the journal answers — a recorded **applied** as applied;
+  any other recorded outcome (timed out, failed, partial) **by the detection rule** (match: applied; a recorded partial stays partial;
+  otherwise **unknown**, so a person decides — never "not applied" for a run that started); an **intent** by the detection rule (match:
+  applied; mismatch: **not applied only when the action was never launched**, and the entry is marked so that only a LATER attempt may run;
+  otherwise unknown). A later attempt over a recorded outcome is answered from the journal **against the command now delivered** (never the
+  old command id), so the engine settles the job instead of looping to "failed, attempts exhausted". Nothing is ever re-run blindly (tests:
+  "a crash after the intent record ...", "a lost result after the change ran ...", "lost result after a timed-out run ...").
+- No user sign-in secret is asked for or handled, and the agent itself never enables or changes a local administrator account or antivirus
+  settings (static rules on the agent's own source in `tests/unit/fleet-ps.test.ts`). Review M-7: these rules check the agent, not the
+  scripts it runs — an approved script could still change an account; the library review is the control for that.
+- Replay floor (review M-11): the highest counter ever accepted is kept in its own file (`accepted-counter.txt`); if `state.json` is
+  damaged the floor is raised to it and to the journal's highest counter.
 
 ## 9. Rollout controls (brief decision 6)
 
@@ -225,11 +270,17 @@ adapter. Eligibility: domain / Entra / hybrid joined, Windows build with Windows
 their local administrator secret needs a separate design that does not exist yet.** No real directory reader (Graph
 `deviceLocalCredentials`, LDAP `msLAPS-Password` decryption), no read screen, no credentials for it are built. Drishti never generates,
 rotates or stores a local administrator secret and has **no "enable local administrator" action** (the library has no such action type;
-the static rules refuse local-account commands in the agent).
+the static rules check that the agent's own code has no local-account commands — they do not stop an approved script from running one,
+review M-7; the library review is the control).
 
 ## 12. Tests
 
-- `tests/integration/fleet-e2e.test.ts` (14): the happy path (library → review → rollout → approval → canary → batches; signed, verified,
+- Fix round 1 adds (each fails on the code before the fix): key generations and the stolen-old-key sequences in TypeScript, PowerShell and
+  the database; authorship as the person (rollout confirmation, upload tickets); a timed-out run with a lost result reconciled to unknown and
+  never re-run; the heartbeat carrying ack/start; silent msi / exe plans and refused restart switches; a worker losing its lease mid-cycle;
+  the old signer really refused (`key_not_active`) and its command refused by the agent (`revoked_key`); policy change refused by the
+  signer; tail reads and the accepted-counter file.
+- `tests/integration/fleet-e2e.test.ts` (18): the happy path (library → review → rollout → approval → canary → batches; signed, verified,
   executed once, events consistent, audit); who may do what (device and signer roles cannot create / approve / sign; people never read
   commands, bytes, requests or reports; `privilege_violations()` empty); four-eyes, camera rights, location scope, stale subject; high risk
   needs MFA; forged approvals refused by the signer; tampered / wrong device / expired / unknown key / replay / counter / foreign download;
@@ -258,7 +309,8 @@ the static rules refuse local-account commands in the agent).
 
 - Packages at most 10 MB (database storage).
 - One signer process; its CNG key store is not built (file key in development).
-- The agent is single-threaded: a long package blocks its check-ins until it ends (bounded by the 2 h timeout and the 3 h run lease).
+- The agent runs one command at a time; while it runs, the agent still checks in every minute (fix round 1), but new commands and requests
+  wait until it ends (bounded by the 2 h timeout and the 3 h run lease). UNVERIFIED on a real PC.
 - Delivery tokens (the offer's lease token, the reconcile / verification tokens) are kept raw in `fleet_commands` / `fleet_requests`,
   readable only by the database, the worker's fenced functions and the service key; they never go to the device.
 - A rollout targets at most 5,000 computers.
