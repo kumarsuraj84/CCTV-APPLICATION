@@ -34,8 +34,11 @@ overwrites a file. Then restrict the file (as an administrator, on the signer ho
 icacls C:\DrishtiSigner\keys\signer-2026-11.pem /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" "NT SERVICE\DrishtiSigner:R"
 ```
 
-Start: `npm run signer`. At start it publishes its public key to every organisation that has no active key yet (and again every
-5 minutes, for new organisations). Agents receive it in their enrolment answer or their first fleet check-in.
+Start: `npm run signer`. At start it **proposes** its public key to every organisation that has no active key and no proposal yet (and
+again every 5 minutes, for new organisations); it logs the key id. **A proposal signs nothing and reaches no computer** (fix round 2,
+re-review N-1). An administrator holding `it.script.run` for the whole organisation opens **Fleet changes > Signing keys** in a session
+confirmed with the authenticator app (signed in within the hour), compares the key id with the one the signer logged, and confirms it.
+Only then do agents receive it (enrolment answer or first fleet check-in) and can the signer's commands be stored.
 
 ## 3. Production key container (design; NOT BUILT)
 
@@ -57,22 +60,28 @@ generation (fix round 1, review I-1).
    serving key does).
 2. With the CURRENT key configured: `npm run signer -- --rotate-to C:\DrishtiSigner\keys\signer-2027-11.pem --old-days 7`.
    For every organisation where the current key is active, the current key signs a rotation message introducing the new key as the next
-   generation and bounding its own acceptance (`--old-days`, at most 30). Agents apply it at their next check-in (they verify it with the
-   key they trust; an agent that missed earlier rotations receives every rotation message it lacks, oldest generation first).
-3. Point `DRISHTI_SIGNER_KEY_FILE` at the new file and restart the signer. Commands already delivered and signed with the old key are
+   generation and bounding its own acceptance (`--old-days`, at most 30). This only **proposes** the new key: the current key stays
+   active and nothing reaches the computers yet.
+3. In every organisation, an administrator confirms the proposal on **Fleet changes > Signing keys** (the page shows "Signed by the active
+   key" only when the rotation's signature verifies; a proposal that does not verify can only be rejected). From that moment the old key
+   is retiring until its bound, the new one is active, and agents apply the rotation at their next check-in (they verify it with the key
+   they trust; an agent that missed rotations receives the whole confirmed chain it lacks, revoked intermediates included, oldest
+   generation first, at most 50 links).
+4. Point `DRISHTI_SIGNER_KEY_FILE` at the new file and restart the signer. Commands already delivered and signed with the old key are
    accepted until their own end or the bound, whichever comes first.
-4. After the bound has passed, archive the old key file offline (never delete it before then).
+5. After the bound has passed, archive the old key file offline (never delete it before then).
 
 ## 5. Revocation (a lost or suspected key)
 
 **Suspected current key: a compromise rotation.** `npm run signer -- --rotate-to <new key file> --compromise` (with the suspected key
 still configured, because only the active key can introduce the next one): the same signed message introduces the new key AND revokes the
-old one, so there is no window in which the old key is still accepted. Then serve with the new key. Commands signed with the old key are
+old one. An administrator confirms it at once (Signing keys); from the confirmation on, the old key is revoked in the database and, at their
+next check-in, on every computer. Then serve with the new key. Commands signed with the old key are
 refused by the agents (`revoked_key`) and by the database (`key_not_active`).
 
-**An older key** (a retired one found lost): with the ACTIVE key configured, `npm run signer -- --revoke <old key id>`. Every organisation's
-agents receive a revocation message signed by their newest key and refuse the old key from then on. The database and the agents refuse a
-revocation of the active key or of any newer key.
+**An older key** (a retiring one found lost): with the ACTIVE key configured, `npm run signer -- --revoke <old key id>`. Every organisation's
+agents receive a revocation message signed by their newest key and refuse the old key from then on. The database refuses a revocation by
+anything but the active key, of the active key itself, of a newer key, or of a proposal; the agents refuse the same.
 
 **Limits (stated honestly).** If a thief holds the active key **before** you rotate, they can rotate first (to a key of their own), and
 your rotation is then refused by the agents: only an offline root key or an installer-pinned key would prevent that, and neither is built.
@@ -82,11 +91,27 @@ authenticated TLS channel; **the installer has no key-pin parameter yet**), and 
 compromised key can sign commands only for jobs the database has offered with a valid lease and approvals in the ledger (the store re-checks
 the job before it stores an envelope), but an attacker with the key and a way to deliver could bypass that: protect the key accordingly.
 
-**What the signer's database identity alone can do (review M-5).** The database cannot verify an ECDSA signature. Someone holding only
-`SUPABASE_FLEET_SIGNER_KEY` (not the private key) can publish a "rotation" whose signature is junk: agents refuse it (they verify), but the
-database marks the real key retiring and, after its bound, `fleet_signer_store` refuses to store new commands (`key_not_active`): a denial of
-service, not a way to run anything. The signer itself never sends a message its own key does not verify. Protect that key like the
-private key, and if this happens, rotate the database key and publish a fresh key with a compromise rotation from the real key.
+**What the signer's database identity alone can do (re-review N-1; this corrects the earlier text).** The database cannot verify an ECDSA
+signature. Before fix round 2, someone holding only `SUPABASE_FLEET_SIGNER_KEY` (not the private key) could publish a "compromise
+rotation" with a junk signature that revoked the real key **at once** (no recovery through the signer) and made their own key the only one
+newly enrolled computers trusted. Since migration 0060 that identity can only **propose**: a proposal changes nothing about the active
+key, signs nothing, is never handed to a computer, and at most five can wait per organisation. It can also revoke an older **retiring**
+key early (commands already signed with that key are then refused: a nuisance, never a new trust). What it can no longer do: revoke or
+replace the active key, or decide which key new computers trust.
+
+**Recovery when that identity leaked.**
+1. On **Fleet changes > Signing keys**, reject every proposal you did not start (a forged rotation shows "Does not verify" and cannot be
+   confirmed).
+2. Rotate `SUPABASE_FLEET_SIGNER_KEY` (`node scripts/gen-secrets.mjs --rotate=SUPABASE_FLEET_SIGNER_KEY`), restart the signer.
+3. Check the audit log for `fleet_signing_key_confirmed` / `fleet_signing_key_rejected` and the signer's own log.
+
+**Break-glass: a wrong key was confirmed** (an administrator was deceived about a first key, or their MFA session was stolen). As the
+database owner (psql as `postgres` on the database host; no API role can call it):
+`SELECT public.fleet_key_owner_restore('<organisation id>', '<the right key id>', '<why>');` The named key (one that was confirmed
+before) becomes active again; every key of a later generation is revoked and **withdrawn** (its messages are never delivered again);
+open proposals are rejected; the call is audited (`fleet_signing_key_restored`). Computers that had already applied the wrong key's
+rotation still trust it: reinstall them (their keys come from the enrolment answer again). If the right key itself is lost, there is no
+recovery short of reinstalling every computer with a new first key: an offline root key that could re-certify keys is **not built**.
 
 ## 6. Operations
 
@@ -96,7 +121,8 @@ private key, and if this happens, rotate the database key and publish a fresh ke
 - Secret rotation: `SIGNER_SECRET` (both the signer and the worker), `SUPABASE_FLEET_SIGNER_KEY` (yearly): `node scripts/gen-secrets.mjs
   --rotate=SIGNER_SECRET` / `--rotate=SUPABASE_FLEET_SIGNER_KEY`, then restart both processes.
 - Rollback of migration 0058: stop the signer and the worker's fleet loop first (`supabase/rollback/20261021000058_f1_fleet_changes_rollback.sql`).
-  Roll back 0059 first (`supabase/rollback/20261021000059_f1_review_fixes_rollback.sql`; it drops the key generations, requester
-  confirmations and upload tickets, and needs the web app of before the fix round).
+  Roll back 0060, then 0059 first (`supabase/rollback/20261021000060_f1_review_fixes_2_rollback.sql`: drops key proposals and
+  confirmations and refuses while a key is withdrawn by the owner's restore; `supabase/rollback/20261021000059_f1_review_fixes_rollback.sql`:
+  drops the key generations, requester confirmations and upload tickets). Each needs the web app of before its fix round.
 - Refusals added by fix round 1: `policy_changed` (the plan was made under an older execution policy, review M-1) and
   `authorship_unclaimed` (the requester has not confirmed the current version as themselves, review I-2); both are final.

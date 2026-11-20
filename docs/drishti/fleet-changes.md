@@ -103,7 +103,10 @@ whole cycle) refused with `WL001` and no row changed.
 - **Requester's confirmation (fix round 1, review I-2)**: after submitting, the requester confirms the **current version** as the
   signed-in person (`fleet_rollout_claim`, `auth.uid()`: they must be the plan's requester and in its author record and hold the capability
   on every target). Their id joins the author ledger. `fleet_approval_record` refuses an approval and `fleet_signer_prepare` refuses to sign
-  (`authorship_unclaimed`) until that confirmation exists for the current subject.
+  (`authorship_unclaimed`) until that confirmation exists for the current subject. Fix round 2 (re-review N-3): the creation is audited
+  before the confirmation; if the confirmation fails (a transient error, a right lost in between), the wizard says so and links the
+  rollout, whose page shows "the requester has not confirmed this version yet" to everyone and a **Confirm this version as mine** button to
+  the requester (audited `fleet_rollout_confirmed`); it can also be cancelled as before.
 - **Library**: an administrator holding the action's capability for the whole organisation adds a version; **another** such administrator
   reviews it (as the person, fresh sign-in; a **high-risk** version only in a session confirmed with the authenticator app, review M-2)
   before it can be used. Fix round 1 (review I-2): the uploader first asks for an **upload ticket as the signed-in person**
@@ -113,16 +116,25 @@ whole cycle) refused with `WL001` and no row changed.
 - **Operating** (pause, resume, cancel, settle a job by hand): `fleet_may_operate` as the person.
 - **Audit** (`admin_audit_log`): library created / approved / rejected / archived; rollout created / approved / rejected / paused / resumed
   / cancelled; job settled by hand; every **signature** (`fleet_command_signed`, with envelope hash, counter, key, approvers) and every
-  **refusal to sign** (`fleet_sign_refused`); every **execution result** a computer reported (`fleet_job_executed`).
+  **refusal to sign** (`fleet_sign_refused`); every **execution result** a computer reported (`fleet_job_executed`); the requester's
+  confirmation (`fleet_rollout_confirmed`); signing keys confirmed / rejected by an administrator and restored by the database owner.
 
-**Trust boundary (stated honestly).** The web app's role writes the engine store after the person checks, as every other action of the
-web app does. A compromised web app could forge engine records, but **cannot forge approvals** (they are written only by the person's own
-session) and **cannot sign**: the signer counts approvals from the ledger, never from the record (test "approvals forged into the engine
-record ... are refused"). Since fix round 1 it also **cannot move authorship**: a rollout record naming someone else as author or
-requester cannot be approved or signed until that person confirms it as themselves, and a library upload is recorded under the person who
-took the ticket (test "authorship comes from the signed-in person ..."). What remains: two people acting together (a requester who
-confirms and an approver) can still ship a change — that is the four-eyes rule itself. Archiving a library version is still on the web
-app's word (it only takes a version out of use).
+**Trust boundary (stated honestly; corrected in fix round 2, re-review N-4).** The web app's role writes the engine store after the person
+checks, as every other action of the web app does. Two cases differ:
+
+- **A leaked web app database key** (`SUPABASE_APP_WEB_KEY`, without any person's session): it can forge engine records, but **cannot
+  forge approvals** (written only by a person's own session), **cannot sign** (the signer counts approvals from the ledger, never from the
+  record: test "approvals forged into the engine record ... are refused") and, since fix round 1, **cannot move authorship** (a rollout
+  naming someone else cannot be approved or signed until that person confirms it as themselves, and a library upload is recorded under
+  the person who took the ticket: test "authorship comes from the signed-in person ..."). It cannot confirm signing keys either.
+- **A compromised running web process** sees the cookies and tokens of everyone signed in through it, and can call the person functions
+  (`fleet_rollout_claim`, `fleet_upload_ticket`, `fleet_approval_record`, `fleet_key_decide`) **as those people** while their sessions
+  last. The database still limits it to what each of them may do: a sign-in within the hour for approvals, reviews, uploads and key
+  decisions, and an authenticator-app (aal2) session for high-risk approvals, high-risk reviews and every key decision. Separation of duties
+  then holds only as far as two such sessions are not both in the attacker's hands.
+
+What remains in every case: two people acting together (a requester who confirms and an approver) can still ship a change — that is the
+four-eyes rule itself. Archiving a library version is still on the web app's word (it only takes a version out of use).
 
 ## 5. Library (brief decision 4)
 
@@ -179,7 +191,20 @@ message signed by the ACTIVE key of the newest generation**, introducing exactly
 neither rotate nor revoke, and a key may revoke **only an older generation**: a stolen old key can no longer revoke the new key or rotate
 in a key of the thief's choosing (agent, simulator and database apply the same rules; tests in `fleet-core`, `fleet-ps` and `fleet-e2e`).
 Residual: a thief who holds the active key **before** the operator rotates can rotate first; only an offline root key or an
-installer-pinned key would close that (not built). Production key store: see `signer-runbook.md` (the Windows CNG store is the design; it is **not built**: production
+installer-pinned key would close that (not built).
+
+**Who decides which key is trusted (fix round 2, re-review N-1).** The signer only **proposes** a key (status `pending`): a first key or a
+rotation. A proposal signs nothing (`fleet_signer_store` needs the active key), is never handed to a computer (bootstrap lists and
+rotation messages carry confirmed keys only) and leaves the active key as it is. An administrator holding `it.script.run` for the whole
+organisation confirms it **as the person** on Fleet changes > Signing keys (`fleet_key_decide`: a session confirmed with the
+authenticator app, signed in within the hour; recorded on the key and audited). The web app offers "confirm" only when the rotation's
+ECDSA signature verifies with the active key (the database cannot verify ECDSA; the database re-checks that the proposal rotates from the
+active key to the next generation). The signer's database identity can no longer revoke or replace the active key: it may revoke only an
+older **retiring** key. Recovery: reject forged proposals; if a wrong key was ever confirmed, the database owner's
+`fleet_key_owner_restore` (no API role may call it) makes the right key active again and withdraws every later one (signer runbook).
+**Catch-up (re-review N-2):** a computer that missed rotations receives every confirmed rotation message after the newest key it holds,
+revoked intermediates included, oldest generation first (at most 50), and the revocations of keys in that chain; it still verifies each
+link with the key before it. Production key store: see `signer-runbook.md` (the Windows CNG store is the design; it is **not built**: production
 refuses a file key unless `DRISHTI_SIGNER_ALLOW_FILE_KEY=1` records the accepted risk).
 
 ## 7. Command envelope (brief decision 3)
@@ -310,7 +335,11 @@ review M-7; the library review is the control).
 - Packages at most 10 MB (database storage).
 - One signer process; its CNG key store is not built (file key in development).
 - The agent runs one command at a time; while it runs, the agent still checks in every minute (fix round 1), but new commands and requests
-  wait until it ends (bounded by the 2 h timeout and the 3 h run lease). UNVERIFIED on a real PC.
+  wait until it ends (bounded by the 2 h timeout and the 3 h run lease). That includes an administrator's **stop request** for the running
+  job itself: a hung installer or Windows Update is ended only at its deadline (re-review N-5, documented, not changed; the lab suite
+  should cover it). UNVERIFIED on a real PC.
+- Key trust (re-review N-1): an administrator's confirmation decides which key is trusted; a deceived administrator or a stolen MFA
+  session can still confirm a wrong key (then the owner's restore and reinstalling the affected computers); no offline root key.
 - Delivery tokens (the offer's lease token, the reconcile / verification tokens) are kept raw in `fleet_commands` / `fleet_requests`,
   readable only by the database, the worker's fenced functions and the service key; they never go to the device.
 - A rollout targets at most 5,000 computers.
