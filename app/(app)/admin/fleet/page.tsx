@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Boxes } from 'lucide-react'
-import { ArchiveArtifact, ArtifactUploadForm } from '@/components/admin/fleet/FleetForms'
+import { ArchiveArtifact, ArtifactUploadForm, DecideSigningKey } from '@/components/admin/fleet/FleetForms'
+import { listSigningKeys, proposalProblem } from '@/lib/fleet/admin'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { isAdminRole } from '@/lib/admin/roles'
@@ -25,7 +26,8 @@ export default async function FleetPage() {
   const profile = await requireCapability(FLEET_CAPABILITIES)
   const manage = isAdminRole(profile.role)
   const rls = await createClient()
-  const [lib, rollouts] = await Promise.all([listArtifacts(rls), listRollouts(rls, profile.org_id)])
+  const [lib, rollouts, keys] = await Promise.all([listArtifacts(rls), listRollouts(rls, profile.org_id), listSigningKeys(rls, profile.org_id)])
+  const activeKey = keys.find((k) => k.status === 'active') ?? null
   const families = new Map<string, { id: string; name: string; version: number; action: string }>()
   for (const a of lib.rows) if (a.status !== 'archived' && (families.get(a.family_id)?.version ?? 0) < a.version) families.set(a.family_id, { id: a.family_id, name: a.name, version: a.version, action: a.action })
   const open = rollouts.rows.filter((r) => !r.finished)
@@ -62,6 +64,38 @@ export default async function FleetPage() {
               {rollouts.rows.length === 0 && !rollouts.error && (
                 <tr><td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">No rollout yet.{manage ? ' Add an item to the library, have it reviewed, then create a rollout.' : ''}</td></tr>
               )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="keys-heading" className="space-y-2 rounded-xl border bg-card p-4">
+        <h2 id="keys-heading" className="font-medium">Signing keys</h2>
+        <p className="text-sm text-muted-foreground">
+          The signer only proposes a key. Computers trust it, and it signs, only after an administrator holding it.script.run for the whole
+          organisation confirms it in a session confirmed with the authenticator app. A rotation is confirmed only when its signature
+          verifies with the active key; compare the key id with the one the signer printed. Anything you did not expect: reject it.
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">Signing keys of this organisation, newest generation first</caption>
+            <thead className="bg-muted text-left text-xs uppercase text-muted-foreground">
+              <tr><th scope="col" className="px-3 py-2">Key id</th><th scope="col" className="px-3 py-2">Generation</th><th scope="col" className="px-3 py-2">State</th><th scope="col" className="px-3 py-2">Check</th><th scope="col" className="px-3 py-2">Decide</th></tr>
+            </thead>
+            <tbody>
+              {keys.map((k) => {
+                const why = k.status === 'pending' ? proposalProblem(k, activeKey) : null
+                return (
+                  <tr key={k.key_id} className="border-t align-top">
+                    <td className="px-3 py-2 font-mono text-xs">{k.key_id}</td>
+                    <td className="px-3 py-2 tabular-nums">{k.generation}</td>
+                    <td className="px-3 py-2">{k.status === 'pending' ? 'Proposed, waiting for an administrator' : human(k.status)}{k.status === 'retiring' && k.not_after ? ` until ${formatDateTime(k.not_after)}` : ''}</td>
+                    <td className="px-3 py-2">{k.status !== 'pending' ? '' : why ? <span className="text-destructive">Does not verify: {why}</span> : (activeKey ? 'Signed by the active key' : 'First key: compare its id with the signer')}</td>
+                    <td className="px-3 py-2">{manage && k.status === 'pending' ? <DecideSigningKey keyId={k.key_id} /> : null}</td>
+                  </tr>
+                )
+              })}
+              {keys.length === 0 && <tr><td colSpan={5} className="px-3 py-4 text-center text-muted-foreground">No signing key yet: start the signer (signer runbook), then confirm its key here.</td></tr>}
             </tbody>
           </table>
         </div>

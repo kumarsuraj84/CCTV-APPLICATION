@@ -165,6 +165,7 @@ export function RolloutWizard({ artifacts, scopes, preselect, nowMs }: { artifac
         {!preview.plan && <p className="text-xs text-muted-foreground">Preview first: you create exactly what you saw.</p>}
         {(preview.error || created.error) && <p role="alert" className="text-sm text-destructive">{created.error ?? preview.error}</p>}
         {[...(created.issues ?? []), ...(preview.issues ?? [])].length > 0 && <ul className="list-disc pl-5 text-sm text-destructive">{[...(created.issues ?? []), ...(preview.issues ?? [])].map((i) => <li key={i}>{i}</li>)}</ul>}
+        {created.error && created.id && <p className="text-sm"><Link className={LINK} href={`/admin/fleet/rollouts/${created.id}`}>Open the rollout to confirm it</Link></p>}
         {created.done && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{created.done} <Link className={LINK} href={`/admin/fleet/rollouts/${created.id}`}>Open the rollout</Link></p>}
       </div>
 

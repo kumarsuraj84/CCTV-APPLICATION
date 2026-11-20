@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { createHash } from 'node:crypto'
 import { canonicalize, type JsonValue } from '@/lib/jobs/canonical'
+import { KEY_DOMAIN, keyIdOf, verifyText } from '@/lib/fleet/envelope'
 import type { EngineEnvironment } from '@/lib/jobs/engine'
 import type { ImpactEstimate, MaintenanceWindow, Plan, RiskLevel, Rollout, TargetCandidate } from '@/lib/jobs/types'
 import { maxRisk } from '@/lib/jobs/approvals'
@@ -22,7 +23,7 @@ import {
 
 type Client = SupabaseClient<Database>
 export type Actor = { id: string; orgId: string }
-export type AdminResult<T = object> = ({ ok: true } & T) | { ok: false; error: string; issues?: string[] }
+export type AdminResult<T = object> = ({ ok: true } & T) | { ok: false; error: string; issues?: string[]; rolloutId?: string }
 
 type RpcAnswer = { data: unknown; error: { code?: string; message?: string } | null }
 const rpc = (c: Client, fn: string, args: Record<string, unknown>) => c.rpc(fn as never, args as never) as unknown as PromiseLike<RpcAnswer>
@@ -113,6 +114,63 @@ export async function archiveArtifact(web: Client, actor: Actor, artifactId: str
   const { data, error } = await rpc(web, 'fleet_artifact_archive', { p_org: actor.orgId, p_actor: actor.id, p_artifact: artifactId })
   if (error) return refusal('artifact_archive', error)
   return data === true ? { ok: true } : { ok: false, error: 'This version is already archived or gone.' }
+}
+
+// ── Signing keys (F-1 fix round 2, re-review N-1) ──────────────────────────────────────────────────────────────────────────────────
+
+export type SigningKeyRow = {
+  key_id: string; public_x: string; public_y: string; status: string; generation: number; created_at: string; not_after: string | null
+  confirmed_at: string | null; confirmed_by: string | null; rotation_message: { envelope?: string; signature?: string; signed_by?: string } | null
+}
+
+/**
+ * Whether a key proposal is genuine, checked in code (the database cannot verify ECDSA): its id is derived from its point; with an
+ * active key, its rotation message is signed by the active key, introduces exactly this key as the next generation, and names the
+ * active key as the old one. null: genuine; else why not.
+ */
+export function proposalProblem(p: SigningKeyRow, active: SigningKeyRow | null): string | null {
+  if (keyIdOf({ x: p.public_x, y: p.public_y }) !== p.key_id) return 'the key id does not match its public point'
+  if (!active) return null
+  const m = p.rotation_message
+  if (!m?.envelope || !m.signature || m.signed_by !== active.key_id) return 'it is not signed by the active key'
+  if (!verifyText(KEY_DOMAIN, m.envelope, m.signature, { x: active.public_x, y: active.public_y })) return 'its signature does not verify with the active key'
+  let body: { type?: string; old_key_id?: string; new_key?: { key_id?: string; x?: string; y?: string; generation?: number } }
+  try {
+    body = JSON.parse(m.envelope)
+  } catch {
+    return 'its rotation message cannot be read'
+  }
+  if (body.type !== 'key_rotation' || body.old_key_id !== active.key_id || body.new_key?.key_id !== p.key_id || body.new_key?.x !== p.public_x
+      || body.new_key?.y !== p.public_y || body.new_key?.generation !== active.generation + 1 || p.generation !== active.generation + 1) {
+    return 'its rotation message does not introduce this key as the next generation of the active key'
+  }
+  return null
+}
+
+const KEY_COLUMNS = 'key_id, public_x, public_y, status, generation, created_at, not_after, confirmed_at, confirmed_by, rotation_message'
+
+/** The organisation's signing keys as the person sees them (row-level security: fleet viewers), newest generation first. */
+export async function listSigningKeys(person: Client, orgId: string): Promise<SigningKeyRow[]> {
+  const { data } = await person.from('fleet_signing_keys' as never).select(KEY_COLUMNS).eq('org_id', orgId).order('generation', { ascending: false }).order('created_at', { ascending: false }).limit(50)
+  return (data as SigningKeyRow[] | null) ?? []
+}
+
+/**
+ * An administrator confirms or rejects a key proposal AS THE PERSON (fleet_key_decide: role, it.script.run for the organisation, MFA
+ * session, fresh sign-in). A confirmation is offered only when the proposal verifies in code against the active key.
+ */
+export async function decideSigningKey(person: Client, orgId: string, keyId: string, decision: 'confirm' | 'reject'): Promise<AdminResult<{ status: string }>> {
+  if (!/^[a-z0-9-]{8,64}$/.test(keyId)) return { ok: false, error: 'Signing key not found.' }
+  if (decision === 'confirm') {
+    const keys = await listSigningKeys(person, orgId)
+    const p = keys.find((k) => k.key_id === keyId)
+    if (!p) return { ok: false, error: 'Signing key not found.' }
+    const why = proposalProblem(p, keys.find((k) => k.status === 'active') ?? null)
+    if (why) return { ok: false, error: `This proposal cannot be confirmed: ${why}. Reject it.` }
+  }
+  const { data, error } = await rpc(person, 'fleet_key_decide', { p_key_id: keyId, p_decision: decision })
+  if (error) return refusal('key_decide', error)
+  return { ok: true, status: String((data as { status?: string } | null)?.status ?? decision) }
 }
 
 // ── Targets ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -294,16 +352,36 @@ export async function createRollout(web: Client, person: Client, actor: Actor, i
   if (!r.ok) return { ok: false, error: r.error.code === 'no_targets' ? 'No computer is left after the exclusions.' : r.error.message }
   const s = await engine.submit(id, actor.id)
   if (!s.ok) return { ok: false, error: s.error.message }
-  if (s.value.state === 'pending_approval') {
-    const claimed = await rpc(person, 'fleet_rollout_claim', { p_rollout: id, p_subject: s.value.approval_subject })
-    if (claimed.error) return refusal('rollout_claim', claimed.error)
-  }
+  // Re-review N-3: the creation is audited whatever happens next; a confirmation that fails leaves a visible, retryable state.
   await rpc(web, 'fleet_audit', {
     p_org: actor.orgId, p_actor: actor.id, p_action: 'fleet_rollout_created', p_rollout: id,
     p_detail: { title: input.title.trim(), action: prep.plan.kind, artifact: prep.plan.artifact, payload_hash: s.value.payload_hash, targets: s.value.targets.length,
       excluded: s.value.excluded.length, effective_risk: s.value.effective_risk, state: s.value.state },
   })
+  if (s.value.state === 'pending_approval') {
+    const claimed = await rpc(person, 'fleet_rollout_claim', { p_rollout: id, p_subject: s.value.approval_subject })
+    if (claimed.error) {
+      const r = refusal('rollout_claim', claimed.error)
+      return { ...r, error: `The rollout was created, but your confirmation of it did not go through (${r.error.replace(/\.$/, '')}). Open the rollout and confirm it, or cancel it.`, rolloutId: id }
+    }
+  }
   return { ok: true, rolloutId: id, state: s.value.state }
+}
+
+/** Who must confirm the rollout's current version, and whether they did (fleet viewers; null when not visible). */
+export async function rolloutConfirmation(person: Client, rolloutId: string): Promise<{ requested_by: string; subject: string | null; confirmed: boolean } | null> {
+  const { data, error } = await rpc(person, 'fleet_rollout_confirmation', { p_rollout: rolloutId })
+  if (error || !data) return null
+  return data as { requested_by: string; subject: string | null; confirmed: boolean }
+}
+
+/** The requester confirms the current version again as the signed-in person (after a failed first confirmation). Audited. */
+export async function confirmRollout(person: Client, rolloutId: string): Promise<AdminResult> {
+  const c = await rolloutConfirmation(person, rolloutId)
+  if (!c || !c.subject) return { ok: false, error: 'Rollout not found.' }
+  if (c.confirmed) return { ok: true }
+  const { error } = await rpc(person, 'fleet_rollout_claim', { p_rollout: rolloutId, p_subject: c.subject })
+  return error ? refusal('rollout_claim', error) : { ok: true }
 }
 
 /**

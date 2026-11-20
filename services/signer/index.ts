@@ -65,7 +65,9 @@ async function main() {
     // --compromise: the old key is suspected; the same signed message revokes it (no window in which it could still act).
     const compromise = args.includes('--compromise')
     const r = await signer.rotateTo(next, Date.now() + days * 86_400_000, { revokeOld: compromise })
-    logger.info({ event: 'signer_key_rotated', ok: r.ok, organisations: r.rotated, new_key: next.keyId, old_key: signer.keyId, old_days: days, compromise, message: r.error })
+    // Fix round 2 (re-review N-1): the new key is only PROPOSED; an administrator confirms it (Fleet changes > Signing keys) before agents
+    // learn it or it can sign. Compare this key id with the one shown there.
+    logger.info({ event: 'signer_key_rotated', ok: r.ok, organisations: r.rotated, new_key: next.keyId, old_key: signer.keyId, old_days: days, compromise, message: r.error, next_step: 'an administrator confirms the proposed key on Fleet changes > Signing keys' })
     process.exit(r.ok ? 0 : 1)
   }
   if (args.includes('--revoke')) {
@@ -81,7 +83,8 @@ async function main() {
     logger.error({ event: 'signer_key_not_published', key: signer.keyId, message: published.error })
     process.exit(1)
   }
-  logger.info({ event: 'signer_key_published', key: signer.keyId, organisations: published.published })
+  // A first key is only PROPOSED: it signs nothing until an administrator confirms it (Fleet changes > Signing keys).
+  logger.info({ event: 'signer_key_published', key: signer.keyId, organisations: published.published, next_step: 'confirm this key id on Fleet changes > Signing keys where it is proposed' })
   if (args.includes('--publish')) process.exit(0)
 
   const clientToken = getSecret('signer')

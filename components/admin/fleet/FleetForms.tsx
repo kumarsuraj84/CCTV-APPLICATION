@@ -4,7 +4,7 @@ import { useActionState, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
-  archiveFleetArtifactAction, decideFleetRolloutAction, operateFleetRolloutAction, resolveFleetJobAction, reviewFleetArtifactAction,
+  archiveFleetArtifactAction, confirmFleetRolloutAction, decideFleetKeyAction, decideFleetRolloutAction, operateFleetRolloutAction, resolveFleetJobAction, reviewFleetArtifactAction,
   uploadFleetArtifactAction, type FleetFormState,
 } from '@/lib/actions/admin/fleet'
 import { OfflineNotice, useOnline } from '@/components/admin/branding/OfflineNotice'
@@ -125,6 +125,36 @@ export function ArchiveArtifact({ artifactId, name }: { artifactId: string; name
         setArmed(false)
       })}>Yes, archive</Button>
       <Button size="sm" variant="ghost" onClick={() => setArmed(false)}>Cancel</Button>
+    </span>
+  )
+}
+
+/** Re-review N-3: the requester confirms the current version as themselves (when the first confirmation did not go through). */
+export function ConfirmRollout({ rolloutId }: { rolloutId: string }) {
+  const [pending, start] = useTransition()
+  const router = useRouter()
+  return (
+    <Button size="sm" disabled={pending} onClick={() => start(async () => {
+      const res = await confirmFleetRolloutAction(rolloutId)
+      if (res.error) toast.error(res.error)
+      else { toast.success('Confirmed: others can now approve it.'); router.refresh() }
+    })}>Confirm this version as mine</Button>
+  )
+}
+
+/** Re-review N-1: confirm or reject a signing-key proposal (an MFA session and a fresh sign-in; the signature is checked first). */
+export function DecideSigningKey({ keyId }: { keyId: string }) {
+  const [pending, start] = useTransition()
+  const router = useRouter()
+  const decide = (d: 'confirm' | 'reject') => start(async () => {
+    const res = await decideFleetKeyAction(keyId, d)
+    if (res.error) toast.error(res.error)
+    else { toast.success(d === 'confirm' ? 'Key confirmed.' : 'Proposal rejected.'); router.refresh() }
+  })
+  return (
+    <span className="inline-flex gap-1">
+      <Button size="sm" disabled={pending} onClick={() => decide('confirm')} aria-label={`Confirm key ${keyId}`}>Confirm</Button>
+      <Button size="sm" variant="outline" disabled={pending} onClick={() => decide('reject')} aria-label={`Reject key ${keyId}`}>Reject</Button>
     </span>
   )
 }

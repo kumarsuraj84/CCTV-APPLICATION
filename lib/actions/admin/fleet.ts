@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { requireFreshFleet } from '@/lib/auth/fresh'
 import {
-  archiveArtifact, createRollout, decideRollout, operateRollout, prepareRollout, previewDigest, resolveJob, reviewArtifact, uploadArtifact, type RolloutInput,
+  archiveArtifact, confirmRollout, createRollout, decideRollout, decideSigningKey, operateRollout, prepareRollout, previewDigest, resolveJob, reviewArtifact, uploadArtifact, type RolloutInput,
 } from '@/lib/fleet/admin'
 import type { JsonObject } from '@/lib/jobs/canonical'
 import { redactDetails } from '@/lib/jobs/redact'
@@ -137,7 +137,7 @@ export async function createFleetRolloutAction(_prev: FleetFormState, formData: 
   if (!/^[0-9a-f]{64}$/.test(digest)) return { error: 'Preview first: you create exactly what you saw.' }
   const res = await createRollout(createAdminClient(), await createClient(), actorOf(g.profile), rolloutInputOf(formData), digest)
   revalidatePath('/admin/fleet')
-  if (!res.ok) return { error: res.error, issues: res.issues }
+  if (!res.ok) return { error: res.error, issues: res.issues, id: res.rolloutId }
   return { done: res.state === 'pending_approval' ? 'Created. It now waits for approval by another administrator.' : `Created (${res.state}).`, id: res.rolloutId }
 }
 
@@ -163,6 +163,30 @@ export async function operateFleetRolloutAction(rolloutId: string, op: 'pause' |
   const res = await operateRollout(createAdminClient(), await createClient(), actorOf(g.profile), String(rolloutId), op, String(note ?? ''))
   revalidatePath(`/admin/fleet/rollouts/${rolloutId}`)
   return res.ok ? { ok: true, state: res.state } : { error: res.error }
+}
+
+/** Re-review N-3: the requester confirms the rollout's current version again (their first confirmation did not go through). */
+export async function confirmFleetRolloutAction(rolloutId: string): Promise<{ ok?: boolean; error?: string }> {
+  const g = await requireFreshFleet()
+  if (!g.ok) return { error: g.error }
+  const slow = await refusalFor('admin_action', g.profile.id)
+  if (slow) return { error: slow }
+  if (!UUID.test(String(rolloutId))) return { error: 'Rollout not found.' }
+  const res = await confirmRollout(await createClient(), String(rolloutId))
+  revalidatePath(`/admin/fleet/rollouts/${rolloutId}`)
+  return res.ok ? { ok: true } : { error: res.error }
+}
+
+/** Re-review N-1: an administrator confirms or rejects a signing-key proposal as the person (MFA session, fresh sign-in). */
+export async function decideFleetKeyAction(keyId: string, decision: 'confirm' | 'reject'): Promise<{ ok?: boolean; error?: string }> {
+  const g = await requireFreshFleet()
+  if (!g.ok) return { error: g.error }
+  const slow = await refusalFor('admin_action', g.profile.id)
+  if (slow) return { error: slow }
+  if (decision !== 'confirm' && decision !== 'reject') return { error: 'Choose confirm or reject.' }
+  const res = await decideSigningKey(await createClient(), g.profile.org_id, String(keyId), decision)
+  revalidatePath('/admin/fleet')
+  return res.ok ? { ok: true } : { error: res.error }
 }
 
 export async function resolveFleetJobAction(rolloutId: string, jobId: string, note: string): Promise<{ ok?: boolean; error?: string }> {

@@ -38,6 +38,7 @@ const MFA = 'lib/auth/mfa.ts'
 const E1 = 'supabase/migrations/20261021000053_e1_endpoint_enrolment.sql'
 const W1 = 'supabase/migrations/20261021000055_w1_branding.sql'
 const F1 = 'supabase/migrations/20261021000058_f1_fleet_changes.sql'
+const F1R2 = 'supabase/migrations/20261021000060_f1_review_fixes_2.sql'
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   // Access rights: grants and revocations (the access editor; the super administrator's automatic grants in the database).
@@ -139,6 +140,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('fleet_command_signed', 'inventory', 'Fleet command signed for a computer', F1),
   A('fleet_sign_refused', 'inventory', 'Fleet command not signed (database re-check refused)', F1),
   A('fleet_job_executed', 'inventory', 'Fleet command result reported by a computer', F1),
+  A('fleet_rollout_confirmed', 'inventory', 'Fleet rollout version confirmed by its requester', F1R2),
+  A('fleet_signing_key_confirmed', 'inventory', 'Fleet signing key confirmed by an administrator', F1R2),
+  A('fleet_signing_key_rejected', 'inventory', 'Fleet signing key proposal rejected', F1R2),
+  A('fleet_signing_key_restored', 'inventory', 'Fleet signing key restored by the database owner', F1R2),
   // Monitoring.
   A('check_requested', 'monitoring', 'Check now asked for', 'lib/monitor/check-now.ts'),
   A('cameras_discovered', 'monitoring', 'Cameras found on an NVR', 'supabase/migrations/20261021000026_p25c_admin.sql'),

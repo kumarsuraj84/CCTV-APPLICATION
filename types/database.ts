@@ -1359,14 +1359,14 @@ isOneToOne: true
                   ]
                 },"fleet_signing_keys": {
                   Row: {
-                    "created_at": string,"generation": number,"key_id": string,"not_after": string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message": Json | null,"revoked_at": string | null,"rotation_message": Json | null,"status": string
+                    "confirmed_at": string | null,"confirmed_by": string | null,"created_at": string,"generation": number,"key_id": string,"not_after": string | null,"org_id": string,"proposed_old_not_after": string | null,"public_x": string,"public_y": string,"revocation_message": Json | null,"revoked_at": string | null,"rotation_message": Json | null,"status": string,"withdrawn_at": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"generation": number,"key_id": string,"not_after"?: string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status": string
+                    "confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"generation": number,"key_id": string,"not_after"?: string | null,"org_id": string,"proposed_old_not_after"?: string | null,"public_x": string,"public_y": string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status": string,"withdrawn_at"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"generation"?: number,"key_id"?: string,"not_after"?: string | null,"org_id"?: string,"public_x"?: string,"public_y"?: string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status"?: string
+                    "confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"generation"?: number,"key_id"?: string,"not_after"?: string | null,"org_id"?: string,"proposed_old_not_after"?: string | null,"public_x"?: string,"public_y"?: string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status"?: string,"withdrawn_at"?: string | null
                   }
                   Relationships: [
                     {
@@ -2552,6 +2552,12 @@ isOneToOne: false
 "fleet_fail":
 { Args: { "p_code": string,"p_details"?: Json,"p_message": string }; Returns: Json
                            },
+"fleet_key_decide":
+{ Args: { "p_decision": string,"p_key_id": string }; Returns: Json
+                           },
+"fleet_key_owner_restore":
+{ Args: { "p_key_id": string,"p_org": string,"p_reason": string }; Returns: Json
+                           },
 "fleet_may_operate":
 { Args: { "p_rollout": string }; Returns: boolean
                            },
@@ -2582,6 +2588,9 @@ isOneToOne: false
                            },
 "fleet_rollout_claim":
 { Args: { "p_rollout": string,"p_subject": string }; Returns: boolean
+                           },
+"fleet_rollout_confirmation":
+{ Args: { "p_rollout": string }; Returns: Json
                            },
 "fleet_signer_key_publish":
 { Args: { "p_key_id": string,"p_old_not_after"?: string,"p_org": string,"p_rotation"?: Json,"p_x": string,"p_y": string }; Returns: Json

@@ -1,7 +1,8 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
-import { ApprovalPanel, ResolveJob, RolloutControls } from '@/components/admin/fleet/FleetForms'
+import { ApprovalPanel, ConfirmRollout, ResolveJob, RolloutControls } from '@/components/admin/fleet/FleetForms'
+import { rolloutConfirmation } from '@/lib/fleet/admin'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { isAdminRole } from '@/lib/admin/roles'
 import { FLEET_CAPABILITIES } from '@/lib/auth/fresh'
@@ -42,6 +43,7 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
   const { rollout: r, jobs, events, approvals, summary, names, people } = d
   const manage = isAdminRole(profile.role)
   const author = r.authors.includes(profile.id)
+  const confirmation = r.state === 'pending_approval' ? await rolloutConfirmation(rls, r.id) : null
   const name = (t: string) => names[t] ?? t.slice(0, 8)
   const failedTargets = jobs.filter((j) => PROBLEM.has(j.state)).map((j) => j.target_id)
   const planParams = (r.plan.params ?? {}) as JsonObject
@@ -68,7 +70,13 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       {r.pause_reason && <p role="status" className="rounded-lg border border-amber-500 bg-amber-50 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">Paused: {r.pause_reason}</p>}
 
       {manage && !['draft', 'validated', 'targets_resolved', 'pending_approval', 'approved'].includes(r.state) && <RolloutControls rolloutId={r.id} state={r.state} />}
-      {manage && r.state === 'pending_approval' && r.approval_subject && (
+      {manage && r.state === 'pending_approval' && confirmation && !confirmation.confirmed && (
+        <div role="status" className="space-y-2 rounded-lg border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          <p>The requester has not confirmed this version as themselves yet, so nobody can approve it and nothing is signed.</p>
+          {confirmation.requested_by === profile.id ? <ConfirmRollout rolloutId={r.id} /> : <p>Ask {people[confirmation.requested_by] ?? 'the requester'} to open this page and confirm it.</p>}
+        </div>
+      )}
+      {manage && r.state === 'pending_approval' && r.approval_subject && confirmation?.confirmed !== false && (
         author
           ? <p className="text-sm text-muted-foreground">You are an author of this version: someone else must approve it ({r.effective_risk === 'high' ? 'two people' : 'one person'}, holding the right on every computer).</p>
           : <ApprovalPanel rolloutId={r.id} subject={r.approval_subject} needsAck={r.impact_requires_acknowledgement} impact={(r.impact?.notes ?? []).join(' ') || 'not estimated'} />
