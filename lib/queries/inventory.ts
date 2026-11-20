@@ -44,7 +44,7 @@ export async function getVisibleStore(supabase: Client, id: string) {
     // Camera addresses only for people with the IT view of the camera's NVR (P2-1, AC-4/AC-10; review I-1); for everyone else this is empty.
     fetchAll((from, to) => supabase.from('camera_endpoints').select('camera_id, camera_ip').eq('location_id', id).order('camera_id').range(from, to)),
     // The location's NVRs are recorders (shown in the NVR section), not devices (P2-5a).
-    fetchAll((from, to) => supabase.from('assets').select('id, type, name, ip, tcp_port').eq('location_id', id).eq('enabled', true).eq('is_recorder', false).order('name').order('id').range(from, to)),
+    fetchAll((from, to) => supabase.from('assets').select('id, type, name, ip, tcp_port').eq('location_id', id).eq('enabled', true).eq('is_recorder', false).neq('type', 'windows_pc').order('name').order('id').range(from, to)),
     fetchAll((from, to) => supabase.from('recorder_status').select('recorder_id, name, monitoring_enabled').eq('location_id', id).order('name').order('recorder_id').range(from, to)),
   ])
   const visible = recorders.filter((r): r is typeof r & { recorder_id: string } => !!r.recorder_id)
@@ -64,7 +64,8 @@ export async function getVisibleStore(supabase: Client, id: string) {
 export async function listVisibleDevices(supabase: Client, type?: string) {
   return fetchAll((from, to) => {
     let query = supabase.from('assets').select('id, store_id:location_id, type, name, ip, tcp_port, enabled, stores:locations!assets_location_fk(code, name)').eq('enabled', true)
-      .eq('is_recorder', false).order('name').order('id')
+      // E-1: enrolled Windows PCs report by check-in, not by ping: they are listed under Endpoints, not here.
+      .eq('is_recorder', false).neq('type', 'windows_pc').order('name').order('id')
     if (type) query = query.eq('type', type as Database['public']['Enums']['device_type'])
     return query.range(from, to)
   })

@@ -7,7 +7,7 @@ import { claimsOf, idleMinutesFor, sessionExpiry, sessionPolicy } from '@/lib/au
 import { VERIFIED_USER_HEADER, VERIFIED_USER_SIG_HEADER, signVerifiedUser } from '@/lib/auth/verified-user'
 import { buildCsp, cspHeaderName, cspReportOnly, makeNonce, REDIRECT_CSP } from '@/lib/web/csp'
 import { legacyRedirect } from '@/lib/web/legacy-redirects'
-import { bodyLimitRefusal } from '@/lib/web/body-limit'
+import { AGENT_PATHS, bodyLimitRefusal } from '@/lib/web/body-limit'
 import { authCookieOptions } from '@/lib/supabase/cookie-options'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revokeMediaSessions } from '@/lib/streams/registry'
@@ -97,6 +97,15 @@ export async function proxy(request: NextRequest) {
   // T-1's old addresses (/stores, /admin/stores): permanent redirects, before sign-in, now here so they carry the policy (P3-1).
   const moved = legacyRedirect(pathname, request.nextUrl.search)
   if (moved) return withPolicy(NextResponse.redirect(new URL(moved, request.nextUrl.origin), 308), REDIRECT_CSP)
+
+  // E-1: the agent routes are machine to server. No session is looked up, and no browser cookie reaches them (removed here, so a
+  // cookie can never stand in for the device credential, which is the Authorization header alone); they get the security headers and
+  // the empty policy of every other answer.
+  if (AGENT_PATHS.has(pathname)) {
+    const machine = cleanHeaders(request, csp)
+    machine.delete('cookie')
+    return withPolicy(NextResponse.next({ request: { headers: machine } }), REDIRECT_CSP)
+  }
 
   // Image files at the top level of public/ and directly inside public/brand/ (the logo shown on the sign-in page, P3-0).
   const isAsset = pathname.startsWith('/_next') || pathname === '/favicon.ico' || /^\/(?:brand\/)?[A-Za-z0-9._-]+\.(svg|png|jpg|jpeg|gif|webp|ico)$/.test(pathname)

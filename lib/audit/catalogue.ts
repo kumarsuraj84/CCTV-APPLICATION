@@ -35,6 +35,7 @@ const USERS = 'lib/admin/users.ts'
 const SESSIONS = 'lib/admin/sessions.ts'
 const GROUPS = 'lib/groups/service.ts'
 const MFA = 'lib/auth/mfa.ts'
+const E1 = 'supabase/migrations/20261021000053_e1_endpoint_enrolment.sql'
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   // Access rights: grants and revocations (the access editor; the super administrator's automatic grants in the database).
@@ -105,6 +106,14 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('store_created', 'inventory', 'Location created (legacy form)', 'tests/setup/legacy-import.ts'),
   A('store_updated', 'inventory', 'Location changed (legacy form)', 'tests/setup/legacy-import.ts'),
   A('store_deleted', 'inventory', 'Location archived (legacy form)', 'tests/setup/legacy-import.ts'),
+  // E-1: enrolled Windows PCs (written by the endpoint and agent functions, in the same transaction as the change).
+  A('endpoint_enrolment_token_created', 'inventory', 'Enrolment token made for a computer', E1),
+  A('endpoint_enrolment_token_revoked', 'inventory', 'Enrolment token revoked', E1),
+  A('endpoint_enrolled', 'inventory', 'Computer enrolled (agent)', E1),
+  A('endpoint_enrolment_refused', 'inventory', 'Computer enrolment refused (used, revoked or expired token, or wrong location)', E1),
+  A('endpoint_revoked', 'inventory', 'Computer revoked', E1),
+  A('endpoint_rotation_requested', 'inventory', 'New computer credential asked for', E1),
+  A('endpoint_credential_rotated', 'inventory', 'Computer credential rotated', E1),
   // Monitoring.
   A('check_requested', 'monitoring', 'Check now asked for', 'lib/monitor/check-now.ts'),
   A('cameras_discovered', 'monitoring', 'Cameras found on an NVR', 'supabase/migrations/20261021000026_p25c_admin.sql'),

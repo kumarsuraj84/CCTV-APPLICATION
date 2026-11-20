@@ -10,12 +10,16 @@ export const BODY_LIMITS = { public: 64 * 1024, standard: 1024 * 1024, upload: 6
 export const UPLOAD_PAGES = new Set(['/admin/import'])
 const PUBLIC = new Set(['/login', '/forgot-password', '/reset-password', '/auth/callback', '/api/csp-report', '/api/health', '/api/version'])
 
+/** E-1: the machine-to-server agent routes (no session; their own limit, the largest telemetry document they accept). */
+export const AGENT_PATHS = new Set(['/api/agent/enrol', '/api/agent/checkin'])
+export const AGENT_BODY_BYTES = 256 * 1024
+
 export type BodyRefusal = { status: 400 | 411 | 413; message: string }
 
 export function bodyLimitRefusal(method: string, pathname: string, headers: Headers): BodyRefusal | null {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return null
   const upload = UPLOAD_PAGES.has(pathname)
-  const limit = upload ? BODY_LIMITS.upload : PUBLIC.has(pathname) ? BODY_LIMITS.public : BODY_LIMITS.standard
+  const limit = upload ? BODY_LIMITS.upload : AGENT_PATHS.has(pathname) ? AGENT_BODY_BYTES : PUBLIC.has(pathname) ? BODY_LIMITS.public : BODY_LIMITS.standard
   const raw = headers.get('content-length')
   if (raw === null) {
     // Final clean-up (Y-R7): a body sent without a length (Transfer-Encoding: chunked) would skip the per-page limit, so outside the

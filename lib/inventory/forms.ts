@@ -11,8 +11,9 @@ export const isLocationKind = (v: unknown): v is LocationKind => typeof v === 's
 /** The asset types of the database enum, without the NVR (an NVR is a recorder of a location and is added on its page). */
 export const ASSET_TYPES = ['server', 'attendance', 'footfall', 'sdwan_edge', 'switch', 'access_point', 'router', 'ups', 'printer', 'desktop', 'laptop', 'other'] as const
 export type AssetType = (typeof ASSET_TYPES)[number]
-export const ASSET_TYPE_LABELS: Record<AssetType | 'nvr', string> = {
-  nvr: 'NVR', server: 'Server', attendance: 'Attendance machine', footfall: 'Footfall counter', sdwan_edge: 'SD-WAN edge', switch: 'Switch',
+// E-1: 'windows_pc' (an enrolled PC) is made by agent enrolment only, never typed in a form, so it is not in ASSET_TYPES.
+export const ASSET_TYPE_LABELS: Record<AssetType | 'nvr' | 'windows_pc', string> = {
+  nvr: 'NVR', windows_pc: 'Windows PC (agent)', server: 'Server', attendance: 'Attendance machine', footfall: 'Footfall counter', sdwan_edge: 'SD-WAN edge', switch: 'Switch',
   access_point: 'Wi-Fi access point', router: 'Router', ups: 'UPS', printer: 'Printer', desktop: 'Desktop PC', laptop: 'Laptop', other: 'Other',
 }
 export const CRITICALITIES = ['low', 'medium', 'high', 'critical'] as const

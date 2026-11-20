@@ -13,6 +13,7 @@ import { resilientFetch } from '@/lib/supabase/resilient-fetch'
 //   media_service  the video path and the NVR login reads of the web process (createMediaClient)
 //   monitor_worker the worker
 //   video_gateway  the gateway (three registry functions only)
+//   agent_service  the agent routes of the web process (E-1: /api/agent/*): the four agent functions only, no table
 //
 // Compatibility: when a role's key is missing, development falls back to SUPABASE_SERVICE_ROLE_KEY with a loud warning (once per role
 // and process) so running processes keep working until the keys are added — only while the database is on this computer (the local
@@ -20,13 +21,14 @@ import { resilientFetch } from '@/lib/supabase/resilient-fetch'
 // NODE_ENV=production) refuses, and lib/startup-checks.ts stops each process at start-up before it serves anything.
 // Keys go only into request headers: never into a URL, an error message or a log line.
 
-export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway'
+export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service'
 
 export const SERVICE_KEY_ENV: Record<ServiceRole, string> = {
   app_web: 'SUPABASE_APP_WEB_KEY',
   media_service: 'SUPABASE_MEDIA_SERVICE_KEY',
   monitor_worker: 'SUPABASE_MONITOR_WORKER_KEY',
   video_gateway: 'SUPABASE_VIDEO_GATEWAY_KEY',
+  agent_service: 'SUPABASE_AGENT_SERVICE_KEY',
 }
 
 type Env = Record<string, string | undefined>
@@ -111,6 +113,9 @@ export function createServiceClient(role: ServiceRole) {
 
 /** The media path's client (live, playback, fast playback; NVR logins for those and for discovery and the connection test). */
 export const createMediaClient = () => createServiceClient('media_service')
+
+/** E-1: the agent routes' client (machine-to-server enrolment and check-in; agent_enrol / _authenticate / _checkin / _rotate only). */
+export const createAgentClient = () => createServiceClient('agent_service')
 
 /**
  * GoTrue's admin API (create a person, set a one-time password, ban) accepts only the service-role key on this stack (ADR, remaining

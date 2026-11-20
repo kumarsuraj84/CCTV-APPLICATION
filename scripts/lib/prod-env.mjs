@@ -20,7 +20,7 @@ export const PRODUCTION_FILES = {
     lines: [
       ...COMMON,
       ['# The full service key, for GoTrue\'s user administration only (the project\'s service_role key).', undefined],
-      ['SUPABASE_SERVICE_ROLE_KEY', ''], ['SUPABASE_APP_WEB_KEY', null], ['SUPABASE_MEDIA_SERVICE_KEY', null], ['NEXT_PUBLIC_SUPABASE_ANON_KEY', ''],
+      ['SUPABASE_SERVICE_ROLE_KEY', ''], ['SUPABASE_APP_WEB_KEY', null], ['SUPABASE_MEDIA_SERVICE_KEY', null], ['SUPABASE_AGENT_SERVICE_KEY', null], ['NEXT_PUBLIC_SUPABASE_ANON_KEY', ''],
       ['# The one https address people open (runbook-tls.md); the gateway on the same address: NEXT_PUBLIC_STREAM_GATEWAY_URL=/', undefined],
       ['NEXT_PUBLIC_APP_URL', ''], ['NEXT_PUBLIC_STREAM_GATEWAY_URL', '/'],
       ['# The Health and Monitoring pages ask the gateway on this computer, never through the TLS proxy (P5.4 fix round 5).', undefined],

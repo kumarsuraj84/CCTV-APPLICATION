@@ -34,6 +34,9 @@ export const NAV: NavItem[] = [
   { href: '/home', label: 'Home', icon: 'home', group: 'Overview', mobile: true },
   { href: '/locations', label: 'Locations', icon: 'location', group: 'Overview', needs: { anyLocationGrant: true }, mobile: true },
   { href: '/devices', label: 'Device Dashboard', mobileLabel: 'Devices', icon: 'server', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] }, mobile: true },
+  // E-1: the enrolled Windows PCs (agent check-ins and telemetry), with the same IT view as the Device Dashboard; enrolment, rotation
+  // and revocation on the page itself need an administrative role and admin.inventory.
+  { href: '/admin/endpoints', label: 'Endpoints', icon: 'server', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
   { href: '/live', label: 'Camera Live', mobileLabel: 'Live', icon: 'video', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.live'] }, mobile: true },
   { href: '/playback', label: 'Camera Playback', icon: 'history', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.playback'] } },
   { href: '/groups', label: 'Camera Grouping', icon: 'grid', group: 'CCTV Monitoring', needs: { anyOf: [...CCTV_CAPABILITIES] } },

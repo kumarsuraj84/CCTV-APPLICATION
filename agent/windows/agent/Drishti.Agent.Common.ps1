@@ -1,0 +1,256 @@
+<#
+.SYNOPSIS
+  CityKart Drishti Windows agent: shared functions (package E-1). Dot-sourced by Drishti-Agent.ps1,
+  Install-DrishtiAgent.ps1 and Uninstall-DrishtiAgent.ps1. Defines functions only; running it does nothing else.
+
+.DESCRIPTION
+  Protocol: docs/drishti/agent-enrolment.md. Rules that hold for every function here:
+    - The only network call is Invoke-DrishtiPost, to the ONE configured server address, with certificate
+      validation left on (no certificate callback is ever set), TLS 1.2, no redirects followed.
+    - Secrets (the enrolment token, the device secret) are never written to a log or to the console.
+    - Files that hold secrets or the journal live under C:\ProgramData\Drishti\Agent, readable and writable
+      only by SYSTEM and the Administrators (Set-DrishtiPrivateAcl); the device secret is also encrypted with
+      DPAPI in the machine scope.
+    - Nothing here collects or handles any user password, and nothing changes antivirus settings.
+  PowerShell 5.1, plain ASCII.
+#>
+
+$script:DrishtiAgentVersion = '0.2.0'
+$script:DrishtiEntropy = [System.Text.Encoding]::ASCII.GetBytes('CityKart-Drishti-Agent-Credential-v1')
+$script:SidSystem = 'S-1-5-18'
+$script:SidAdministrators = 'S-1-5-32-544'
+$script:SidUsers = 'S-1-5-32-545'
+
+function Get-DrishtiAgentPaths {
+    param([string]$DataRoot = (Join-Path $env:ProgramData 'Drishti\Agent'))
+    return @{
+        Root       = $DataRoot
+        Config     = (Join-Path $DataRoot 'config.json')
+        Credential = (Join-Path $DataRoot 'credential.bin')
+        Journal    = (Join-Path $DataRoot 'journal.json')
+        Outbox     = (Join-Path $DataRoot 'outbox')
+        Work       = (Join-Path $DataRoot 'work')
+        Logs       = (Join-Path $DataRoot 'logs')
+        Log        = (Join-Path $DataRoot 'logs\agent.log')
+    }
+}
+
+function Test-DrishtiIsAdministrator {
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $p = New-Object System.Security.Principal.WindowsPrincipal($id)
+    return $p.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-DrishtiServerUrl {
+    # Returns $null when the address may be used, else the reason. HTTPS only; plain http only with the explicit
+    # development switch AND a development host (this computer, *.localhost, *.test). Production refuses http
+    # (Assert-DrishtiTransport, from the server's own answer).
+    param([string]$Url, [switch]$AllowInsecureDevHttp)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return 'No server address was given.' }
+    $u = $null
+    if (-not [System.Uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$u)) { return 'The server address is not a valid address.' }
+    if ($u.UserInfo) { return 'The server address must not contain user information.' }
+    if ($u.Query -or $u.Fragment) { return 'The server address must not contain a query or fragment.' }
+    if ($u.Scheme -eq 'https') { return $null }
+    if ($u.Scheme -ne 'http') { return 'The server address must start with https://.' }
+    if (-not $AllowInsecureDevHttp) { return 'The server address must start with https:// (plain http only for development, with -AllowInsecureDevHttp).' }
+    $h = $u.Host.ToLowerInvariant().Trim('[', ']')
+    $devHost = ($h -eq 'localhost') -or ($h -eq '127.0.0.1') -or ($h -eq '::1') -or $h.EndsWith('.localhost') -or $h.EndsWith('.test')
+    if (-not $devHost) { return 'Plain http is allowed only for a development server on this computer (localhost) or a .test name.' }
+    return $null
+}
+
+function Assert-DrishtiTransport {
+    # After the server answered: a production server is never used over plain http, whatever switch was given.
+    param([string]$Url, [string]$Environment)
+    if ($Environment -eq 'production' -and $Url.Trim().ToLowerInvariant().StartsWith('http://')) {
+        throw 'The server says it is production: plain http is refused. Use its https address.'
+    }
+}
+
+function Get-DrishtiBackoffSeconds {
+    # Exponential back-off with jitter: base * 2^attempt, capped, then a random 50..100 percent of it.
+    param([int]$Attempt, [int]$BaseSec = 30, [int]$MaxSec = 900, [double]$Random = -1)
+    if ($Attempt -lt 0) { $Attempt = 0 }
+    if ($Attempt -gt 16) { $Attempt = 16 }
+    $cap = [Math]::Min([double]$MaxSec, [double]$BaseSec * [Math]::Pow(2, $Attempt))
+    if ($Random -lt 0) { $Random = (Get-Random -Minimum 0.0 -Maximum 1.0) }
+    return [int][Math]::Max(1, [Math]::Round($cap * (0.5 + 0.5 * $Random)))
+}
+
+function Get-DrishtiNextDelaySeconds {
+    # The server's interval (bounded 60..3600) plus up to 10 percent of jitter, so a fleet does not check in in step.
+    param($ServerSec, [double]$Random = -1)
+    $s = 300
+    if ($null -ne $ServerSec) { $s = [int]$ServerSec }
+    if ($s -lt 60) { $s = 60 }
+    if ($s -gt 3600) { $s = 3600 }
+    if ($Random -lt 0) { $Random = (Get-Random -Minimum 0.0 -Maximum 1.0) }
+    return [int]($s + [Math]::Floor($s * 0.1 * $Random))
+}
+
+function Select-DrishtiOutboxTrim {
+    # The outbox is bounded (count and bytes). Returns the sequence numbers to drop: the oldest health check-ins first,
+    # then the oldest of any kind. Each entry: @{ Seq = [int64]; Bytes = [int64]; Kind = 'inventory'|'health'|'none' }.
+    param([object[]]$Entries, [int]$MaxCount = 200, [int64]$MaxBytes = 20MB)
+    $list = @($Entries | Sort-Object { [int64]$_.Seq })
+    $count = $list.Count
+    $bytes = [int64]0
+    foreach ($e in $list) { $bytes += [int64]$e.Bytes }
+    $drop = New-Object System.Collections.Generic.List[int64]
+    foreach ($pass in @('health', 'any')) {
+        foreach ($e in $list) {
+            if ($count -le $MaxCount -and $bytes -le $MaxBytes) { break }
+            if ($drop.Contains([int64]$e.Seq)) { continue }
+            if ($pass -eq 'health' -and $e.Kind -eq 'inventory') { continue }
+            $drop.Add([int64]$e.Seq)
+            $count--
+            $bytes -= [int64]$e.Bytes
+        }
+    }
+    return , ($drop.ToArray())
+}
+
+function ConvertTo-DrishtiSha256Hex {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))
+        return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
+    finally { $sha.Dispose() }
+}
+
+function Set-DrishtiPrivateAcl {
+    # SYSTEM and the Administrators only (by SID, so it works in any Windows language); inherited entries removed.
+    # -UsersRead adds read and execute for the local Users group (the program folder only, never the data folder).
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$Path, [switch]$UsersRead)
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Restrict access to SYSTEM and Administrators')) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    $isDir = $item.PSIsContainer
+    if ($isDir) { $acl = New-Object System.Security.AccessControl.DirectorySecurity }
+    else { $acl = New-Object System.Security.AccessControl.FileSecurity }
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+    if ($isDir) { $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit' }
+    $prop = [System.Security.AccessControl.PropagationFlags]::None
+    foreach ($sid in @($script:SidSystem, $script:SidAdministrators)) {
+        $who = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($who, 'FullControl', $inherit, $prop, 'Allow')))
+    }
+    if ($UsersRead) {
+        $users = New-Object System.Security.Principal.SecurityIdentifier($script:SidUsers)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, 'ReadAndExecute', $inherit, $prop, 'Allow')))
+    }
+    $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($script:SidAdministrators)))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function New-DrishtiPrivateFolder {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$Path, [switch]$UsersRead)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        if ($PSCmdlet.ShouldProcess($Path, 'Create folder')) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
+        else { return }
+    }
+    Set-DrishtiPrivateAcl -Path $Path -UsersRead:$UsersRead
+}
+
+function Write-DrishtiFileAtomic {
+    # Writes the whole text to a temporary file in the same (locked) folder, then replaces the target in one step,
+    # so a crash leaves either the old or the new file, never half of one.
+    param([string]$Path, [string]$Text)
+    $tmp = $Path + '.tmp'
+    [System.IO.File]::WriteAllText($tmp, $Text, (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+    else { [System.IO.File]::Move($tmp, $Path) }
+}
+
+function Protect-DrishtiSecret {
+    # DPAPI, machine scope (any process on THIS computer can decrypt; a copied file on another computer cannot).
+    # The file's ACL (SYSTEM and Administrators only) is what keeps other accounts of this computer out.
+    param([string]$Secret)
+    Add-Type -AssemblyName System.Security
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Secret)
+    return [System.Security.Cryptography.ProtectedData]::Protect($bytes, $script:DrishtiEntropy, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+}
+
+function Unprotect-DrishtiSecret {
+    param([byte[]]$Data)
+    Add-Type -AssemblyName System.Security
+    $plain = [System.Security.Cryptography.ProtectedData]::Unprotect($Data, $script:DrishtiEntropy, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    return [System.Text.Encoding]::UTF8.GetString($plain)
+}
+
+function Save-DrishtiCredential {
+    param([string]$Path, [string]$EndpointId, [string]$Secret, [int]$Generation)
+    $blob = Protect-DrishtiSecret -Secret ($EndpointId + '.' + $Secret)
+    $text = (@{ generation = $Generation; data = [Convert]::ToBase64String($blob) } | ConvertTo-Json -Compress)
+    Write-DrishtiFileAtomic -Path $Path -Text $text
+    Set-DrishtiPrivateAcl -Path $Path -Confirm:$false
+}
+
+function Read-DrishtiCredential {
+    param([string]$Path)
+    $o = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $pair = Unprotect-DrishtiSecret -Data ([Convert]::FromBase64String([string]$o.data))
+    $dot = $pair.IndexOf('.')
+    return @{ EndpointId = $pair.Substring(0, $dot); Secret = $pair.Substring($dot + 1); Generation = [int]$o.generation }
+}
+
+function Write-DrishtiLog {
+    # One line per event; rolled at 1 MB, three old files kept. Callers never pass a secret, a token or an address.
+    param([string]$Path, [string]$Message)
+    try {
+        if ((Test-Path -LiteralPath $Path) -and ((Get-Item -LiteralPath $Path).Length -gt 1MB)) {
+            for ($i = 2; $i -ge 1; $i--) {
+                $from = $Path + '.' + $i
+                if (Test-Path -LiteralPath $from) { Move-Item -LiteralPath $from -Destination ($Path + '.' + ($i + 1)) -Force }
+            }
+            Move-Item -LiteralPath $Path -Destination ($Path + '.1') -Force
+        }
+        $line = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) + ' ' + $Message
+        Add-Content -LiteralPath $Path -Value $line -Encoding ASCII
+    }
+    catch { }
+}
+
+function Invoke-DrishtiPost {
+    # The agent's only network call: POST JSON to the configured server. Certificate validation stays ON (no
+    # callback is ever installed), TLS 1.2, no redirect followed, 60 s timeout. Returns @{ Status; Body } where
+    # Status 0 means no answer (network). Never throws for an HTTP error; never logs the bearer value.
+    param([string]$BaseUrl, [string]$Path, [string]$Json, [string]$Bearer)
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+    $uri = $BaseUrl.TrimEnd('/') + $Path
+    $headers = @{}
+    if ($Bearer) { $headers['Authorization'] = 'Bearer ' + $Bearer }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
+    try {
+        $r = Invoke-WebRequest -Uri $uri -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8' -Headers $headers -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60
+        return @{ Status = [int]$r.StatusCode; Body = [string]$r.Content }
+    }
+    catch [System.Net.WebException] {
+        $resp = $_.Exception.Response
+        if ($null -eq $resp) { return @{ Status = 0; Body = '' } }
+        $text = ''
+        try {
+            $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+            $text = $reader.ReadToEnd()
+            $reader.Dispose()
+        }
+        catch { }
+        return @{ Status = [int]$resp.StatusCode; Body = $text }
+    }
+    catch {
+        return @{ Status = 0; Body = '' }
+    }
+}
+
+function Invoke-DrishtiUpgradeCheck {
+    # E-1 hook: only REPORTS the running version (it travels in every check-in as agent_version). Self-update needs the
+    # signed-package path of E-2/F-1 and is deliberately not here: nothing is downloaded or replaced.
+    param([string]$LogPath)
+    Write-DrishtiLog -Path $LogPath -Message ('agent version ' + $script:DrishtiAgentVersion + ' (no self-update in this version)')
+    return $script:DrishtiAgentVersion
+}

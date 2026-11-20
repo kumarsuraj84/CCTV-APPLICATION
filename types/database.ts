@@ -619,6 +619,154 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"endpoint_checkins": {
+                  Row: {
+                    "agent_version": string | null,"credential_generation": number,"endpoint_id": string,"id": string,"journal_id": string,"org_id": string,"received_at": string,"seq": number,"telemetry_kind": string | null,"telemetry_outcome": string,"telemetry_sha256": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "agent_version"?: string | null,"credential_generation": number,"endpoint_id": string,"id"?: string,"journal_id": string,"org_id": string,"received_at"?: string,"seq": number,"telemetry_kind"?: string | null,"telemetry_outcome": string,"telemetry_sha256"?: string | null
+                  }
+                  Update: {
+                    "agent_version"?: string | null,"credential_generation"?: number,"endpoint_id"?: string,"id"?: string,"journal_id"?: string,"org_id"?: string,"received_at"?: string,"seq"?: number,"telemetry_kind"?: string | null,"telemetry_outcome"?: string,"telemetry_sha256"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "endpoint_checkins_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: false
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "endpoint_checkins_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"endpoint_credentials": {
+                  Row: {
+                    "confirmed_at": string | null,"created_at": string,"endpoint_id": string,"generation": number,"grace_until": string | null,"id": string,"org_id": string,"retired_at": string | null,"revoke_reason": string | null,"revoked_at": string | null,"secret_hash": string,"status": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id": string,"generation": number,"grace_until"?: string | null,"id"?: string,"org_id": string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"secret_hash": string,"status": string
+                  }
+                  Update: {
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id"?: string,"generation"?: number,"grace_until"?: string | null,"id"?: string,"org_id"?: string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"secret_hash"?: string,"status"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "endpoint_credentials_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: false
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "endpoint_credentials_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"endpoint_enrolment_tokens": {
+                  Row: {
+                    "created_at": string,"created_by": string,"expires_at": string,"id": string,"label": string | null,"location_id": string | null,"org_id": string,"revoked_at": string | null,"revoked_by": string | null,"token_hash": string,"used_at": string | null,"used_by_endpoint": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"created_by": string,"expires_at": string,"id"?: string,"label"?: string | null,"location_id"?: string | null,"org_id": string,"revoked_at"?: string | null,"revoked_by"?: string | null,"token_hash": string,"used_at"?: string | null,"used_by_endpoint"?: string | null
+                  }
+                  Update: {
+                    "created_at"?: string,"created_by"?: string,"expires_at"?: string,"id"?: string,"label"?: string | null,"location_id"?: string | null,"org_id"?: string,"revoked_at"?: string | null,"revoked_by"?: string | null,"token_hash"?: string,"used_at"?: string | null,"used_by_endpoint"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "endpoint_enrolment_tokens_location_fk"
+      columns: ["location_id","org_id"]
+isOneToOne: false
+      referencedRelation: "location_hierarchy"
+      referencedColumns: ["location_id","org_id"]
+    },{
+      foreignKeyName: "endpoint_enrolment_tokens_location_fk"
+      columns: ["location_id","org_id"]
+isOneToOne: false
+      referencedRelation: "location_status"
+      referencedColumns: ["location_id","org_id"]
+    },{
+      foreignKeyName: "endpoint_enrolment_tokens_location_fk"
+      columns: ["location_id","org_id"]
+isOneToOne: false
+      referencedRelation: "locations"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "endpoint_enrolment_tokens_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"endpoint_telemetry": {
+                  Row: {
+                    "collected_at": string,"doc_sha256": string,"document": NonNullable<Json>,"endpoint_id": string,"id": string,"kind": string,"org_id": string,"received_at": string,"size_bytes": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "collected_at": string,"doc_sha256": string,"document": NonNullable<Json>,"endpoint_id": string,"id"?: string,"kind": string,"org_id": string,"received_at"?: string,"size_bytes": number
+                  }
+                  Update: {
+                    "collected_at"?: string,"doc_sha256"?: string,"document"?: NonNullable<Json>,"endpoint_id"?: string,"id"?: string,"kind"?: string,"org_id"?: string,"received_at"?: string,"size_bytes"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "endpoint_telemetry_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: false
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "endpoint_telemetry_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"endpoints": {
+                  Row: {
+                    "agent_version": string | null,"asset_id": string,"checkin_count": number,"computer_name": string | null,"credential_generation": number,"credential_rotated_at": string | null,"enrolled_at": string,"enrolment_token_id": string | null,"form_factor": string,"inventory_requested_at": string | null,"last_checkin_at": string | null,"last_inventory_at": string | null,"last_telemetry_at": string | null,"latest": NonNullable<Json>,"latest_collected_at": string | null,"next_checkin_sec": number,"org_id": string,"os_build": string | null,"os_caption": string | null,"os_family": string,"revoke_reason": string | null,"revoked_at": string | null,"revoked_by": string | null,"rotation_requested_at": string | null,"state": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "agent_version"?: string | null,"asset_id": string,"checkin_count"?: number,"computer_name"?: string | null,"credential_generation"?: number,"credential_rotated_at"?: string | null,"enrolled_at"?: string,"enrolment_token_id"?: string | null,"form_factor"?: string,"inventory_requested_at"?: string | null,"last_checkin_at"?: string | null,"last_inventory_at"?: string | null,"last_telemetry_at"?: string | null,"latest"?: NonNullable<Json>,"latest_collected_at"?: string | null,"next_checkin_sec"?: number,"org_id": string,"os_build"?: string | null,"os_caption"?: string | null,"os_family"?: string,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_by"?: string | null,"rotation_requested_at"?: string | null,"state"?: string
+                  }
+                  Update: {
+                    "agent_version"?: string | null,"asset_id"?: string,"checkin_count"?: number,"computer_name"?: string | null,"credential_generation"?: number,"credential_rotated_at"?: string | null,"enrolled_at"?: string,"enrolment_token_id"?: string | null,"form_factor"?: string,"inventory_requested_at"?: string | null,"last_checkin_at"?: string | null,"last_inventory_at"?: string | null,"last_telemetry_at"?: string | null,"latest"?: NonNullable<Json>,"latest_collected_at"?: string | null,"next_checkin_sec"?: number,"org_id"?: string,"os_build"?: string | null,"os_caption"?: string | null,"os_family"?: string,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_by"?: string | null,"rotation_requested_at"?: string | null,"state"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "endpoints_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "endpoints_enrolment_token_id_fkey"
+      columns: ["enrolment_token_id"]
+isOneToOne: false
+      referencedRelation: "endpoint_enrolment_tokens"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "endpoints_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"housekeeping_runs": {
                   Row: {
                     "db_role": string,"last_removed": number,"last_run_at": string,"runs": number,"task": string
@@ -1507,6 +1655,26 @@ isOneToOne: false
 "address_space_global":
 { Args: { "p_org": string }; Returns: string
                            },
+"agent_auth":
+{ Args: { "p_endpoint": string,"p_secret_hash": string }; Returns: {
+              "generation": number,"in_grace": boolean,"ok": boolean,"org_id": string,"rotation_due": boolean
+            }[]
+                           },
+"agent_authenticate":
+{ Args: { "p_endpoint": string,"p_secret_hash": string }; Returns: Json
+                           },
+"agent_checkin":
+{ Args: { "p_agent_version": string,"p_doc"?: Json,"p_doc_sha256"?: string,"p_doc_size"?: number,"p_endpoint": string,"p_journal": string,"p_kind"?: string,"p_secret_hash": string,"p_seq": number }; Returns: Json
+                           },
+"agent_enrol":
+{ Args: { "p_agent_version": string,"p_computer_name": string,"p_form_factor"?: string,"p_location_code"?: string,"p_os_caption"?: string,"p_secret_hash": string,"p_token_hash": string }; Returns: Json
+                           },
+"agent_hash_equal":
+{ Args: { "p_a": string,"p_b": string }; Returns: boolean
+                           },
+"agent_rotate":
+{ Args: { "p_endpoint": string,"p_new_hash": string,"p_secret_hash": string }; Returns: Json
+                           },
 "any_cctv_camera_ids":
 { Args: Record<PropertyKey, never>; Returns: string[]
                            },
@@ -1586,6 +1754,26 @@ isOneToOne: false
                            },
 "discovery_apply":
 { Args: { "p_actor"?: string,"p_findings"?: Json,"p_ops": Json,"p_org": string,"p_recorder": string,"p_to_reconcile"?: number }; Returns: Json
+                           },
+"endpoint_age_test":
+{ Args: { "p_endpoint": string,"p_org": string,"p_seconds": number,"p_token": string }; Returns: undefined
+                           },
+"endpoint_request_rotation":
+{ Args: { "p_actor": string,"p_endpoint": string,"p_org": string }; Returns: boolean
+                           },
+"endpoint_revoke":
+{ Args: { "p_actor": string,"p_endpoint": string,"p_org": string,"p_reason": string }; Returns: boolean
+                           },
+"endpoint_token_create":
+{ Args: { "p_actor": string,"p_label"?: string,"p_location"?: string,"p_org": string,"p_token_hash": string,"p_valid_hours"?: number }; Returns: string
+                           },
+"endpoint_token_revoke":
+{ Args: { "p_actor": string,"p_org": string,"p_token": string }; Returns: boolean
+                           },
+"endpoint_tokens_list":
+{ Args: { "p_actor": string,"p_org": string }; Returns: {
+              "created_at": string,"created_by": string,"created_by_name": string,"expires_at": string,"id": string,"label": string,"location_code": string,"location_id": string,"location_name": string,"revoked_at": string,"used_at": string,"used_by_endpoint": string
+            }[]
                            },
 "function_privileges":
 { Args: Record<PropertyKey, never>; Returns: {
@@ -2112,7 +2300,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            "device_type": "nvr"|"server"|"attendance"|"footfall"|"other"|"sdwan_edge"|"switch"|"access_point"|"router"|"ups"|"printer"|"desktop"|"laptop","user_role": "user"|"operator"|"manager"|"admin"|"platform_owner"
+            "device_type": "nvr"|"server"|"attendance"|"footfall"|"other"|"sdwan_edge"|"switch"|"access_point"|"router"|"ups"|"printer"|"desktop"|"laptop"|"windows_pc","user_role": "user"|"operator"|"manager"|"admin"|"platform_owner"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -2232,7 +2420,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "device_type": ["nvr", "server", "attendance", "footfall", "other", "sdwan_edge", "switch", "access_point", "router", "ups", "printer", "desktop", "laptop"],"user_role": ["user", "operator", "manager", "admin", "platform_owner"]
+            "device_type": ["nvr", "server", "attendance", "footfall", "other", "sdwan_edge", "switch", "access_point", "router", "ups", "printer", "desktop", "laptop", "windows_pc"],"user_role": ["user", "operator", "manager", "admin", "platform_owner"]
           }
         }
 } as const
