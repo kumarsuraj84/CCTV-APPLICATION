@@ -139,6 +139,23 @@ function Send-DrishtiOutbox {
     foreach ($e in (Get-DrishtiOutboxEntries)) {
         $json = [System.IO.File]::ReadAllText($e.Path)
         $r = Invoke-DrishtiPost -BaseUrl $Config.server_url -Path '/api/agent/checkin' -Json $json -Bearer ($Credential.EndpointId + '.' + $Credential.Secret)
+        # W-1 fix round 2 (re-review N-1, M-R2): a 400 for a check-in that carried a branding report is tried ONCE more without the report.
+        # Accepted then: this server does not take reports (e.g. a web app rolled back to E-1): the remembered results are forgotten and
+        # reports pause for a day, and the check-in itself (health, inventory) is kept. Refused again: the 400 was about something else,
+        # and the reports go on.
+        if ($r.Status -eq 400) {
+            $bare = Remove-DrishtiBrandingReport -Json $json
+            if ($bare) {
+                $r2 = Invoke-DrishtiPost -BaseUrl $Config.server_url -Path '/api/agent/checkin' -Json $bare -Bearer ($Credential.EndpointId + '.' + $Credential.Secret)
+                if ($r2.Status -eq 200) {
+                    $script:brand.sessions = @{}
+                    $script:brand.report_paused_until = (Get-DrishtiNowSec) + 86400
+                    Save-DrishtiBrandingMemory
+                    Write-DrishtiLog -Path $paths.Log -Message 'branding: the server refused the report but took the check-in without it: reports pause for a day'
+                    $r = $r2
+                }
+            }
+        }
         $fails = 0
         if ([int64]$Journal.head_seq -eq [int64]$e.Seq) { $fails = [int]$Journal.head_fails }
         $decision = Get-DrishtiOutboxDecision -Status $r.Status -Fails $fails
@@ -166,14 +183,8 @@ function Send-DrishtiOutbox {
         if ($decision -eq 'drop') {
             # This check-in can never be accepted (400 not valid, 413 too large, 415): drop it so it cannot block the rest.
             Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused for good (status ' + $r.Status + '): dropped')
-            # W-1 fix round 1 (review C-1): if it carried a branding report, nothing of that report is sent again (the remembered results
-            # are forgotten), and reports pause for a day (a server that refuses the field, e.g. one rolled back to E-1, keeps the rest).
-            if ($r.Status -eq 400 -and [System.IO.File]::ReadAllText($e.Path).Contains('"branding_report"')) {
-                $script:brand.sessions = @{}
-                $script:brand.report_paused_until = (Get-DrishtiNowSec) + 86400
-                Save-DrishtiBrandingMemory
-                Write-DrishtiLog -Path $paths.Log -Message 'branding: a check-in with a report was refused (400): the results are forgotten and reports pause for a day'
-            }
+            # W-1 fix round 1 (review C-1): a report that rode on a refused check-in is not sent again (its entries were checked one by one;
+            # whatever is remembered is rebuilt and checked again before the next report).
             Remove-Item -LiteralPath $e.Path -Force
             # E-1 re-review N-2: a refused inventory is not collected again for an hour (the server would refuse the next one too).
             if ($e.Kind -eq 'inventory') { $Journal.inventory_hold_until = [int64](Get-DrishtiNowSec) + 3600; Save-DrishtiJournal $Journal }

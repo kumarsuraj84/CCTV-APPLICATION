@@ -219,3 +219,13 @@ export function sanitiseBrandingReport(raw: unknown): { report: BrandingReport |
   const reason = e.data.endpoint.reason ? e.data.endpoint.reason.slice(0, 500) : e.data.endpoint.reason
   return { report: { version_id: e.data.version_id, observed_at: e.data.observed_at, endpoint: { state: e.data.endpoint.state, reason }, sessions }, dropped }
 }
+/** The first agent version that stages and applies branding (W-1). */
+export const BRANDING_AGENT_VERSION = '0.3.0'
+/** Fix round 2 (re-review M-R3): whether a reported agent version can do branding (null / unreadable: unknown, treated as able). */
+export function agentTooOldForBranding(version: string | null | undefined): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')
+  if (!m) return false
+  const [a, b, c] = m.slice(1).map(Number)
+  const [x, y, z] = BRANDING_AGENT_VERSION.split('.').map(Number)
+  return a !== x ? a < x : b !== y ? b < y : c < z
+}

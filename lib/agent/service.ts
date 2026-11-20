@@ -219,7 +219,10 @@ export async function handleCheckin(request: Request, deps: AgentDeps): Promise<
     }
     // Fix round 1 (review I-5): only an agent that declares the branding feature gets the desired state (an E-1 agent would never stage
     // it, so it would sit in "downloading" and be told to check in every minute).
-    const brandingAgent = r.features?.includes('branding') === true
+    // Fix round 2 (re-review N-1): the W-1 agent says so in the X-Drishti-Features header (an E-1 server ignores a header; its strict schema
+    // would refuse a body field). The body field stays accepted.
+    const declared = (request.headers.get('x-drishti-features') ?? '').split(',').map((s) => s.trim().toLowerCase())
+    const brandingAgent = declared.includes('branding') || r.features?.includes('branding') === true
     const desired = brandingAgent ? await db.rpc('agent_branding_desired', { p_endpoint: who.endpointId, p_secret_hash: hash }) : null
     const want = row(desired?.data)
     if (desired && !desired.error && want?.ok === true) {

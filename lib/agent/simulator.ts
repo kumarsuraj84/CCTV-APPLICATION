@@ -87,7 +87,8 @@ export class AgentSimulator {
 
   private async post(path: AgentPath, body: string, auth?: string): Promise<SendResult> {
     if (this.offline) throw new Error('offline')
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    // W-1 fix round 2 (re-review N-1): the capability is a header, as the PowerShell agent sends it.
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(this.features.length ? { 'X-Drishti-Features': this.features.join(',') } : {}) }
     if (auth) headers.Authorization = auth
     const res = await this.transport(path, { method: 'POST', headers, body })
     const text = await res.text()
@@ -131,7 +132,7 @@ export class AgentSimulator {
       const text = JSON.stringify(doc)
       return { kind: o.kind ?? 'health', sha256: documentHash(text), document: text }
     })() : undefined
-    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}), ...(this.features.length ? { features: this.features } : {}) })
+    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}) })
     this.disk.outbox.push({ seq, body })
     while (this.disk.outbox.length > this.maxOutbox) this.disk.outbox.shift()
     return seq

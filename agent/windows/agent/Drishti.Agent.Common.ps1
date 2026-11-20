@@ -321,9 +321,17 @@ function New-DrishtiCheckinBody {
     if ($Document) { $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document } }
     # W-1: the wallpaper / screensaver results of the version this PC holds (New-DrishtiBrandingReport).
     if ($null -ne $BrandingReport) { $body['branding_report'] = $BrandingReport }
-    # W-1 fix round 1 (review I-5): this agent can stage and apply branding (the server gives the desired state only to such agents).
-    $body['features'] = @('branding')
     return ($body | ConvertTo-Json -Compress -Depth 8)
+}
+
+function Remove-DrishtiBrandingReport {
+    # Pure (W-1 fix round 2, re-review N-1 / M-R2): the same check-in body without its branding_report (the document text is kept exactly:
+    # it is a JSON string, so its parsed value and hence its SHA-256 do not change). $null when there was no report.
+    param([string]$Json)
+    $o = $Json | ConvertFrom-Json
+    if (-not $o.PSObject.Properties['branding_report']) { return $null }
+    $o.PSObject.Properties.Remove('branding_report')
+    return ($o | ConvertTo-Json -Compress -Depth 10)
 }
 
 function Get-DrishtiBodyBytes {
@@ -449,7 +457,9 @@ function Invoke-DrishtiPost {
     param([string]$BaseUrl, [string]$Path, [string]$Json, [string]$Bearer)
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
     $uri = $BaseUrl.TrimEnd('/') + $Path
-    $headers = @{}
+    # W-1 fix round 2 (re-review N-1): the capability travels as a HEADER, which an older (E-1) server ignores; a body field would make
+    # its strict schema refuse every check-in. The server gives the desired branding state only to an agent that says 'branding'.
+    $headers = @{ 'X-Drishti-Features' = 'branding' }
     if ($Bearer) { $headers['Authorization'] = 'Bearer ' + $Bearer }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
     try {

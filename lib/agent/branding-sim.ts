@@ -79,11 +79,14 @@ export class BrandingPC {
       return
     }
     const changed = this.desired?.version_id !== d.version_id
+    const newlyStaged = changed || this.endpoint.state !== 'staged'
     this.desired = d
     if (changed) this.endpoint = { state: 'downloading', reason: null }
     for (const a of neededAssets(d)) {
       if (this.staged.has(a.sha256)) continue
       const r = await this.agent.fetchAsset(a.sha256)
+      // Fix round 2 (re-review M-R4): busy (503, 429) is still downloading, not failed.
+      if (r.status === 503 || r.status === 429) { this.endpoint = { state: 'downloading', reason: `The server is busy (status ${r.status}); the image is fetched at the next check-in.` }; return }
       if (r.status !== 200 || !r.bytes) { this.endpoint = { state: 'failed', reason: `The image could not be downloaded (status ${r.status}).` }; return }
       if (createHash('sha256').update(r.bytes).digest('hex') !== a.sha256) { this.endpoint = { state: 'failed', reason: 'The downloaded image does not match its SHA-256.' }; return }
       this.staged.set(a.sha256, r.bytes)
@@ -91,7 +94,7 @@ export class BrandingPC {
     this.endpoint = { state: 'staged', reason: null }
     // As the SYSTEM agent: the helpers are started in the open sessions when a version is newly staged (Get-DrishtiHelperDue; the
     // periodic re-check of the real agent is played by calling runHelper).
-    if (changed) for (const u of this.users.values()) if (u.session.state !== 'signed_out') this.runHelper(u.session.sid)
+    if (newlyStaged) for (const u of this.users.values()) if (u.session.state !== 'signed_out') this.runHelper(u.session.sid)
   }
 
   /** A sign-in (a new account the first time: no password, no name, only its SID): the logon registration starts the helper. */

@@ -398,6 +398,8 @@ function Invoke-DrishtiStageBranding {
         $status = Invoke-DrishtiDownload -BaseUrl $BaseUrl -Bearer $Bearer -Sha256 $a.Sha256 -OutFile $part
         if ($status -ne 200 -or -not (Test-Path -LiteralPath $part)) {
             if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+            # W-1 fix round 2 (re-review M-R4): busy (503, 429) or no answer is still downloading, not failed (the rollout stays open).
+            if (@(0, 429, 502, 503, 504) -contains $status) { return @{ State = 'downloading'; Reason = ('The server is busy (status ' + $status + '); the image is fetched at the next check-in.') } }
             return @{ State = 'failed'; Reason = ('An image could not be downloaded (status ' + $status + '); tried again at the next check-in.') }
         }
         $len = (Get-Item -LiteralPath $part).Length
@@ -463,13 +465,21 @@ function Read-DrishtiBrandingResults {
     $junk = @($all | Where-Object { $_.Name -notmatch $pattern } | Select-Object -First 500)
     foreach ($j in $junk) { try { Remove-Item -LiteralPath $j.FullName -Force } catch { } }
     if ($junk.Count -gt 0) { Write-DrishtiLog -Path $LogPath -Message ('branding: ' + $junk.Count + ' unexpected file(s) in results removed unread') }
-    $perSid = @{}
+    # Fix round 2 (re-review M-R1): counted per OWNER (who really created the file), not per the SID a name claims, and a file whose
+    # owner is not the SID in its name is removed unread at once: one user can no longer push another's results out with forged names.
+    $perOwner = @{}
     $take = @()
-    foreach ($x in @($all | Where-Object { $_.Name -match $pattern } | Sort-Object LastWriteTimeUtc -Descending)) {
-        $k = $x.Name.Substring(0, $x.Name.IndexOf('_'))
-        if (-not $perSid.ContainsKey($k)) { $perSid[$k] = 0 }
-        $perSid[$k]++
-        if ($perSid[$k] -le 5) { $take += , $x } else { try { Remove-Item -LiteralPath $x.FullName -Force } catch { } }
+    foreach ($x in @($all | Where-Object { $_.Name -match $pattern } | Select-Object -First 1000)) {
+        $owner = ''
+        try { if (($x.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { $owner = (Get-Acl -LiteralPath $x.FullName).GetOwner($sidType).Value } } catch { $owner = '' }
+        if ($owner -ne $x.Name.Substring(0, $x.Name.IndexOf('_'))) { try { Remove-Item -LiteralPath $x.FullName -Force } catch { }; continue }
+        if (-not $perOwner.ContainsKey($owner)) { $perOwner[$owner] = @() }
+        $perOwner[$owner] += , $x
+    }
+    foreach ($owner in @($perOwner.Keys)) {
+        $mine = @($perOwner[$owner] | Sort-Object LastWriteTimeUtc -Descending)
+        $take += @($mine | Select-Object -First 5)
+        foreach ($x in @($mine | Select-Object -Skip 5)) { try { Remove-Item -LiteralPath $x.FullName -Force } catch { } }
     }
     foreach ($f in @($take | Select-Object -First 500)) {
         $problem = $null

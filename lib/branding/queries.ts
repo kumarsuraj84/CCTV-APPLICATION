@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
-import type { BrandingState, DeliveryRow, Saver, ScopeKind, WallpaperStyle } from '@/lib/branding/protocol'
+import { agentTooOldForBranding, type BrandingState, type DeliveryRow, type Saver, type ScopeKind, type WallpaperStyle } from '@/lib/branding/protocol'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 
 // W-1: what the branding screens read, ALWAYS through the person's own sign-in: the metadata (policies, versions, images) through
@@ -70,7 +70,18 @@ export async function policyDetail(rls: Client, id: string): Promise<{ policy: P
 /** Null when it could not be read (the screen says so). */
 export async function statusEndpoints(rls: Client, o: { policy?: string; endpoint?: string } = {}): Promise<EndpointStatus[] | null> {
   const { data, error } = await rpc(rls, 'branding_status_endpoints', { p_policy: o.policy ?? null, p_endpoint: o.endpoint ?? null })
-  return error ? null : ((data ?? []) as EndpointStatus[])
+  if (error) return null
+  const rows = (data ?? []) as EndpointStatus[]
+  // Fix round 2 (re-review M-R3): a computer whose agent is older than W-1 can never fetch the version: say so instead of "waiting".
+  const waiting = rows.filter((r) => r.state === 'waiting_for_device').map((r) => r.endpoint_id)
+  const versions = new Map<string, string | null>()
+  for (let i = 0; i < waiting.length; i += 200) {
+    const { data: e } = await rls.from('endpoints').select('asset_id, agent_version').in('asset_id', waiting.slice(i, i + 200))
+    for (const x of (e ?? []) as { asset_id: string; agent_version: string | null }[]) versions.set(x.asset_id, x.agent_version)
+  }
+  return rows.map((r) => (r.state === 'waiting_for_device' && agentTooOldForBranding(versions.get(r.endpoint_id))
+    ? { ...r, reason: `The agent on this computer (version ${versions.get(r.endpoint_id)}) is too old for wallpaper and screensaver: reinstall it with the current agent.` }
+    : r))
 }
 
 export async function statusSessions(rls: Client, o: { policy?: string; endpoint?: string } = {}): Promise<SessionStatus[] | null> {
