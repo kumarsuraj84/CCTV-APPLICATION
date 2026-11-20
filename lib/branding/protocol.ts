@@ -173,3 +173,49 @@ export function readbackProblem(d: DesiredBranding, rb: Readback | null | undefi
   }
   return null
 }
+
+/**
+ * W-1 fix round 1 (review I-4): the only form of a read-back path that leaves the PC or is stored: the staged file name
+ * `<sha256>.<ext>`, otherwise 'other'. A profile folder (usually the account name) or a personal file name never does.
+ */
+export function safeWallpaperPath(p: unknown): string | null {
+  if (typeof p !== 'string') return null
+  return /([0-9a-f]{64}\.(png|jpg|bmp))$/.exec(p.toLowerCase())?.[1] ?? 'other'
+}
+
+const envelope = z.object({
+  version_id: z.string().regex(UUID),
+  observed_at: realUtc,
+  endpoint: z.object({ state: z.enum(['downloading', 'staged', 'failed']), reason: z.string().nullable().optional() }),
+  sessions: z.array(z.unknown()).optional(),
+})
+
+/**
+ * W-1 fix round 1 (review C-1): a branding report checked entry by entry. A report whose envelope is not valid is ignored as a whole
+ * (null); each session that does not match the schema is dropped (counted), the others are kept; a read-back path is reduced to
+ * safeWallpaperPath and a reason cut to 500 characters before the check. The check-in that carried it is accepted either way.
+ */
+export function sanitiseBrandingReport(raw: unknown): { report: BrandingReport | null; dropped: number } {
+  const e = envelope.safeParse(raw)
+  if (!e.success) return { report: null, dropped: Array.isArray((raw as { sessions?: unknown } | null)?.sessions) ? ((raw as { sessions: unknown[] }).sessions.length) : 0 }
+  const list = e.data.sessions ?? []
+  const sessions: SessionReport[] = []
+  let dropped = 0
+  for (const item of list) {
+    if (sessions.length >= 64) { dropped++; continue }
+    let candidate = item
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = { ...(item as Record<string, unknown>) }
+      if (typeof o.reason === 'string') o.reason = o.reason.slice(0, 500)
+      if (o.readback && typeof o.readback === 'object' && !Array.isArray(o.readback) && 'wallpaper_path' in (o.readback as object)) {
+        o.readback = { ...(o.readback as Record<string, unknown>), wallpaper_path: safeWallpaperPath((o.readback as Record<string, unknown>).wallpaper_path) }
+      }
+      candidate = o
+    }
+    const s = sessionReport.safeParse(candidate)
+    if (s.success) sessions.push(s.data)
+    else dropped++
+  }
+  const reason = e.data.endpoint.reason ? e.data.endpoint.reason.slice(0, 500) : e.data.endpoint.reason
+  return { report: { version_id: e.data.version_id, observed_at: e.data.observed_at, endpoint: { state: e.data.endpoint.state, reason }, sessions }, dropped }
+}

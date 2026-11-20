@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { brandingReport, type DesiredBranding } from '@/lib/branding/protocol'
+import type { DesiredBranding } from '@/lib/branding/protocol'
 import { AGENT_BODY_BYTES } from '@/lib/web/body-limit'
 
 // E-1: the agent protocol (machine to server, docs/drishti/agent-enrolment.md). Plain data and pure functions shared by the routes
@@ -100,8 +100,14 @@ export const checkinRequest = z.strictObject({
     sha256: z.string().regex(HEX64),
     document: z.string().min(2).max(AGENT_BODY_LIMIT),
   }).optional(),
-  /** W-1: the wallpaper / screensaver apply results of the version the PC holds. */
-  branding_report: brandingReport.optional(),
+  /**
+   * W-1: the wallpaper / screensaver apply results of the version the PC holds. Fix round 1 (review C-1): NOT validated as part of the
+   * strict envelope: a value written by a user on the PC must never make the whole check-in a 400 (it would be dropped, and the next one
+   * too, for good). The route checks it entry by entry (sanitiseBrandingReport) and drops only what is wrong.
+   */
+  branding_report: z.unknown().optional(),
+  /** W-1 fix round 1 (review I-5): what the agent can do. Only an agent that says 'branding' gets the desired state and the hint. */
+  features: z.array(z.enum(['branding'])).max(8).optional(),
 })
 export type CheckinRequest = z.infer<typeof checkinRequest>
 

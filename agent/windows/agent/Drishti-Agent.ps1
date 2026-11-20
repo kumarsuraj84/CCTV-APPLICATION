@@ -100,7 +100,8 @@ function Add-DrishtiCheckin {
     param($Journal, [string]$Kind, [string]$Document, $BrandingReport = $null)
     # Fix round 1 (review I-1): never queue a body the server cannot take (it would block the outbox): too large an inventory leaves
     # out its application list (then its hotfixes), reported as unavailable; if it is still too large, the check-in goes without it.
-    $fit = Get-DrishtiSendableDocument -Document $Document
+    # W-1 fix round 1 (review M-8): the document is fitted to what the branding report leaves of the send limit.
+    $fit = Get-DrishtiSendableDocument -Document $Document -MaxBytes (240000 - (Get-DrishtiReportBytes $BrandingReport))
     if (@($fit.Trimmed).Count -gt 0) {
         Write-DrishtiLog -Path $paths.Log -Message ('document too large to send: left out ' + (@($fit.Trimmed) -join ', '))
     }
@@ -165,6 +166,14 @@ function Send-DrishtiOutbox {
         if ($decision -eq 'drop') {
             # This check-in can never be accepted (400 not valid, 413 too large, 415): drop it so it cannot block the rest.
             Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused for good (status ' + $r.Status + '): dropped')
+            # W-1 fix round 1 (review C-1): if it carried a branding report, nothing of that report is sent again (the remembered results
+            # are forgotten), and reports pause for a day (a server that refuses the field, e.g. one rolled back to E-1, keeps the rest).
+            if ($r.Status -eq 400 -and [System.IO.File]::ReadAllText($e.Path).Contains('"branding_report"')) {
+                $script:brand.sessions = @{}
+                $script:brand.report_paused_until = (Get-DrishtiNowSec) + 86400
+                Save-DrishtiBrandingMemory
+                Write-DrishtiLog -Path $paths.Log -Message 'branding: a check-in with a report was refused (400): the results are forgotten and reports pause for a day'
+            }
             Remove-Item -LiteralPath $e.Path -Force
             # E-1 re-review N-2: a refused inventory is not collected again for an hour (the server would refuse the next one too).
             if ($e.Kind -eq 'inventory') { $Journal.inventory_hold_until = [int64](Get-DrishtiNowSec) + 3600; Save-DrishtiJournal $Journal }
@@ -193,7 +202,7 @@ function Send-DrishtiOutbox {
 # W-1: wallpaper and screensaver (desired state)
 # ---------------------------------------------------------------------------------------------------------------
 function Get-DrishtiBrandingMemory {
-    $m = @{ version_id = ''; mode = 'default'; endpoint_state = 'downloading'; endpoint_reason = ''; sessions = @{}; last_helper_start = -1 }
+    $m = @{ version_id = ''; mode = 'default'; endpoint_state = 'downloading'; endpoint_reason = ''; sessions = @{}; last_helper_start = -1; report_paused_until = 0 }
     if (-not (Test-Path -LiteralPath $bp.State)) { return $m }
     try {
         $o = [System.IO.File]::ReadAllText($bp.State) | ConvertFrom-Json
@@ -202,6 +211,7 @@ function Get-DrishtiBrandingMemory {
         $m.endpoint_state = [string](Get-DrishtiProp $o 'endpoint_state')
         $m.endpoint_reason = [string](Get-DrishtiProp $o 'endpoint_reason')
         $m.last_helper_start = [double](Get-DrishtiProp $o 'last_helper_start')
+        $m.report_paused_until = [double](Get-DrishtiProp $o 'report_paused_until')
         $s = Get-DrishtiProp $o 'sessions'
         if ($null -ne $s) { foreach ($p in $s.PSObject.Properties) { $m.sessions[$p.Name] = $p.Value } }
     }
@@ -215,39 +225,46 @@ function Save-DrishtiBrandingMemory {
 
 function Get-DrishtiBrandingReportNow {
     # The helpers' new results (only for the version held), then every open session without a result for it: staged when active,
-    # waiting_for_login when disconnected. $null before any version is held.
+    # waiting_for_login when disconnected. $null before any version is held, or while reports are paused.
+    # Fix round 1 (review C-1, I-4, I-5): every entry is rebuilt and checked against the server's schema (ConvertTo-DrishtiSessionItem);
+    # what fails is dropped AND forgotten (never re-sent); a path leaves only as <sha256>.<ext> or 'other'; an account that signed out
+    # and was not seen for 12 hours is reported as waiting for its next sign-in.
     $b = $script:brand
     if (-not $b.version_id) { return $null }
+    $nowSec = Get-DrishtiNowSec
     $fresh = Read-DrishtiBrandingResults -Paths $bp -LogPath $paths.Log
+    if ($fresh.Count -gt 0) { Write-DrishtiLog -Path $paths.Log -Message ('branding: ' + $fresh.Count + ' account result(s) read') }
     foreach ($sid in @($fresh.Keys)) {
         $r = $fresh[$sid]
         if ([string](Get-DrishtiProp $r 'version_id') -eq $b.version_id) { $b.sessions[$sid] = $r }
     }
+    if ($nowSec -lt [double]$b.report_paused_until) { return $null }
+    $facts = @()
+    if ($b.endpoint_state -eq 'staged') { $facts = @(Get-DrishtiSessionFacts) }
+    $present = @{}
+    foreach ($s in $facts) { $present[$s.Sid] = $true }
     $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     $list = @()
     $reported = @{}
     foreach ($sid in @($b.sessions.Keys)) {
-        $r = $b.sessions[$sid]
-        $item = [ordered]@{ sid = $sid; session_id = (Get-DrishtiProp $r 'session_id'); session_kind = [string](Get-DrishtiProp $r 'session_kind'); state = [string](Get-DrishtiProp $r 'state')
-            drift = [bool](Get-DrishtiProp $r 'drift'); attempts = [int](Get-DrishtiProp $r 'attempts'); observed_at = [string](Get-DrishtiProp $r 'observed_at'); readback = (Get-DrishtiProp $r 'readback') }
-        if (@('console', 'rdp') -notcontains $item.session_kind) { $item.session_kind = 'unknown' }
-        $why = [string](Get-DrishtiProp $r 'reason')
-        if ($why) { $item['reason'] = $why }
+        $item = ConvertTo-DrishtiSessionItem -Item $b.sessions[$sid] -Sid $sid -NowSec $nowSec -Present ($present.ContainsKey($sid))
+        if ($null -eq $item) {
+            $b.sessions.Remove($sid)
+            Write-DrishtiLog -Path $paths.Log -Message 'branding: an account result did not match the report schema: left out and forgotten'
+            continue
+        }
         $list += , $item
         $reported[$sid] = $true
     }
-    if ($b.endpoint_state -eq 'staged') {
-        foreach ($s in (Get-DrishtiSessionFacts)) {
-            if ($reported.ContainsKey($s.Sid)) { continue }
-            $st = 'staged'
-            if ($s.State -ne 'Active') { $st = 'waiting_for_login' }
-            $list += , ([ordered]@{ sid = $s.Sid; session_id = $s.SessionId; session_kind = $s.Kind; state = $st; observed_at = $now })
-            $reported[$s.Sid] = $true
-        }
+    foreach ($s in $facts) {
+        if ($reported.ContainsKey($s.Sid)) { continue }
+        $st = 'staged'
+        if ($s.State -ne 'Active') { $st = 'waiting_for_login' }
+        $item = ConvertTo-DrishtiSessionItem -Item ([ordered]@{ session_id = $s.SessionId; session_kind = $s.Kind; state = $st; observed_at = $now }) -Sid $s.Sid -NowSec $nowSec
+        if ($null -ne $item) { $list += , $item; $reported[$s.Sid] = $true }
     }
     return (New-DrishtiBrandingReport -VersionId $b.version_id -EndpointState $b.endpoint_state -EndpointReason $b.endpoint_reason -Sessions $list -ObservedAt $now)
 }
-
 function Update-DrishtiBranding {
     # The desired state of the last accepted answer (absent: nothing known now, the local cache keeps working).
     param($Answer, $Config, $Credential)
@@ -274,7 +291,11 @@ function Update-DrishtiBranding {
         else { Write-DrishtiLog -Path $paths.Log -Message ('branding: not staged: ' + $stage.Reason) }
     }
     if ($b.endpoint_state -eq 'staged' -and (Get-DrishtiHelperDue -NewlyStaged $newly -Mode $b.mode -LastStartSec $b.last_helper_start -NowSec (Get-DrishtiNowSec))) {
-        if (Start-DrishtiUserHelpers) { $b.last_helper_start = Get-DrishtiNowSec }
+        # Fix round 1 (review M-9): a helper task that cannot be started is logged and reported, never silent.
+        $why = Start-DrishtiUserHelpers
+        $b.last_helper_start = Get-DrishtiNowSec
+        if ($why) { $b.endpoint_reason = ('Staged, but ' + $why + '.'); Write-DrishtiLog -Path $paths.Log -Message ('branding: ' + $why) }
+        else { Write-DrishtiLog -Path $paths.Log -Message 'branding: helper started in the open sessions' }
     }
     Save-DrishtiBrandingMemory
 }

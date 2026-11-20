@@ -1,5 +1,5 @@
 // W-1: the per-user helper's decisions, as plain functions. agent/windows/agent/Drishti-UserHelper.ps1 implements the SAME rules
-// (Get-DrishtiApplyDecision, Get-DrishtiPolicyConflicts); tests/unit/branding-apply.test.ts runs one table of cases against both, and
+// (Get-DrishtiApplyDecision, Get-DrishtiPolicyConflicts); tests/unit/branding-ps.test.ts runs one table of cases against both, and
 // the simulator (lib/agent/simulator.ts) uses these to play many users and sessions.
 //
 // Rules (brief decision 1, 5):
@@ -7,8 +7,10 @@
 //   - A setting owned by a Group Policy or MDM value is never written: policy_conflict (reported, not fought).
 //   - A new version is applied once in the session, then READ BACK in the same session.
 //   - default mode: after it was verified once for this user, it is never applied again; a later difference is only reported (drift).
-//   - enforced mode: a difference is re-applied, with a back-off (backoff_sec x 2^(attempts-1)), and after max_attempts the helper
-//     stops and reports policy_conflict ("something else keeps changing it"): no endless fight.
+//   - enforced mode: a difference is re-applied, with a back-off (backoff_sec x 2^(attempts-1)). It stops and reports policy_conflict
+//     ("something else keeps changing it") after max_attempts CONSECUTIVE tries that did not verify, or after max_attempts applies within
+//     24 hours even when each verified (something resets it again and again). A verified read-back resets the consecutive count (fix
+//     round 1, review I-2): five corrections over months never stop enforcement.
 //   - default mode that was applied but never verified is retried the same bounded way, then reported failed.
 
 export type Decision = 'wait' | 'conflict' | 'apply' | 'verified' | 'drift' | 'backoff' | 'stopped' | 'gave_up'
@@ -19,7 +21,10 @@ export type DecisionInput = {
   sameVersion: boolean
   /** Verified at least once for this user and version. */
   verifiedOnce: boolean
+  /** Consecutive tries that did not verify (reset by a verified read-back). */
   attempts: number
+  /** Applies of this version in the last 24 hours (verified or not). */
+  recentApplies: number
   lastAttemptMs: number | null
   nowMs: number
   maxAttempts: number
@@ -38,7 +43,7 @@ export function applyDecision(i: DecisionInput): Decision {
   if (!i.sameVersion) return 'apply'
   if (i.matches) return 'verified'
   if (i.mode === 'default' && i.verifiedOnce) return 'drift'
-  if (i.attempts >= i.maxAttempts) return i.mode === 'enforced' ? 'stopped' : 'gave_up'
+  if (i.attempts >= i.maxAttempts || i.recentApplies >= i.maxAttempts) return i.mode === 'enforced' ? 'stopped' : 'gave_up'
   const wait = i.backoffSec * 2 ** Math.max(0, i.attempts - 1) * 1000
   if (i.lastAttemptMs !== null && i.nowMs - i.lastAttemptMs < wait) return 'backoff'
   return 'apply'

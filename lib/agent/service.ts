@@ -4,7 +4,7 @@ import {
   serverTime, tokenHash, type AgentErrorKind, type CheckinResponse, type EnrolResponse,
 } from '@/lib/agent/protocol'
 import { telemetryProblems } from '@/lib/agent/telemetry-schema'
-import { assetRequest } from '@/lib/branding/protocol'
+import { assetRequest, sanitiseBrandingReport } from '@/lib/branding/protocol'
 import { isProductionMode } from '@/lib/runtime-mode'
 import type { HitAnswer, LimitName } from '@/lib/rate-limit-shared'
 import { readBodyCapped } from '@/lib/web/body-limit'
@@ -33,7 +33,13 @@ export type AgentDeps = {
   env?: Record<string, string | undefined>
   now?: () => number
   log?: (entry: { event: string; reason?: string; endpoint?: string; paths?: string[]; code?: string }) => void
+  /** W-1 fix round 1 (review M-6): image downloads served at the same time by this process (default ASSET_CONCURRENCY). */
+  assetConcurrency?: number
 }
+
+/** About 4 x 50 MB of transient memory at the 10 MB image limit (base64 through PostgREST, decoded here); more wait for a later check-in. */
+export const ASSET_CONCURRENCY = 4
+let assetsInFlight = 0
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json' }
 
@@ -202,18 +208,26 @@ export async function handleCheckin(request: Request, deps: AgentDeps): Promise<
     }
     // W-1: the PC's apply results first (so the hint below sees a verification), then its desired branding state. A failure here never
     // fails the check-in (it is stored): the answer then has no `branding` field and the PC keeps working from its local cache.
-    if (r.branding_report) {
-      const rep = await db.rpc('agent_branding_report', { p_endpoint: who.endpointId, p_secret_hash: hash, p_report: r.branding_report })
-      if (rep.error) log({ event: 'agent_branding_report_failed', code: rep.error.code ?? 'error', endpoint: who.endpointId })
+    // Fix round 1 (review C-1): the report is checked entry by entry; a bad entry is dropped and logged, never the check-in.
+    if (r.branding_report !== undefined) {
+      const { report, dropped } = sanitiseBrandingReport(r.branding_report)
+      if (dropped > 0 || !report) log({ event: 'agent_branding_report_refused', reason: report ? 'entries' : 'report', endpoint: who.endpointId, code: String(dropped) })
+      if (report) {
+        const rep = await db.rpc('agent_branding_report', { p_endpoint: who.endpointId, p_secret_hash: hash, p_report: report })
+        if (rep.error) log({ event: 'agent_branding_report_failed', code: rep.error.code ?? 'error', endpoint: who.endpointId })
+      }
     }
-    const desired = await db.rpc('agent_branding_desired', { p_endpoint: who.endpointId, p_secret_hash: hash })
-    const want = row(desired.data)
-    if (!desired.error && want?.ok === true) {
+    // Fix round 1 (review I-5): only an agent that declares the branding feature gets the desired state (an E-1 agent would never stage
+    // it, so it would sit in "downloading" and be told to check in every minute).
+    const brandingAgent = r.features?.includes('branding') === true
+    const desired = brandingAgent ? await db.rpc('agent_branding_desired', { p_endpoint: who.endpointId, p_secret_hash: hash }) : null
+    const want = row(desired?.data)
+    if (desired && !desired.error && want?.ok === true) {
       out.branding = (want.branding ?? null) as CheckinResponse['branding']
       const hint = Number(want.checkin_hint_sec)
       // While a rollout is open for this PC: check in at the organisation's delivery target (never below 60 s).
       if (Number.isFinite(hint) && hint >= 60) out.next_checkin_sec = Math.min(out.next_checkin_sec, Math.max(60, hint))
-    } else if (desired.error) {
+    } else if (desired?.error) {
       log({ event: 'agent_branding_desired_failed', code: desired.error.code ?? 'error', endpoint: who.endpointId })
     }
     if (res.rotation_due === true) {
@@ -251,41 +265,67 @@ export async function handleAsset(request: Request, deps: AgentDeps): Promise<Re
       const over = await limited(deps, [['agent_auth_failed', ip]])
       return over ?? fail('unauthorised')
     }
+    // Fix round 1 (review M-7): the per-device download count is taken only for a device that proved who it is (a stranger who knows
+    // an endpoint id cannot use up that PC's downloads).
+    const db = deps.db()
+    const auth = await db.rpc('agent_authenticate', { p_endpoint: who.endpointId, p_secret_hash: secretHash(who.secret) })
+    if (auth.error) {
+      log({ event: 'agent_asset_failed', code: auth.error.code ?? 'error', endpoint: who.endpointId })
+      return fail('unavailable', 30)
+    }
+    if (row(auth.data)?.ok !== true) {
+      log({ event: 'agent_asset_refused', reason: 'credential' })
+      const over = await limited(deps, [['agent_auth_failed', ip]])
+      return over ?? fail('unauthorised')
+    }
     const device = await limited(deps, [['agent_asset', who.endpointId]])
     if (device) return device
     const body = await readJson(request)
     if (!body.ok) return body.response
     const parsed = assetRequest.safeParse(body.value)
     if (!parsed.success) return fail('bad_request')
-    const { data, error } = await deps.db().rpc('agent_branding_asset', { p_endpoint: who.endpointId, p_secret_hash: secretHash(who.secret), p_sha256: parsed.data.sha256 })
-    if (error) {
-      log({ event: 'agent_asset_failed', code: error.code ?? 'error', endpoint: who.endpointId })
-      return fail('unavailable', 30)
+    if (assetsInFlight >= (deps.assetConcurrency ?? ASSET_CONCURRENCY)) {
+      log({ event: 'agent_asset_busy', endpoint: who.endpointId })
+      return fail('unavailable', 15)
     }
-    const res = row(data)
-    if (res?.ok !== true) {
-      log({ event: 'agent_asset_refused', reason: 'credential' })
-      const over = await limited(deps, [['agent_auth_failed', ip]])
-      return over ?? fail('unauthorised')
+    assetsInFlight++
+    try {
+      return await serveAsset(db, who, parsed.data.sha256, log)
+    } finally {
+      assetsInFlight--
     }
-    if (res.found !== true || typeof res.data !== 'string') {
-      log({ event: 'agent_asset_refused', reason: 'not_desired', endpoint: who.endpointId })
-      return new Response(JSON.stringify({ error: 'Not found.' }), { status: 404, headers: HEADERS })
-    }
-    const bytes = Buffer.from(res.data, 'base64')
-    if (createHash('sha256').update(bytes).digest('hex') !== parsed.data.sha256) {
-      log({ event: 'agent_asset_failed', code: 'hash', endpoint: who.endpointId })
-      return fail('unavailable', 30)
-    }
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/octet-stream',
-        'Content-Length': String(bytes.length), 'X-Drishti-Sha256': parsed.data.sha256, 'X-Drishti-Format': String(res.format ?? ''),
-      },
-    })
   } catch (e) {
     log({ event: 'agent_asset_failed', code: e instanceof Error ? e.name : 'error' })
     return fail('unavailable', 30)
   }
+}
+
+async function serveAsset(db: AgentDb, who: { endpointId: string; secret: string }, sha256: string, log: NonNullable<AgentDeps['log']>): Promise<Response> {
+  const { data, error } = await db.rpc('agent_branding_asset', { p_endpoint: who.endpointId, p_secret_hash: secretHash(who.secret), p_sha256: sha256 })
+  if (error) {
+    log({ event: 'agent_asset_failed', code: error.code ?? 'error', endpoint: who.endpointId })
+    return fail('unavailable', 30)
+  }
+  const res = row(data)
+  if (res?.ok !== true) {
+    // Revoked between the two calls: refused like any bad credential.
+    log({ event: 'agent_asset_refused', reason: 'credential' })
+    return fail('unauthorised')
+  }
+  if (res.found !== true || typeof res.data !== 'string') {
+    log({ event: 'agent_asset_refused', reason: 'not_desired', endpoint: who.endpointId })
+    return new Response(JSON.stringify({ error: 'Not found.' }), { status: 404, headers: HEADERS })
+  }
+  const bytes = Buffer.from(res.data, 'base64')
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
+    log({ event: 'agent_asset_failed', code: 'hash', endpoint: who.endpointId })
+    return fail('unavailable', 30)
+  }
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/octet-stream',
+      'Content-Length': String(bytes.length), 'X-Drishti-Sha256': sha256, 'X-Drishti-Format': String(res.format ?? ''),
+    },
+  })
 }

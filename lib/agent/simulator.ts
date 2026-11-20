@@ -24,7 +24,7 @@ export type SimDisk = {
   inventoryDue: boolean
 }
 
-export type SimOptions = { transport: Transport; disk?: SimDisk; agentVersion?: string; maxOutbox?: number; computerName?: string }
+export type SimOptions = { transport: Transport; disk?: SimDisk; agentVersion?: string; maxOutbox?: number; computerName?: string; features?: string[] }
 export type SendResult = { status: number; body: unknown; seq?: number }
 
 export const emptyDisk = (): SimDisk => ({ endpointId: null, secret: null, generation: 0, journalId: randomUUID(), nextSeq: 1, outbox: [], nextCheckinSec: 300, inventoryDue: true })
@@ -68,6 +68,8 @@ export class AgentSimulator {
   private readonly version: string
   private readonly maxOutbox: number
   private readonly computerName: string
+  /** W-1: what the agent declares (an E-1 agent: none; the W-1 agent: ['branding']). */
+  private readonly features: string[]
 
   constructor(o: SimOptions) {
     this.transport = o.transport
@@ -75,6 +77,7 @@ export class AgentSimulator {
     this.version = o.agentVersion ?? '0.2.0'
     this.maxOutbox = o.maxOutbox ?? 200
     this.computerName = o.computerName ?? 'SIM-PC-01'
+    this.features = o.features ?? ['branding']
   }
 
   /** A simulated crash: what survives is the disk (the caller starts a new simulator with it). */
@@ -114,13 +117,13 @@ export class AgentSimulator {
   }
 
   /** Journals one check-in (with an optional document) in the outbox, then sends the outbox oldest first. */
-  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport } = {}): Promise<SendResult[]> {
+  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown> } = {}): Promise<SendResult[]> {
     this.queue(o)
     return this.flush()
   }
 
   /** Journals a check-in without sending (an offline cycle); the outbox keeps at most maxOutbox, dropping the oldest. */
-  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport } = {}): number {
+  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown> } = {}): number {
     const seq = this.disk.nextSeq++
     // As the Windows agent: a document too large to send is trimmed before it is queued (noFit: send it as it is, for the tests).
     const doc = o.doc && !o.noFit ? fitDocument(o.doc as never).doc : o.doc
@@ -128,7 +131,7 @@ export class AgentSimulator {
       const text = JSON.stringify(doc)
       return { kind: o.kind ?? 'health', sha256: documentHash(text), document: text }
     })() : undefined
-    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}) })
+    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}), ...(this.features.length ? { features: this.features } : {}) })
     this.disk.outbox.push({ seq, body })
     while (this.disk.outbox.length > this.maxOutbox) this.disk.outbox.shift()
     return seq

@@ -96,7 +96,7 @@ export default async function BrandingPolicyPage({ params }: { params: Promise<{
                 ))}
               </dl>
               <div className="rounded-xl border bg-card p-3 text-sm">
-                <span className="font-medium">Delivery of v{current?.version}:</span> received p50 {secs(stats.received.p50)} / p95 {secs(stats.received.p95)} (target {target} s),
+                <span className="font-medium">Delivery of v{current?.version}:</span> received p50 {secs(stats.received.p50)} / p95 {secs(stats.received.p95)} (bounded by each computer&apos;s regular check-in, every {(computers ?? [])[0]?.next_checkin_sec ?? 300} s; then every {target} s until settled),
                 staged p50 {secs(stats.staged.p50)} / p95 {secs(stats.staged.p95)}, verified p50 {secs(stats.verified.p50)} / p95 {secs(stats.verified.p95)}; {stats.count} computer(s) online at publishing.
               </div>
               {problems.length > 0 && (

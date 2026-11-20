@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { archiveBrandingAssetAction } from '@/lib/actions/admin/branding'
 import { IT_VIEW } from '@/lib/auth/capabilities'
 import { mayAdminister, requireCapability } from '@/lib/auth/profile'
-import { BRANDING_STATES, deliveryStats, SCOPE_LABELS, STATE_LABELS } from '@/lib/branding/protocol'
+import { BRANDING_STATES, deliveryStats, percentile, SCOPE_LABELS, STATE_LABELS } from '@/lib/branding/protocol'
 import { countStates, deliveriesOf, deliveryTarget, listAssets, listPolicies, statusEndpoints, versionsOf } from '@/lib/branding/queries'
 import { scopeCatalogue, scopeName } from '@/lib/branding/scopes'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -36,6 +36,8 @@ export default async function BrandingPage() {
   const deliveries = await deliveriesOf(rls, versions.map((v) => v.id))
   const stats = deliveryStats(deliveries)
   const counts = countStates(status ?? [])
+  // Fix round 1 (review I-3): the computers' regular check-in interval, which bounds the FIRST receipt of a new version.
+  const interval = percentile((status ?? []).map((s) => s.next_checkin_sec), 50) ?? 300
   const versionOf = new Map(versions.map((v) => [v.id, v]))
   const perPolicy = new Map<string, { total: number; verified: number; problems: number }>()
   for (const s of status ?? []) {
@@ -75,14 +77,16 @@ export default async function BrandingPage() {
       <section aria-labelledby="delivery-heading" className="space-y-2 rounded-xl border bg-card p-4">
         <h2 id="delivery-heading" className="font-medium">Delivery, measured</h2>
         <p className="text-sm text-muted-foreground">
-          Target: {target} s from publishing to the first check-in that receives it, for computers that were online. While a rollout is open, computers
-          check in every {target} s; a computer that was switched off gets the latest version when it returns. Nothing here is instantaneous: these are the measured times.
+          Measured from the moment a version became a computer&apos;s policy, for computers that were online then. A computer learns of a new version at its
+          next regular check-in, every {interval} s here, so the first receipt can take up to about {interval} s; only after that does it check in every {target} s
+          (the target) until the version is settled there. A computer that was switched off gets the latest version when it returns.
+          {stats.received.p95 !== null && <> Measured p95 of the first receipt: {secs(stats.received.p95)}.</>}
         </p>
         <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
           {([['Received (first check-in)', stats.received], ['Staged on the computer', stats.staged], ['Verified in a session', stats.verified]] as const).map(([label, v]) => (
             <div key={label} className="rounded-lg border px-3 py-2">
               <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd className="tabular-nums">p50 {secs(v.p50)} · p95 {secs(v.p95)}{label.startsWith('Received') && v.p95 !== null ? (v.p95 <= target ? ' (within the target)' : ' (over the target)') : ''}</dd>
+              <dd className="tabular-nums">p50 {secs(v.p50)} · p95 {secs(v.p95)}</dd>
             </div>
           ))}
         </dl>

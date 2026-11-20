@@ -10,7 +10,10 @@ import { createInflate } from 'node:zlib'
 //   - The dimensions are read from the header AND the picture data is checked against them: a PNG's compressed data is inflated (as a
 //     stream, counting bytes) and must be exactly the size its header promises; a JPEG must have one frame and run to its end marker;
 //     a BMP's pixel array must fit its header exactly.
-//   - Polyglot files are refused: anything after the image's end (a ZIP, a second image), and web-page, script or PDF text anywhere.
+//   - Trailing data (a ZIP, a second image after the image's end), known web-page, script or PDF markers anywhere, and a BMP gap between
+//     its header and its pixels are refused. (Pixel data itself can carry any bytes: the real protection is that pictures are served
+//     only as image/* with nosniff and a sandbox, or as octet-stream to the agents. Fix round 1, review M-1.)
+//   - Only what Windows decodes: baseline / extended / progressive JPEG (SOF0-2) and palette PNGs with their palette (review M-2).
 //   - Metadata is removed, never kept: PNG text, EXIF, time and colour-profile chunks; JPEG APP1 (EXIF, XMP), APP2 (ICC, MPF), APP13
 //     (IPTC), comments and any other application segment except Adobe's colour-transform marker. What was removed is recorded.
 // The SHA-256 is that of the cleaned bytes (what is stored and what the PCs verify).
@@ -128,6 +131,7 @@ async function checkPng(buf: Buffer): Promise<ImageCheck> {
   let ended = false
   let idatClosed = false
   let first = true
+  let palette = false
   while (at < buf.length) {
     if (at + 12 > buf.length) return no('The PNG file is cut off.')
     const len = buf.readUInt32BE(at)
@@ -156,6 +160,7 @@ async function checkPng(buf: Buffer): Promise<ImageCheck> {
       keep.push(whole)
       break
     }
+    if (type === 'PLTE') palette = true
     if (PNG_KEEP.has(type)) keep.push(whole)
     else if (type[0] === type[0].toUpperCase()) return no(`The PNG file has a part this server does not understand (${type}).`)
     else removed.add(`PNG ${type} chunk`)
@@ -164,6 +169,7 @@ async function checkPng(buf: Buffer): Promise<ImageCheck> {
   if (!ended) return no('The PNG file is cut off (no end marker).')
   if (at < buf.length) return no('The file carries extra data after the end of the picture (it could be another file hidden inside). Export the picture again.')
   if (idat.length === 0) return no('The PNG file has no picture data.')
+  if (ihdr.color === 3 && !palette) return no('The PNG file uses a palette but has none (the file is damaged).')
   const dim = dimensionsProblem(ihdr.width, ihdr.height)
   if (dim) return no(dim)
   const bpp = CHANNELS[ihdr.color] * ihdr.depth
@@ -175,7 +181,9 @@ async function checkPng(buf: Buffer): Promise<ImageCheck> {
 }
 
 // ── JPEG ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf])
+const SOF = new Set([0xc0, 0xc1, 0xc2])
+/** Lossless, hierarchical and arithmetic-coded frames: valid JPEG, but Windows' decoder does not show them (review M-2). */
+const SOF_UNSUPPORTED = new Set([0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf])
 const JPEG_KEEP = new Set([0xdb, 0xc4, 0xdd, 0xcc]) // quantisation, Huffman, restart interval, arithmetic conditioning
 const APP_NAMES: Record<number, string> = { 0xe0: 'JFIF/APP0', 0xe1: 'EXIF or XMP (APP1)', 0xe2: 'ICC profile or MPF (APP2)', 0xed: 'IPTC (APP13)', 0xee: 'Adobe (APP14)' }
 
@@ -204,6 +212,7 @@ function checkJpeg(buf: Buffer): ImageCheck {
     const seg = buf.subarray(at - 2, at + len)
     const body = buf.subarray(at + 2, at + len)
     at += len
+    if (SOF_UNSUPPORTED.has(marker)) return no('The JPEG uses a lossless, hierarchical or arithmetic-coded format that Windows does not show as a wallpaper: export it as a standard JPEG.')
     if (SOF.has(marker)) {
       if (frame) return no('The JPEG file holds more than one picture: upload a single still picture.')
       if (body.length < 6) return no('The JPEG header is not valid.')
@@ -268,6 +277,11 @@ function checkBmp(buf: Buffer): ImageCheck {
   const rowBytes = Math.floor((bpp * width + 31) / 32) * 4
   const pixels = rowBytes * height
   if (offset < 14 + dib || offset + pixels > buf.length) return no('The BMP file is cut off or its header is not valid.')
+  // Review M-1: nothing may sit between the header (with its colour masks and palette) and the pixels.
+  const used = buf.readUInt32LE(46)
+  const colours = bpp <= 8 ? (used || 2 ** bpp) : used
+  const expectedOffset = 14 + dib + (dib === 40 && compression === 3 ? 12 : 0) + colours * 4
+  if (offset > expectedOffset) return no('The BMP file has extra data between its header and its picture: save it again, or as PNG.')
   if (declared !== buf.length) return no('The BMP file size does not match its header.')
   const tail = buf.subarray(offset + pixels)
   if (tail.length > 3 || tail.some((b) => b !== 0)) return no('The file carries extra data after the end of the picture (it could be another file hidden inside). Export the picture again.')

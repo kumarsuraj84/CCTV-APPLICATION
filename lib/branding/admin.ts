@@ -39,7 +39,9 @@ Promise<AdminResult<{ id: string; version: number; duplicate: boolean; removed: 
     p_height: check.height, p_data_b64: check.bytes.toString('base64'), p_sha256: check.sha256, p_removed: check.removed,
   })
   if (error) return refusal('asset_create', error)
-  const r = data as { id: string; version: number; duplicate: boolean }
+  const r = data as { id: string; version: number; duplicate: boolean; archived?: boolean; name?: string }
+  // Review M-3: the same picture already in the library but archived cannot be picked: say so instead of "already there".
+  if (r.duplicate && r.archived) return { ok: false, error: `This exact picture is already in the library as "${r.name ?? 'an archived picture'}", but archived. Ask for it to be restored, or upload a changed file.` }
   return { ok: true, id: r.id, version: r.version, duplicate: r.duplicate, removed: check.removed, width: check.width, height: check.height }
 }
 

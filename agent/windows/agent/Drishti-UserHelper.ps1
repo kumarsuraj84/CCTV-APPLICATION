@@ -143,7 +143,8 @@ function Get-DrishtiReadback {
     $saverName = $null
     if ($active -eq 1) { $saverName = Get-DrishtiSaverName -ScrPath ([string](Get-DrishtiProp $reg 'SCRNSAVE.EXE')) }
     return [ordered]@{
-        wallpaper_path = $path
+        # Fix round 1 (review I-4): only <sha256>.<ext> or 'other' leaves this session (no profile folder, no personal file name).
+        wallpaper_path = (ConvertTo-DrishtiSafePath $path)
         style = (ConvertFrom-DrishtiStyleValues -WallpaperStyle ([string](Get-DrishtiProp $reg 'WallpaperStyle')) -TileWallpaper ([string](Get-DrishtiProp $reg 'TileWallpaper')))
         saver = $saverName
         timeout_sec = $timeout
@@ -229,19 +230,20 @@ try {
         Write-DrishtiResult -VersionId $versionId -State 'failed' -Reason 'This account signs in with a full administrator token (User Account Control is off): the helper does not run with administrator rights.' -Drift $false -Attempts 0 -Readback $null
         exit 0
     }
-    # This user's own memory of the version (attempts, verified once).
-    $memory = @{ version_id = ''; verified_once = $false; attempts = 0; last_attempt_sec = -1; verified_readback = $null }
+    # This user's own memory of the version: consecutive tries that did not verify, when the last one was, the applies of the last 24 h.
+    $memory = @{ version_id = ''; verified_once = $false; attempts = 0; last_attempt_sec = -1; applies = @() }
     if (Test-Path -LiteralPath $statePath) {
         try {
             $m = [System.IO.File]::ReadAllText($statePath) | ConvertFrom-Json
             if ([string](Get-DrishtiProp $m 'version_id') -eq $versionId) {
                 $memory = @{ version_id = $versionId; verified_once = [bool](Get-DrishtiProp $m 'verified_once'); attempts = [int](Get-DrishtiProp $m 'attempts')
-                             last_attempt_sec = [double](Get-DrishtiProp $m 'last_attempt_sec'); verified_readback = (Get-DrishtiProp $m 'verified_readback') }
+                             last_attempt_sec = [double](Get-DrishtiProp $m 'last_attempt_sec'); applies = @(Get-DrishtiProp $m 'applies' | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ }) }
             }
         }
         catch { }
     }
     $nowSec = [double]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $memory.applies = @($memory.applies | Where-Object { ($nowSec - $_) -lt 86400 })
     $logonUi = @(Get-Process -Name 'LogonUI' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }).Count -gt 0
     $state = 'Active'
     foreach ($s in (ConvertFrom-DrishtiQueryUser -Lines @(& (Join-Path $env:SystemRoot 'System32\query.exe') user 2>$null))) {
@@ -250,37 +252,40 @@ try {
     $conflicts = Get-DrishtiPolicyConflicts -Present (Get-DrishtiPresentPolicyValues) -Wallpaper ($null -ne (Get-DrishtiProp $policy 'wallpaper')) -Screensaver ($null -ne (Get-DrishtiProp $policy 'screensaver'))
     $before = Get-DrishtiReadback
     $decision = Get-DrishtiApplyDecision -Mode ([string]$policy.mode) -SameVersion ($memory.version_id -eq $versionId) -VerifiedOnce $memory.verified_once `
-        -Attempts $memory.attempts -LastAttemptSec $memory.last_attempt_sec -NowSec $nowSec -MaxAttempts ([int]$policy.enforce.max_attempts) `
+        -Attempts $memory.attempts -RecentApplies (@($memory.applies).Count) -LastAttemptSec $memory.last_attempt_sec -NowSec $nowSec -MaxAttempts ([int]$policy.enforce.max_attempts) `
         -BackoffSec ([int]$policy.enforce.backoff_sec) -Conflict (@($conflicts).Count -gt 0) -Locked (Test-DrishtiSessionLocked -LogonUiInSession $logonUi -SessionState $state) `
         -Matches ($null -eq (Test-DrishtiReadback -Desired $policy -Readback $before))
     $result = @{ State = ''; Reason = $null; Drift = $false; Readback = $before }
+    if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
     switch ($decision) {
         'wait' { $result.State = 'waiting_for_login'; $result.Reason = 'The session is locked or disconnected: applied at the next unlock or sign-in.' }
         'conflict' { $result.State = 'policy_conflict'; $result.Reason = ('Owned by Group Policy / MDM: ' + (@($conflicts) -join ', ')) }
-        'verified' { $memory.verified_once = $true; $memory.verified_readback = $before; $result.State = 'configuration_verified' }
-        'drift' { $result.State = 'configuration_verified'; $result.Drift = $true; $result.Readback = $memory.verified_readback; $result.Reason = 'The user changed it since; default mode only reports it.' }
+        # Fix round 1 (review I-2): a verified read-back resets the consecutive count.
+        'verified' { $memory.version_id = $versionId; $memory.verified_once = $true; $memory.attempts = 0; $memory.last_attempt_sec = -1; $result.State = 'configuration_verified' }
+        # Fix round 1 (review I-1): drift is reported with the CURRENT read-back and is not "verified".
+        'drift' { $result.State = 'applied_awaiting_verification'; $result.Drift = $true; $result.Reason = 'Changed by the user since it was verified; default mode does not re-apply it.' }
         'backoff' { $result.State = 'applied_awaiting_verification'; $result.Reason = 'Waiting before the next try (back-off).' }
-        'stopped' { $result.State = 'policy_conflict'; $result.Reason = ('Something else keeps changing this setting: stopped after ' + $memory.attempts + ' tries.') }
+        'stopped' { $result.State = 'policy_conflict'; $result.Reason = ('Something else keeps changing this setting: stopped after ' + [Math]::Max([int]$memory.attempts, @($memory.applies).Count) + ' tries.') }
         'gave_up' { $result.State = 'failed'; $result.Reason = ('The setting could not be verified after ' + $memory.attempts + ' tries.') }
         'apply' {
-            # The memory was read for this version only (a new version starts at 0 tries).
+            $memory.version_id = $versionId
             $memory.attempts = [int]$memory.attempts + 1
             $memory.last_attempt_sec = $nowSec
+            $memory.applies = @($memory.applies) + @($nowSec)
+            # Fix round 1 (review M-11): the try is remembered BEFORE the write, so a write that always throws still reaches the hard stop.
+            Write-DrishtiFileAtomic -Path $statePath -Text ($memory | ConvertTo-Json -Compress -Depth 4)
             Invoke-DrishtiApply -Policy $policy
             # Read back in the same session; only a match is "verified".
             $after = Get-DrishtiReadback
             $result.Readback = $after
             $why = Test-DrishtiReadback -Desired $policy -Readback $after
-            if ($null -eq $why) { $memory.verified_once = $true; $memory.verified_readback = $after; $result.State = 'configuration_verified' }
+            if ($null -eq $why) { $memory.verified_once = $true; $memory.attempts = 0; $memory.last_attempt_sec = -1; $result.State = 'configuration_verified' }
             else { $result.State = 'applied_awaiting_verification'; $result.Reason = $why }
         }
     }
-    if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
-    $memory.version_id = $versionId
     Write-DrishtiFileAtomic -Path $statePath -Text ($memory | ConvertTo-Json -Compress -Depth 4)
     Write-DrishtiResult -VersionId $versionId -State $result.State -Reason $result.Reason -Drift $result.Drift -Attempts ([int]$memory.attempts) -Readback $result.Readback
-}
-catch {
+}catch {
     $why = $_.Exception.Message
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { $why = 'PowerShell runs in Constrained Language Mode here (AppLocker / WDAC): the helper cannot call Windows.' }
     try { Write-DrishtiResult -VersionId $versionId -State 'failed' -Reason ('The helper could not apply it: ' + $why) -Drift $false -Attempts 0 -Readback $null } catch { }

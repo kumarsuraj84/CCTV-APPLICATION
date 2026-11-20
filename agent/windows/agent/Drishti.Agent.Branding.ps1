@@ -193,14 +193,16 @@ function Get-DrishtiPolicyConflicts {
 
 function Get-DrishtiApplyDecision {
     # lib/branding/apply.ts applyDecision, the same rules: wait, conflict, apply, verified, drift, backoff, stopped, gave_up.
-    param([string]$Mode, [bool]$SameVersion, [bool]$VerifiedOnce, [int]$Attempts, [double]$LastAttemptSec = -1, [double]$NowSec,
+    # Fix round 1 (review I-2): -Attempts counts CONSECUTIVE tries that did not verify (a verified read-back resets it); -RecentApplies
+    # counts the applies of this version in the last 24 hours (a setting reset again and again is a conflict too).
+    param([string]$Mode, [bool]$SameVersion, [bool]$VerifiedOnce, [int]$Attempts, [int]$RecentApplies = 0, [double]$LastAttemptSec = -1, [double]$NowSec,
           [int]$MaxAttempts, [int]$BackoffSec, [bool]$Conflict, [bool]$Locked, [bool]$Matches)
     if ($Locked) { return 'wait' }
     if ($Conflict) { return 'conflict' }
     if (-not $SameVersion) { return 'apply' }
     if ($Matches) { return 'verified' }
     if ($Mode -eq 'default' -and $VerifiedOnce) { return 'drift' }
-    if ($Attempts -ge $MaxAttempts) { if ($Mode -eq 'enforced') { return 'stopped' } else { return 'gave_up' } }
+    if ($Attempts -ge $MaxAttempts -or $RecentApplies -ge $MaxAttempts) { if ($Mode -eq 'enforced') { return 'stopped' } else { return 'gave_up' } }
     $wait = [double]$BackoffSec * [Math]::Pow(2, [Math]::Max(0, $Attempts - 1))
     if ($LastAttemptSec -ge 0 -and ($NowSec - $LastAttemptSec) -lt $wait) { return 'backoff' }
     return 'apply'
@@ -224,6 +226,70 @@ function Test-DrishtiReadback {
         if (-not $ok) { return "The screensaver settings read back in the session are not the policy's." }
     }
     return $null
+}
+
+function ConvertTo-DrishtiSafePath {
+    # Fix round 1 (review I-4): the only form of a wallpaper path that leaves this PC: the staged file name <sha256>.<ext>, else 'other'.
+    # A profile folder (usually the account name) or a personal file name never does. $null stays $null.
+    param($Path)
+    if ($null -eq $Path) { return $null }
+    $m = [regex]::Match(([string]$Path).ToLowerInvariant(), '([0-9a-f]{64}\.(png|jpg|bmp))$')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return 'other'
+}
+
+function ConvertTo-DrishtiSessionItem {
+    # Pure (fix round 1, review C-1): one session of the report, rebuilt from known keys only and checked against the server's schema
+    # (lib/branding/protocol.ts sessionReport); $null when it cannot be (it is then left out and forgotten, never re-sent). A result file
+    # is written by the user, so nothing in it is trusted as it is. Review I-5: an account that is not signed in now and whose last result
+    # is older than -AgeOutSec is reported as waiting_for_login (without its old read-back).
+    param($Item, [string]$Sid, [double]$NowSec, [bool]$Present = $true, [int]$AgeOutSec = 43200)
+    if ($Sid -notmatch $script:SidPattern) { return $null }
+    $states = @('staged', 'applied_awaiting_verification', 'configuration_verified', 'waiting_for_login', 'policy_conflict', 'failed')
+    $state = [string](Get-DrishtiProp $Item 'state')
+    if ($states -notcontains $state) { return $null }
+    $obs = [string](Get-DrishtiProp $Item 'observed_at')
+    $t = [DateTime]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal'
+    if ($obs -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$' -or -not [DateTime]::TryParseExact($obs, 'yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$t)) { return $null }
+    $obsSec = [double]([DateTimeOffset]::new($t, [TimeSpan]::Zero).ToUnixTimeSeconds())
+    if ($obsSec -gt $NowSec + 300) { return $null }
+    $sessionId = $null
+    $raw = Get-DrishtiProp $Item 'session_id'
+    if ($null -ne $raw) {
+        $n = 0
+        if (-not [int]::TryParse([string]$raw, [ref]$n) -or $n -lt 0 -or $n -gt 65535) { return $null }
+        $sessionId = $n
+    }
+    $kind = [string](Get-DrishtiProp $Item 'session_kind')
+    if (@('console', 'rdp') -notcontains $kind) { $kind = 'unknown' }
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    if (-not $Present -and ($NowSec - $obsSec) -gt $AgeOutSec) {
+        return [ordered]@{ sid = $Sid; session_id = $sessionId; session_kind = $kind; state = 'waiting_for_login'; observed_at = $now; reason = 'Signed out; applied at the next sign-in.' }
+    }
+    $attempts = 0
+    [void][int]::TryParse([string](Get-DrishtiProp $Item 'attempts'), [ref]$attempts)
+    if ($attempts -lt 0 -or $attempts -gt 1000) { $attempts = 0 }
+    $out = [ordered]@{ sid = $Sid; session_id = $sessionId; session_kind = $kind; state = $state; drift = ([string](Get-DrishtiProp $Item 'drift') -eq 'True'); attempts = $attempts; observed_at = $obs }
+    $why = [string](Get-DrishtiProp $Item 'reason')
+    if ($why) { $out['reason'] = $why.Substring(0, [Math]::Min(500, $why.Length)) }
+    $rb = Get-DrishtiProp $Item 'readback'
+    if ($null -ne $rb) {
+        $style = [string](Get-DrishtiProp $rb 'style'); if (-not $script:BrandingStyles.ContainsKey($style)) { $style = $null }
+        $saver = [string](Get-DrishtiProp $rb 'saver'); if (-not $script:BrandingSavers.ContainsKey($saver)) { $saver = $null }
+        $timeout = $null; $x = 0; if ([int]::TryParse([string](Get-DrishtiProp $rb 'timeout_sec'), [ref]$x) -and $x -ge 0 -and $x -le 86400) { $timeout = $x }
+        $bool = { param($v) $s = [string]$v; if ($s -eq 'True') { $true } elseif ($s -eq 'False') { $false } else { $null } }
+        $out['readback'] = [ordered]@{ wallpaper_path = (ConvertTo-DrishtiSafePath (Get-DrishtiProp $rb 'wallpaper_path')); style = $style; saver = $saver
+            timeout_sec = $timeout; secure = (& $bool (Get-DrishtiProp $rb 'secure')); active = (& $bool (Get-DrishtiProp $rb 'active')) }
+    }
+    return $out
+}
+
+function Get-DrishtiReportBytes {
+    # Fix round 1 (review M-8): the size a report adds to the check-in body (the document is fitted to what is left).
+    param($Report)
+    if ($null -eq $Report) { return 0 }
+    return [System.Text.Encoding]::UTF8.GetByteCount(($Report | ConvertTo-Json -Compress -Depth 8)) + 40
 }
 
 function Test-DrishtiSessionLocked {
@@ -376,8 +442,12 @@ function Invoke-DrishtiStageBranding {
 
 function Remove-DrishtiPolicyCache {
     # No policy applies any more: the helpers stop applying. Nothing is reverted on the PC (Drishti never touches what it does not own).
+    # Fix round 1 (review M-12): and the staged images (and the slideshow copies) go too.
     param($Paths)
     if (Test-Path -LiteralPath $Paths.Policy) { Remove-Item -LiteralPath $Paths.Policy -Force }
+    foreach ($d in @($Paths.Slideshow, $Paths.Assets)) {
+        foreach ($x in @(Get-ChildItem -LiteralPath $d -File -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $x.FullName -Force }
+    }
 }
 
 function Read-DrishtiBrandingResults {
@@ -386,7 +456,22 @@ function Read-DrishtiBrandingResults {
     param($Paths, [string]$LogPath)
     $out = @{}
     $sidType = [System.Security.Principal.SecurityIdentifier]
-    foreach ($f in @(Get-ChildItem -LiteralPath $Paths.Results -File -Force -ErrorAction SilentlyContinue | Select-Object -First 500)) {
+    # Fix round 1 (review M-10): names in the expected form first, at most 5 per account, so junk files of one user can neither starve
+    # the others nor be read in their place; everything else is deleted unread (at most 500 a cycle).
+    $all = @(Get-ChildItem -LiteralPath $Paths.Results -File -Force -ErrorAction SilentlyContinue | Select-Object -First 2000)
+    $pattern = '^(S-1-[0-9-]{5,180})_\d{1,5}_[0-9a-f]{32}\.json$'
+    $junk = @($all | Where-Object { $_.Name -notmatch $pattern } | Select-Object -First 500)
+    foreach ($j in $junk) { try { Remove-Item -LiteralPath $j.FullName -Force } catch { } }
+    if ($junk.Count -gt 0) { Write-DrishtiLog -Path $LogPath -Message ('branding: ' + $junk.Count + ' unexpected file(s) in results removed unread') }
+    $perSid = @{}
+    $take = @()
+    foreach ($x in @($all | Where-Object { $_.Name -match $pattern } | Sort-Object LastWriteTimeUtc -Descending)) {
+        $k = $x.Name.Substring(0, $x.Name.IndexOf('_'))
+        if (-not $perSid.ContainsKey($k)) { $perSid[$k] = 0 }
+        $perSid[$k]++
+        if ($perSid[$k] -le 5) { $take += , $x } else { try { Remove-Item -LiteralPath $x.FullName -Force } catch { } }
+    }
+    foreach ($f in @($take | Select-Object -First 500)) {
         $problem = $null
         $obj = $null
         try {
@@ -440,9 +525,13 @@ function Start-DrishtiUserHelpers {
     # The registered task \Drishti\DrishtiUserHelper (group principal: the local Users group, limited rights) is started on demand:
     # Task Scheduler runs one instance inside each signed-in member's own session with that session's own token. No password, no
     # logoff, no Explorer restart, nothing unlocked. (UNVERIFIED on a real PC: tests/windows-lab/branding.lab.test.ts.)
+    # Fix round 1 (review M-9): returns $null when started, else the reason (logged and reported by the agent).
     try {
+        if (-not (Get-ScheduledTask -TaskPath $script:HelperTaskPath -TaskName $script:HelperTaskName -ErrorAction SilentlyContinue)) {
+            return 'the per-user helper task \Drishti\DrishtiUserHelper is not registered (reinstall the agent)'
+        }
         Start-ScheduledTask -TaskPath $script:HelperTaskPath -TaskName $script:HelperTaskName
-        return $true
+        return $null
     }
-    catch { return $false }
+    catch { return ('the per-user helper task could not be started (' + $_.Exception.GetType().Name + ')') }
 }

@@ -321,6 +321,8 @@ function New-DrishtiCheckinBody {
     if ($Document) { $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document } }
     # W-1: the wallpaper / screensaver results of the version this PC holds (New-DrishtiBrandingReport).
     if ($null -ne $BrandingReport) { $body['branding_report'] = $BrandingReport }
+    # W-1 fix round 1 (review I-5): this agent can stage and apply branding (the server gives the desired state only to such agents).
+    $body['features'] = @('branding')
     return ($body | ConvertTo-Json -Compress -Depth 8)
 }
 
