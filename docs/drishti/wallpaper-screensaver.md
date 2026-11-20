@@ -293,8 +293,11 @@ changes it.
   report entry from known keys and checks it against the server's schema (`ConvertTo-DrishtiSessionItem`); an entry that fails is left
   out AND forgotten (never re-sent). The server no longer validates the report inside the strict check-in envelope: it checks it entry by
   entry (`sanitiseBrandingReport`), drops a bad entry (logged with the count), ignores a report whose envelope is wrong, and ALWAYS
-  accepts the check-in. If a check-in that carried a report is still refused with 400 (a server rolled back to E-1 that does not know the
-  field), the agent forgets the remembered results and pauses reports for a day; telemetry goes on.
+  accepts the check-in. Fix round 2 (re-review N-1, M-R2): the agent declares branding in the `X-Drishti-Features` request header,
+  never in the body, so an older (E-1) server's strict schema still takes its check-ins; and a check-in refused with 400 while it carried
+  a report is sent ONCE more without the report: if that is accepted (a server rolled back to E-1, which does not know the field), the
+  remembered results are forgotten and reports pause for a day while telemetry goes on; if it is refused again, the 400 was about
+  something else and reports are not paused. `tests/unit/branding-ps.test.ts` parses the agent's bodies with the E-1 schema.
 - **Drift is not "verified" (I-1).** Default mode reports a later change by the user as `applied_awaiting_verification` with `drift`,
   the CURRENT read-back and the reason "changed by the user since it was verified; default mode does not re-apply it". It is never
   counted as verified; nothing stored is ever sent again as evidence.
@@ -326,3 +329,16 @@ changes it.
   (console and each RDP): the agent logs "helper started" and "N account result(s) read" per cycle, which shows it. If it does not, the
   fallback is the WTS route (a signed service host calling `WTSQueryUserToken` / `CreateProcessAsUser`, F-1 signing). Note: `query user`
   shows a locked console as `Active`; lock detection rests on `LogonUI` running in that session (UNVERIFIED).
+## 15. Review fix round 2 (`w1-review.md` "Re-review 1")
+
+- **Older servers (N-1).** See section 14: the capability is a header; a refused report is retried once without it.
+- **Results per real owner (M-R1).** Result files are counted per their OWNER (at most 5 newest each); a file whose owner is not the
+  SID in its name is removed unread, so nobody can push another user's results out with forged names or future timestamps.
+- **Old agents named (M-R3).** On the status board a computer whose agent is older than 0.3.0 says "the agent ... is too old for
+  wallpaper and screensaver: reinstall it", instead of only "waiting for the computer".
+- **Busy is not failed (M-R4).** A 503 / 429 / no answer from the image route leaves the computer `downloading` (the rollout stays open)
+  and it fetches the image at the next check-in. A default-mode account that only drifted no longer keeps the fast check-in hint
+  (migration `20261021000057`).
+- **Known limit (M-R5).** For a computer MOVED into a policy's scope (a new location, cluster or region), the delivery measurement still
+  starts at the version's publication; such computers are usually not counted (not "online at publish" for that moment), but the number
+  can overstate their delay.
