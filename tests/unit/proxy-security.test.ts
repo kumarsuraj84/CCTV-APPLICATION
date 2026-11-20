@@ -267,9 +267,9 @@ describe('request body limits (final fix Y, B minor 2)', () => {
     expect((await post('/admin/import', 5 * 1024 * 1024 + 200_000)).status).not.toBe(413)
   })
 
-  it('next.config: 6 MB for Server Actions and the proxy buffer (was 30 MB)', () => {
+  it('next.config: 11 MB for Server Actions and the proxy buffer (was 30 MB; W-1: 6 MB to 11 MB for the 10 MB branding image)', () => {
     const exp = nextConfig.experimental as { serverActions?: { bodySizeLimit?: string }; proxyClientMaxBodySize?: string }
-    expect(exp.serverActions?.bodySizeLimit).toBe('6mb')
-    expect(exp.proxyClientMaxBodySize).toBe('6mb')
+    expect(exp.serverActions?.bodySizeLimit).toBe('11mb')
+    expect(exp.proxyClientMaxBodySize).toBe('11mb')
   })
 })

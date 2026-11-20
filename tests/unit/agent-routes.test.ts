@@ -33,8 +33,8 @@ const post = (p: string, headers: Record<string, string> = {}) =>
   proxy(new NextRequest(new URL(p, 'http://10.0.0.47:3212'), { method: 'POST', headers: { host: '10.0.0.47:3212', 'content-type': 'application/json', 'content-length': '2', ...headers }, body: '{}' }))
 
 describe('the proxy and the agent routes', () => {
-  it('passes both agent routes through without a session lookup and without any cookie; the policy header is on the answer', async () => {
-    for (const p of ['/api/agent/enrol', '/api/agent/checkin']) {
+  it('passes the agent routes (W-1: and the asset download) through without a session lookup and without any cookie; the policy header is on the answer', async () => {
+    for (const p of ['/api/agent/enrol', '/api/agent/checkin', '/api/agent/asset']) {
       const res = await post(p, { cookie: 'sb-localhost-auth-token=stolen; drishti-activity=x', authorization: 'Bearer x.y' })
       expect(res.status, p).toBe(200)
       expect(res.headers.get('location')).toBeNull()
@@ -52,7 +52,7 @@ describe('the proxy and the agent routes', () => {
     const res = await post('/api/agent/anything')
     expect(m.sessionLookups).toBe(1)
     expect([302, 303, 307, 401]).toContain(res.status)
-    expect([...AGENT_PATHS].sort()).toEqual(['/api/agent/checkin', '/api/agent/enrol'])
+    expect([...AGENT_PATHS].sort()).toEqual(['/api/agent/asset', '/api/agent/checkin', '/api/agent/enrol'])
   })
 
   it('the agent body limit is 256 KB by the declared length; a body without a length is refused', () => {
@@ -68,7 +68,7 @@ describe('the proxy and the agent routes', () => {
   })
 
   it('the route files export POST only, read no cookie and use the agent\'s own database role', () => {
-    for (const f of ['app/api/agent/enrol/route.ts', 'app/api/agent/checkin/route.ts']) {
+    for (const f of ['app/api/agent/enrol/route.ts', 'app/api/agent/checkin/route.ts', 'app/api/agent/asset/route.ts']) {
       const src = readFileSync(path.join(ROOT, f), 'utf8')
       expect(src.match(/export async function (\w+)/g), f).toEqual(['export async function POST'])
       expect(src, f).not.toMatch(/cookies\(|createClient\(|createAdminClient|SERVICE_ROLE/)

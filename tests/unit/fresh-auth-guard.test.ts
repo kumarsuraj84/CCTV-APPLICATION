@@ -191,6 +191,10 @@ const ALLOWED: Record<string, string> = {
   // the authentication, checked by the database on every request; cookies are removed by the proxy and never read.
   'app/api/agent/enrol/route.ts#POST': 'machine enrolment with a single-use token (no person, no session; rate-limited, audited)',
   'app/api/agent/checkin/route.ts#POST': 'machine check-in with the device credential (no person, no session; can create or approve nothing)',
+  // W-1: the PC downloads an image of its OWN resolved policy version with its device credential; the signed-in preview only reads.
+  'app/api/agent/asset/route.ts#POST': 'machine download of an image of the device\'s own desired state, with the device credential (no person, no session; reads only)',
+  'app/api/branding/assets/[id]/route.ts#GET': 'reads only: the preview of a branding picture, decided as the person by row-level security',
+  'lib/actions/admin/branding.ts#previewBrandingScopeAction': 'reads only: which computers a policy at this scope would reach (the publish is guarded)',
 }
 
 /** Must be guarded (the review's list and the controller's: access, people, credentials, merge, archive, moves, monitoring, devices,
@@ -213,6 +217,10 @@ const MUST_BE_GUARDED = [
   // E-1: enrolment tokens, revocation and credential rotation of Windows PCs.
   'lib/actions/admin/endpoints.ts#createEnrolmentTokenAction', 'lib/actions/admin/endpoints.ts#revokeEnrolmentTokenAction',
   'lib/actions/admin/endpoints.ts#revokeEndpointAction', 'lib/actions/admin/endpoints.ts#rotateEndpointCredentialAction',
+  // W-1: publishing, withdrawing, uploading and archiving branding content, and the delivery target.
+  'lib/actions/admin/branding.ts#publishBrandingPolicyAction', 'lib/actions/admin/branding.ts#withdrawBrandingPolicyAction',
+  'lib/actions/admin/branding.ts#uploadBrandingAssetAction', 'lib/actions/admin/branding.ts#archiveBrandingAssetAction',
+  'lib/actions/admin/branding.ts#setBrandingTargetAction',
 ]
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])

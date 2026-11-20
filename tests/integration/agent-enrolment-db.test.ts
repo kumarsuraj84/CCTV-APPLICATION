@@ -73,11 +73,12 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
   })
 
   describe('the role agent_service', () => {
-    it('may execute exactly the four agent functions, and they are executable by nobody else', async () => {
+    // W-1: plus the three branding functions (desired state, its own images, its own results): tests/integration/branding-db.test.ts.
+    it('may execute exactly the agent functions (four of E-1, three of W-1), and they are executable by nobody else', async () => {
       const { data, error } = await call(adminClient(), 'function_privileges')
       expect(error).toBeNull()
       const rows = (data ?? []) as { name: string; grantees: string[] }[]
-      expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(['agent_authenticate', 'agent_checkin', 'agent_enrol', 'agent_rotate'])
+      expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_rotate'])
       for (const f of rows.filter((x) => x.name.startsWith('agent_'))) {
         expect(f.grantees.filter((g) => g !== 'agent_service'), f.name).toEqual([])
       }
@@ -102,7 +103,7 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       // Its API description lists nothing it could use but its own functions.
       const own = await rest(key, '/')
       const paths = Object.keys((own.body as { paths?: Record<string, unknown> }).paths ?? {}).filter((p) => p !== '/')
-      expect(paths.sort()).toEqual(['/rpc/agent_authenticate', '/rpc/agent_checkin', '/rpc/agent_enrol', '/rpc/agent_rotate'])
+      expect(paths.sort()).toEqual(['/rpc/agent_authenticate', '/rpc/agent_branding_asset', '/rpc/agent_branding_desired', '/rpc/agent_branding_report', '/rpc/agent_checkin', '/rpc/agent_enrol', '/rpc/agent_rotate'])
     })
 
     it('calls no other function: limiter, administration, credentials, video, diagnostics are all refused', async () => {
@@ -488,7 +489,8 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       expect((await s.checkin())[0].status).toBe(200)
     })
 
-    it('M-2: a revoked or superseded credential presented again is audited (once an hour), and still refused', async () => {
+    // W-1 (E-1 re-review N-4): once a DAY per credential now, with a count (tests/integration/branding-db.test.ts, N-4).
+    it('M-2: a revoked or superseded credential presented again is audited (once a day), and still refused', async () => {
       const s = await enrolled()
       const old = s.disk.secret!
       await requestRotation(web(), actor, s.disk.endpointId!)
@@ -499,7 +501,7 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       expect((await copy.checkin())[0].status).toBe(401)
       const rows = (await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'endpoint_revoked_credential_presented').eq('entity_id', s.disk.endpointId!)).data!
       expect(rows).toHaveLength(1)
-      expect(rows[0].detail).toMatchObject({ generation: 1, status: 'revoked', revoke_reason: 'superseded', endpoint_state: 'active' })
+      expect(rows[0].detail).toMatchObject({ generation: 1, status: 'revoked', revoke_reason: 'superseded', endpoint_state: 'active', presented_since_last_row: 1 })
     })
   })
 

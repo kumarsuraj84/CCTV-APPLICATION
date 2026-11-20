@@ -31,9 +31,10 @@ describe('navigation by capability', () => {
   })
 
   // E-1: the IT view also shows Endpoints (the enrolled Windows PCs), under Device Monitoring.
-  it('the IT view shows Devices, Endpoints and Locations, never the CCTV pages', () => {
-    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints'])
-    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints'])
+  // W-1: and the wallpaper / screensaver status (scope-checked as the person in the database).
+  it('the IT view shows Devices, Endpoints, Wallpaper and screensaver and Locations, never the CCTV pages', () => {
+    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints', '/admin/branding'])
+    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints', '/admin/branding'])
     expect(hrefs('operator', caps(['it.monitoring.operate']))).toEqual(['/home', '/locations'])
   })
 
@@ -143,7 +144,14 @@ describe('mobile navigation', () => {
   it('has the two sections the owner asked for, with their pages', () => {
     const names = (group: string) => NAV.filter((i) => i.group === group).map((i) => `${i.label} ${i.href}`)
     expect(names('CCTV Monitoring')).toEqual(['Camera Live /live', 'Camera Playback /playback', 'Camera Grouping /groups', 'Add NVR /admin/nvrs/new'])
-    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Endpoints /admin/endpoints', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices'])
+    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Endpoints /admin/endpoints', 'Wallpaper and screensaver /admin/branding', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices'])
+    // W-1: the branding page is a viewing page too (status with the IT view); camera access never shows it; publishing on it needs an
+    // administrative role and admin.inventory (checked again by the action and the database).
+    expect(NAV.find((i) => i.href === '/admin/branding')?.needs).toEqual({ anyOf: ['it.inventory.view', 'it.monitoring.view'] })
+    expect(NAV.find((i) => i.href === '/admin/branding')?.icon).toBe('image')
+    expect(hrefs('user', caps(['cctv.live', 'cctv.playback', 'cctv.export'], ORG))).not.toContain('/admin/branding')
+    expect(hrefs('admin', caps(['admin.inventory'], ORG))).not.toContain('/admin/branding')
+    expect(hrefs('user', caps(['it.monitoring.view'], AT_ONE))).toContain('/admin/branding') // one location is enough to view
     // E-1: Endpoints is a viewing page (the IT view, as the Device Dashboard); camera access never shows it; an administrator role and
     // admin.inventory without the IT view do not either (the page's management needs both).
     expect(NAV.find((i) => i.href === '/admin/endpoints')?.needs).toEqual({ anyOf: ['it.inventory.view', 'it.monitoring.view'] })

@@ -921,6 +921,28 @@ describe('capability access model (P2-1)', () => {
       endpoint_request_rotation: web,
       endpoint_tokens_list: web,
       endpoint_age_test: server,
+      // W-1 (20261021000055): the three branding agent functions for agent_service alone; the branding administration for the web app;
+      // the views as the person for signed-in people; the resolution for the service key (diagnostics, tests); the rest internal.
+      agent_branding_desired: ['agent_service'],
+      agent_branding_asset: ['agent_service'],
+      agent_branding_report: ['agent_service'],
+      branding_asset_create: web,
+      branding_asset_archive: web,
+      branding_policy_publish: web,
+      branding_policy_withdraw: web,
+      branding_settings_set: web,
+      branding_effective_preview: web,
+      branding_status_endpoints: ['authenticated'],
+      branding_status_sessions: ['authenticated'],
+      branding_may_view: ['authenticated'],
+      branding_resolve_set: server,
+      branding_check_admin: [],
+      branding_readback_problem: [],
+      branding_scope_ok: [],
+      branding_endpoints_under: [],
+      branding_immutable: [],
+      branding_scope_rank: [],
+      branding_utc: [],
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)
@@ -972,6 +994,8 @@ describe('capability access model (P2-1)', () => {
       'my_session_status',
       // P4-L1: roll-ups per region, cluster and location of what the caller may see (tests/integration/live-rollups.test.ts).
       'status_rollups',
+      // W-1: the branding states of the caller's IT view, and the metadata check of the row-level security (tests/integration/branding-db.test.ts).
+      'branding_status_endpoints', 'branding_status_sessions', 'branding_may_view',
     ])
     for (const f of data ?? []) {
       expect(f.grantees.filter((g) => g === 'anon' || g.startsWith('PUBLIC')), `${f.name}(${f.args})`).toEqual([])

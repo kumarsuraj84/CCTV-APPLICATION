@@ -13,7 +13,8 @@ import { describe, expect, it } from 'vitest'
 
 const ROOT = path.resolve(__dirname, '../..')
 const DIR = path.join(ROOT, 'agent', 'windows', 'agent')
-const FILES = ['Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Install-DrishtiAgent.ps1', 'Uninstall-DrishtiAgent.ps1']
+// W-1: plus the branding library and the per-user helper (every rule below holds for them too).
+const FILES = ['Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Install-DrishtiAgent.ps1', 'Uninstall-DrishtiAgent.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti-UserHelper.ps1']
 const src = (f: string) => readFileSync(path.join(DIR, f), 'utf8')
 /** The code without comments (help blocks and # lines), so the rules judge what runs, not what is explained. */
 const code = (f: string) => src(f).replace(/<#[\s\S]*?#>/g, '').split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n')
@@ -50,15 +51,23 @@ describe('Windows agent scripts: static rules (E-1)', () => {
     }
   })
 
-  it('the only network call is Invoke-DrishtiPost (POST to the configured address, no redirect followed, TLS 1.2)', () => {
+  it('the only network calls are Invoke-DrishtiPost and (W-1) Invoke-DrishtiDownload: POST to the configured address, no redirect followed, TLS 1.2', () => {
     for (const { f, code: c } of all()) {
       expect(c, f).not.toMatch(/Net\.WebClient|DownloadString|DownloadFile|Start-BitsTransfer|Invoke-RestMethod|System\.Net\.Sockets|Test-NetConnection|curl|wget/i)
       const calls = [...c.matchAll(/Invoke-WebRequest/g)].length
-      expect(calls, f).toBe(f === 'Drishti.Agent.Common.ps1' ? 1 : 0)
+      expect(calls, f).toBe(f === 'Drishti.Agent.Common.ps1' || f === 'Drishti.Agent.Branding.ps1' ? 1 : 0)
     }
     const lib = code('Drishti.Agent.Common.ps1')
     expect(lib).toMatch(/Invoke-WebRequest -Uri \$uri -Method Post .*-MaximumRedirection 0/)
     expect(lib).toMatch(/SecurityProtocolType\]::Tls12/)
+    // W-1: the image download goes to the configured server's /api/agent/asset only, with certificate checks on, no redirect.
+    const br = code('Drishti.Agent.Branding.ps1')
+    expect(br).toMatch(/\$uri = \$BaseUrl\.TrimEnd\('\/'\) \+ '\/api\/agent\/asset'/)
+    expect(br).toMatch(/Invoke-WebRequest -Uri \$uri -Method Post .*-MaximumRedirection 0/)
+    expect(br).toMatch(/SecurityProtocolType\]::Tls12/)
+    expect(code('Drishti-Agent.ps1')).toMatch(/Invoke-DrishtiStageBranding -BaseUrl \$Config\.server_url/)
+    // The helper makes no network call at all.
+    expect(code('Drishti-UserHelper.ps1')).not.toMatch(/Invoke-DrishtiPost|Invoke-DrishtiDownload|Invoke-WebRequest/)
     // Every POST goes to the configured server address, to one of the two agent paths.
     for (const { f, code: c } of all()) {
       for (const m of c.matchAll(/Invoke-DrishtiPost -BaseUrl (\S+) -Path '([^']+)'/g)) {
@@ -96,7 +105,8 @@ describe('Windows agent scripts: static rules (E-1)', () => {
     expect(install).toMatch(/-MultipleInstances IgnoreNew/)
     expect(install).toMatch(/-RestartCount \d+ -RestartInterval/)
     const un = code('Uninstall-DrishtiAgent.ps1')
-    expect(un).toMatch(/Unregister-ScheduledTask -TaskPath \$TaskPath -TaskName \$TaskName -Confirm:\$false/)
+    // W-1: both tasks (the agent and the per-user helper registration) are removed.
+    expect(un).toMatch(/foreach \(\$name in @\(\$TaskName, 'DrishtiUserHelper'\)\)[\s\S]*Unregister-ScheduledTask -TaskPath \$TaskPath -TaskName \$name -Confirm:\$false/)
     expect(un).toMatch(/foreach \(\$p in @\(\$DataRoot, \$InstallDir\)\)[\s\S]*Remove-Item -LiteralPath \$p -Recurse -Force/)
     // Every change of the install sits behind ShouldProcess (or a function that has its own).
     for (const verb of ['Copy-Item', 'Register-ScheduledTask', 'Start-ScheduledTask', 'Invoke-DrishtiPost', 'Save-DrishtiCredential']) {
@@ -165,7 +175,8 @@ describe.skipIf(!windows)('Windows agent scripts: parser and pure functions (E-1
 describe('Windows agent scripts: review fix round 1 (static rules)', () => {
   it('I-2: the installer refuses an unsafe existing folder and locks the Drishti parents; the agent checks its folders before it starts', () => {
     const install = code('Install-DrishtiAgent.ps1')
-    expect(install).toMatch(/foreach \(\$d in @\(\$dataParent, \$DataRoot, \$paths\.Outbox, \$paths\.Work, \$paths\.Logs, \$paths\.Dead, \$installParent, \$InstallDir\)\) \{\s+\$p = Get-DrishtiFolderProblem/)
+    expect(install).toMatch(/foreach \(\$d in @\(\$dataParent, \$DataRoot, \$paths\.Outbox, \$paths\.Work, \$paths\.Logs, \$paths\.Dead, \$bp\.Assets, \$bp\.Slideshow, \$bp\.Branding, \$installParent, \$InstallDir\)\) \{\s+\$p = Get-DrishtiFolderProblem/)
+    expect(install).toMatch(/Get-DrishtiFolderProblem -Path \$bp\.Results -AllowUsersCreate/)
     expect(install.indexOf('Get-DrishtiFolderProblem')).toBeLessThan(install.indexOf('New-DrishtiPrivateFolder -Path $dataParent'))
     expect(install).toMatch(/New-DrishtiPrivateFolder -Path \$dataParent\r?\n/)
     const agent = code('Drishti-Agent.ps1')
@@ -199,8 +210,10 @@ describe.skipIf(!windows)('Windows agent scripts: review fix round 1 (pure funct
     expect(out).toMatch(/d=\s*$/m)
   })
 
-  it('I-1: outbox decisions: 400/413/415 dropped, no answer/401/429 never counted, a repeated 5xx dead-lettered after 30', () => {
-    const cases: [number, number, string][] = [[200, 0, 'sent'], [400, 0, 'drop'], [413, 0, 'drop'], [415, 5, 'drop'], [0, 99, 'stop'], [401, 99, 'stop'], [429, 99, 'stop'], [503, 0, 'retry'], [503, 28, 'retry'], [503, 29, 'dead'], [500, 40, 'dead']]
+  it('I-1 / N-3: outbox decisions: 400/413/415 dropped, no answer/401/429/502/503/504 never counted, another repeated refusal dead-lettered after 30', () => {
+    // W-1 (E-1 re-review N-3): 502/503/504 are "the server is away": never counted, never dead-lettered, whatever the count.
+    const cases: [number, number, string][] = [[200, 0, 'sent'], [400, 0, 'drop'], [413, 0, 'drop'], [415, 5, 'drop'], [0, 99, 'stop'], [401, 99, 'stop'], [429, 99, 'stop'],
+      [503, 0, 'stop'], [503, 29, 'stop'], [502, 500, 'stop'], [504, 29, 'stop'], [500, 0, 'retry'], [500, 28, 'retry'], [500, 29, 'dead'], [409, 40, 'dead']]
     const out = psRun(cases.map(([s, f]) => `Get-DrishtiOutboxDecision -Status ${s} -Fails ${f}`)).trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
     expect(out).toEqual(cases.map((c) => c[2]))
   })
