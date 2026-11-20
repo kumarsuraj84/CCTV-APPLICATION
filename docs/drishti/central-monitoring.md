@@ -80,14 +80,21 @@ parent may be OK again while its children are still backed off. No alerting deci
 2. **Down.** A device is DOWN when its own state is NOT OK with cause host.
 3. **What a parent can explain.** A host or agent problem, or the absence of current evidence (UNKNOWN, STALE). A device's own check
    failures (disk, restart, patch age, certificate, recording) are never hidden behind a parent (review finding 5): they stay their own roots.
-4. **Suppressed by parent.** A device with an explainable problem and a DOWN ancestor (any level, any parent) is UNKNOWN, cause parent,
-   `suppressed_by` = the root (the topmost DOWN device of that chain), `suppressed_via` = the nearest DOWN parent.
+4. **Suppressed by parent, or by a common cause** (round 3, review P-2). A device with an explainable problem and a DOWN ancestor (any
+   level, any parent) is UNKNOWN, cause parent, `suppressed_by` = the root (the topmost DOWN device of that chain), `suppressed_via` = the
+   nearest DOWN parent. The **common-cause rule** does not depend on the parent's own check at all. It counts in UNITS, bottom-up: each
+   direct child of a parent is one unit (the child, or its whole subtree when it is a parent itself). A unit is troubled when the device had
+   a failed reachability or agent check within the hold limit (`last_fail_at` carries it), or when its subtree is a common cause itself.
+   When at least 3 units, and at least half of them, are troubled, the parent is a common cause, and the topmost such parent is the root of
+   every device behind it that is not OK (so a failure concentrated under one switch makes the switch the root, never the uplink above it), and opens ONE incident ("N devices behind X failing together (common cause; X ...)"). This is what keeps a
+   flapping, lossy, unrunnable or even answering uplink from fanning out into one incident per device. A device alone (its siblings
+   healthy) is judged on its own.
 5. **Held while a parent is in doubt, for a bounded time** (review N-2). If no ancestor is DOWN but one is IN DOUBT (its reachability is
    failing but not yet confirmed, its last run could not complete, or it is STALE) the device is held as UNKNOWN (cause parent, "waiting
    for <parent>") for at most the **hold limit** (default 10 minutes; `CENTRAL_HOLD_LIMIT_SEC`, 120 to 3,600 s; `held_since` carries the
    start). The time it first failed is kept while it is held, so a flapping parent cannot restart its wait. After the limit it is judged
-   on its own ("<parent> cannot be verified"); when at least two devices and at least half of the devices behind that parent are failing,
-   they are ONE incident on the parent ("cannot be verified; N devices behind it failing") instead of one each. Bound (tested): a single
+   on its own ("<parent> cannot be verified"); when many fail together the common-cause rule above already made them one incident.
+   Bound (tested): a single
    device dead behind an uplink whose check cannot run alerts within hold limit + 3 failures + settle (about 17 minutes at the defaults);
    200 devices behind it make one incident.
 6. **Attached to the root while it comes back** (review N-1, N-5, N-7). A device explained by a DOWN root is attached to that root
@@ -115,7 +122,15 @@ parent may be OK again while its children are still backed off. No alerting deci
    device whose link went more than the settle time before the uplink's). Five devices that stay down after a restore: no extra alert; one
    grouped incident on the uplink ("5 devices did not come back"). A separate failure after everything came back: alerts. Bounded holds
    (above), N-3, N-4, N-5, N-6, N-7 each with its own seeded test. The 5,000-device database test restores the uplink first and the 199
-   devices behind it over the next ~2 minutes, and asserts one incident ever. Not shown: arbitrary topologies and timings beyond these.
+   devices behind it 30-90 s later, and asserts one incident ever (longer returns are covered by the seeded simulations only).
+   Round 3 (`tests/unit/central-outage-sim-r3.test.ts`, the reviewer's round-2 scenarios, 40 seeds each): a device that does not come back
+   after a window on its uplink alerts within the window end + grace + one minute (with and without dependants) and the incident carries
+   `not_back_count` 1; everything back: never alerted, closed; an uplink failing 50 % of its runs with all 200 devices down (back at once or
+   over 0..600 s), packet loss of 50 / 70 / 90 % on every check at the location, an uplink whose check errors (back at once or over 0..600
+   s), WAN (errors) -> 4 switches -> 160 devices, and a switch with 20 devices that blips down for 4 minutes leaving 5 devices dead (one
+   incident, on the switch): exactly one incident each; a device that fails again 120 / 300 / 600 s after a restore
+   and one dead device behind an uplink flapping at 30 / 50 / 70 %: at most two incidents. In every one of these the devices still failing
+   at the end (or, for packet loss, at the end of the loss) are reachable from an ALERTING open incident. Not shown: arbitrary topologies and timings beyond these.
 
 Cameras are not M-1 devices: the NVR -> camera correlation is Release 1 code, unchanged by M-1 (a camera whose NVR is down is "Recorder not
 reachable", grouped under the NVR's outage). An NVR's incident here only carries the number of cameras mapped to it.
@@ -133,7 +148,9 @@ reachable", grouped under the NVR's outage). An NVR's incident here only carries
   (no alert). When the window is over (ended or ended early) the incident records `window_ended_at`, the root and its dependants are
   re-checked at once, and (review finding 3) it alerts (`alerted_at`, `released_at`) only on a FAILURE taken after the end; a repaired
   device passes and its incident closes with alert `none` (it never alerted). If no usable result at all (only "could not run") is taken
-  within the hold limit after the end, it alerts too (review N-3): an incident is never held for ever.
+  within the hold limit after the end, it alerts too (review N-3). And (round 3, review P-1) once the window is over and devices behind a
+  recovered root did not come back within their grace, it alerts: a held incident is released by a failure after the end, by no usable
+  result within the hold limit, or by devices not back after the grace, and closes (never alerted) only when everything is back.
 
 ## 6. Availability
 
@@ -151,6 +168,8 @@ person can see counts (one without history is unknown for the whole period), und
 - One tick per organisation (`runCentralOrg`): snapshot -> due checks -> state machine -> correlation -> one fenced write (results, check
   states, changed devices, incident changes, then the re-checks). Bounded: 32 network checks in flight, 4 per location, at most 100 started
   per location and 3,000 per organisation per tick (oldest due first; the rest wait).
+- The correlation policy (recovery grace, hold limit) is logged once at worker start (`central_policy`), with a warning
+  (`central_policy_adjusted`) for every environment value that was clamped to its bounds or ignored (round 3, review P-4).
 - Ceiling (review finding 9): 100 per location per tick at 4 ticks a minute is 400 check runs per location per minute; a location with more
   than about 400 checks at a 60 s interval cannot keep up and its states drift into STALE (honestly). Raise the interval or the cap for such
   a location. 3,000 per organisation per tick is 12,000 runs a minute.
@@ -167,7 +186,7 @@ person can see counts (one without history is unknown for the whole period), und
 ## 8. Budgets (asserted by `tests/integration/central-monitoring-perf.test.ts`)
 
 5,000 devices over 200 locations (one location of 200), fake probes, production jitter (seeded), 15 s ticks, local stack on the build PC;
-the run covers warm-up, a 200-device location outage and a staggered recovery (uplink first, then the devices over ~2 minutes); the test organisation's monitoring rows are removed in bounded batches before its clean-up (`mon_purge_test`, review N-8):
+the run covers warm-up, a 200-device location outage and a staggered recovery (uplink first, then the devices 30-90 s later); the test organisation's monitoring rows are removed in bounded batches before its clean-up (`mon_purge_test`, review N-8):
 
 | Measure | Budget | Measured (2026-11-20, fix round 1) |
 |---|---|---|
@@ -195,7 +214,10 @@ dashboard page 500 rows, incidents 500 open / 200 closed, windows 1,000.
 
 `mon_incidents` (one row per root cause, `alert` = alerting / held / none, `alerted_at`, `released_at`, `held_window_id`, affected counts)
 and `lib/central/queries.ts` (`listIncidents`, `getIncident`). A-1 adds acknowledgement, escalation, notification routing and reports; M-1
-builds no notification routing.
+builds no notification routing. Round 3 (review P-3), the machine-readable triggers: `update_seq` (1 at opening, + 1 on every change,
+release, window end and close: notify when it moves), `not_back_count` / `not_back_since` (devices behind the root whose recovery grace
+ran out without them coming back, and when that count went above 0: the escalation of an outage that "recovered" but left devices dead).
+No title needs to be parsed.
 
 ## 11. Verified locally vs not
 
