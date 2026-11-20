@@ -20,7 +20,8 @@ UNVERIFIED until the lab procedure at the end of this file is run and recorded.
  ─ upload picture ──────────────► branding_asset_create ── assets + blobs (SHA-256)
  ─ publish policy version ──────► branding_policy_publish ─ policy @ scope, immutable version
                                                               │
-   check-in (every 300 s; 60 s while a rollout is open) ◄─────┤ agent_branding_desired: resolve, record delivery
+   check-in (regular 300 s; after it received a version, ◄───┤
+   every delivery_target_sec until settled there)            │ agent_branding_desired: resolve, record delivery
    answer: { branding: desired state }  ─────────────────────────────────────────► stage: download each image once
                                                               │                        (POST /api/agent/asset, own images only),
                                          agent_branding_asset ┘                        verify SHA-256, assets\<sha>.<ext>,
@@ -63,10 +64,11 @@ no image library):
 | Size | at most 10 MB; 320 x 240 to 16384 x 16384 pixels, at most 40 megapixels |
 | Real dimensions | read from the header AND checked against the data: a PNG's picture data is inflated (streamed, counted) and must be exactly the size its header promises; a JPEG needs one frame and its end marker; a BMP's pixel array must fit exactly |
 | Animated | APNG refused |
-| Polyglots | refused: any byte after the picture's end (a ZIP, a second picture), web-page, script or PDF text anywhere in the file |
+| Polyglots | refused: any byte after the picture's end (a ZIP, a second picture), known web-page, script or PDF markers anywhere, a BMP gap between header and pixels. Pixel data itself can carry any bytes; the protection that holds is that pictures are served only as `image/*` with `nosniff` + `sandbox` (people) or as octet-stream (agents) (fix round 1, M-1) |
+| Decodable | JPEG SOF0/1/2 only (lossless, hierarchical, arithmetic refused: Windows does not show them); a palette PNG needs its palette (M-2) |
 | Metadata | removed, never kept: PNG text / EXIF / time / ICC chunks; JPEG APP1 (EXIF, XMP), APP2 (ICC, MPF), APP13 (IPTC), comments, JFIF; what was removed is recorded and shown |
 | Hash | SHA-256 of the cleaned bytes; the database recomputes it from the bytes it stores and refuses a mismatch |
-| Versions | "new version of" an image keeps its family; the same bytes uploaded twice are stored once |
+| Versions | "new version of" an image keeps its family; the same bytes uploaded twice are stored once (an archived one is named as archived, M-3) |
 | Storage | `branding_assets` (metadata) + `branding_asset_blobs` (bytea): read only by the database and the service key |
 | Preview | `GET /api/branding/assets/<id>`: a signed-in person who finished signing in; the database decides as the person (row-level security: their organisation, IT view or admin.inventory); never public, `Content-Security-Policy: sandbox` |
 | To the PCs | only `POST /api/agent/asset` with the device credential, only a hash of the PC's own resolved version; the bytes are checked against the hash before they are sent and again on the PC |
@@ -284,3 +286,43 @@ changes it.
 | `branding: not staged: A downloaded image did not match its SHA-256 ...` | discarded; check what is between the PC and the server |
 | `branding: a result file ... : ignored` | a file in `results\` whose owner, name or content did not agree (someone wrote one for another account) |
 | `branding: no policy applies any more (nothing is reverted)` | the policy was withdrawn |
+
+## 14. Review fix round 1 (`.superpowers/sdd/drishti2/w1-review.md`)
+
+- **Reports never block a PC (C-1).** A result file is written by a user, so nothing in it is trusted. The SYSTEM agent rebuilds every
+  report entry from known keys and checks it against the server's schema (`ConvertTo-DrishtiSessionItem`); an entry that fails is left
+  out AND forgotten (never re-sent). The server no longer validates the report inside the strict check-in envelope: it checks it entry by
+  entry (`sanitiseBrandingReport`), drops a bad entry (logged with the count), ignores a report whose envelope is wrong, and ALWAYS
+  accepts the check-in. If a check-in that carried a report is still refused with 400 (a server rolled back to E-1 that does not know the
+  field), the agent forgets the remembered results and pauses reports for a day; telemetry goes on.
+- **Drift is not "verified" (I-1).** Default mode reports a later change by the user as `applied_awaiting_verification` with `drift`,
+  the CURRENT read-back and the reason "changed by the user since it was verified; default mode does not re-apply it". It is never
+  counted as verified; nothing stored is ever sent again as evidence.
+- **Enforcement does not wear out (I-2).** The try count is CONSECUTIVE tries that did not verify (a verified read-back resets it); the
+  hard stop (`policy_conflict`) comes after 5 such tries, or after 5 applies within 24 hours even when each verified (something resets it
+  again and again).
+- **Measurement (I-3).** `effective_at` is the version's publication, or the later withdrawal of a MORE SPECIFIC policy that covered
+  this computer (migration `20261021000056`); a withdrawal elsewhere no longer shifts it. The screens say plainly that the first receipt
+  is bounded by the computers' regular check-in interval (shown) and give the measured p95; the delivery target is the interval only
+  AFTER a computer received a version, until it is settled there.
+- **No names in read-backs (I-4).** A wallpaper path leaves the session only as `<sha256>.<ext>` (a staged file) or `other`; the agent,
+  the route and the database each reduce it again.
+- **Ageing and old agents (I-5).** An account that is not signed in and whose last result is over 12 hours old is reported as
+  `waiting_for_login`. Only an agent that declares the `branding` feature in its check-in gets the desired state and the hint: an E-1 agent
+  (0.2.0) gets neither and gets no branding state row.
+- **Smaller items.** Image downloads: at most 4 served at the same time per web process (a 10 MB picture costs about 50 MB of transient
+  memory: measured locally, 100 downloads of a 9.2 MB picture 25 at a time, p95 2.5 s, +400 MB RSS at peak; with the cap of 4, more wait
+  for a later check-in) (M-6); the download count is taken only after the device authenticated (M-7); the document is fitted to what the
+  report leaves of the send limit (M-8); a helper task that is missing or cannot start is logged and shown as the endpoint's reason (M-9);
+  results are read by name pattern with at most 5 files per account, junk removed unread (M-10); a try is remembered before the write, so
+  an always-failing write reaches the hard stop (M-11); a withdrawal audit carries the slideshow hashes, and with no policy left the staged
+  images are removed too (M-12).
+- **Upgrade from an E-1 install (M-9).** There is no self-update: an E-1 PC is revoked on the Endpoints page, uninstalled and installed
+  again with a new token (the installer refuses an existing install). Until then it keeps checking in as before and gets no branding.
+- **Threat note (M-5).** The global Next.js body ceiling is 11 MB because of the 10 MB upload; every page except `/admin/branding` keeps
+  its own smaller limit from the Content-Length (`lib/web/body-limit.ts`), and chunked bodies are refused everywhere but the two upload
+  pages. A streamed route handler for the upload is the cleaner design (not done; see the report).
+- **Lab order (M-14).** The FIRST lab step is to prove that an on-demand start of the Users-group task reaches EVERY signed-in session
+  (console and each RDP): the agent logs "helper started" and "N account result(s) read" per cycle, which shows it. If it does not, the
+  fallback is the WTS route (a signed service host calling `WTSQueryUserToken` / `CreateProcessAsUser`, F-1 signing). Note: `query user`
+  shows a locked console as `Active`; lock detection rests on `LogonUI` running in that session (UNVERIFIED).
