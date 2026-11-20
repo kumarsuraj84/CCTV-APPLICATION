@@ -115,3 +115,18 @@ export function flappingOne(seed: number, p: number) {
   sim.run(600 + 7200)
   return { sim, I, ...result(sim, [I[7]]) }
 }
+
+/** P6: a switch (20 devices) behind a healthy uplink blips DOWN for 4 minutes; 5 devices behind it do not come back. */
+export function switchBlip(seed: number) {
+  const { sim, I } = loc(seed, 10)
+  sim.addDevice({ id: 'sw', locationId: 'L', parents: [], uplink: I[0] })
+  for (let k = 0; k < 20; k++) sim.addDevice({ id: `s${k}`, locationId: 'L', parents: ['sw'], uplink: null })
+  sim.answer = (id, _k, t) => {
+    const s = secs(sim, t)
+    if (id === 'sw') return s >= 600 && s < 840 ? 'fail' : 'pass'
+    if (/^s\d+$/.test(id)) return s >= 600 && (Number(id.slice(1)) < 5 || s < 840) ? 'fail' : 'pass'
+    return 'pass'
+  }
+  sim.run(600 + 3600)
+  return { sim, I, ...result(sim, ['s0', 's1', 's2', 's3', 's4']) }
+}

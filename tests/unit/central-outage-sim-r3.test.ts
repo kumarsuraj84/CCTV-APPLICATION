@@ -54,6 +54,11 @@ describe('round 3 P-2: many devices behind a flapping, lossy or unverifiable par
       expect(r.uncovered).toEqual([])
     })
   }
+  it.each(SEEDS)('a switch (20 devices) behind a healthy uplink blips down 4 min, 5 devices stay down: one incident, on the switch, covering them (seed %i)', (seed) => {
+    const r = S.switchBlip(seed)
+    expect(r.sim.incidents.map((i) => i.rootAssetId)).toEqual(['sw'])
+    expect(r.uncovered).toEqual([])
+  })
   it.each(SEEDS)('WAN (check errors) -> 4 switches -> 160 devices, all cut: one incident, on the WAN (seed %i)', (seed) => {
     const r = S.nestedErroringWan(seed)
     expect(r.opened).toBe(1)
