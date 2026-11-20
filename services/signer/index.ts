@@ -1,0 +1,94 @@
+// F-1 (D-9): the command-signing service. A separate small Node process (`npm run signer`) that alone holds the private key
+// (lib/fleet/signer-key.ts) and the database identity fleet_signer (EXECUTE on the fleet_signer_* functions only). It offers ONE
+// operation to the worker, over 127.0.0.1 with the shared client token SIGNER_SECRET: sign the offer of a job after the database has
+// re-checked that it is approved, in its window, not expired and not superseded (lib/fleet/signer-core.ts). Runbook:
+// docs/drishti/signer-runbook.md.
+//
+//   npm run signer                         serve (publishes this key's public point first when it is the first key)
+//   npm run signer -- --publish            publish this key and stop
+//   npm run signer -- --rotate-to <file>   the CURRENT key signs the introduction of the key in <file>; the current key stays accepted
+//                                          by agents for --old-days (default 7, at most 30) days; then serve with the new key file
+//   npm run signer -- --revoke <key id>    this key signs the revocation of ANOTHER key (a lost or suspected one)
+import { existsSync, readFileSync } from 'node:fs'
+import { createClient } from '@supabase/supabase-js'
+import { loadPrivateKeyPem } from '@/lib/fleet/envelope'
+import { FleetSigner, type SignerDb } from '@/lib/fleet/signer-core'
+import { SIGNER_DEFAULT_PORT, startSignerServer } from '@/lib/fleet/signer-http'
+import { loadSigningKey } from '@/lib/fleet/signer-key'
+import { logger } from '@/lib/observability/logger'
+import { getSecret } from '@/lib/secrets'
+import { refusalMessage, startupProblems } from '@/lib/startup-checks'
+import { serviceKeyFor } from '@/lib/supabase/service-clients'
+import type { Database } from '@/types/database'
+
+async function main() {
+  process.on('unhandledRejection', (e) => logger.error({ event: 'signer_unhandled_rejection', error: e }))
+  if (existsSync('.env.local')) process.loadEnvFile('.env.local')
+  const startup = startupProblems('signer')
+  for (const w of startup.warnings) logger.warn({ event: 'signer_startup_warning', message: w })
+  if (startup.problems.length > 0) {
+    logger.error({ event: 'signer_config_refused', message: refusalMessage('signer', startup.problems) })
+    process.exit(1)
+  }
+  const dbKey = serviceKeyFor('fleet_signer')
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !dbKey.ok) {
+    logger.error({ event: 'signer_config_missing', message: dbKey.ok ? 'NEXT_PUBLIC_SUPABASE_URL is required' : dbKey.error })
+    process.exit(1)
+  }
+  const key = loadSigningKey()
+  if (!key.ok) {
+    logger.error({ event: 'signer_key_refused', message: key.error })
+    process.exit(1)
+  }
+  const client = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL, dbKey.key, { auth: { autoRefreshToken: false, persistSession: false } })
+  const db: SignerDb = { rpc: (fn, args) => client.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }> }
+  const log = (e: Record<string, unknown>) => logger.info(e)
+  const signer = new FleetSigner({ db: () => db, key: key.key, log })
+
+  const args = process.argv.slice(2)
+  const arg = (name: string) => {
+    const i = args.indexOf(name)
+    return i >= 0 ? args[i + 1] : undefined
+  }
+  if (args.includes('--rotate-to')) {
+    const file = arg('--rotate-to')
+    if (!file) throw new Error('--rotate-to needs the new key file')
+    const next = loadPrivateKeyPem(readFileSync(file, 'utf8'))
+    const days = Math.min(30, Math.max(1, Number(arg('--old-days') ?? 7)))
+    const r = await signer.rotateTo({ keyId: next.keyId, privateKey: next.privateKey, x: next.x, y: next.y }, Date.now() + days * 86_400_000)
+    logger.info({ event: 'signer_key_rotated', ok: r.ok, organisations: r.rotated, new_key: next.keyId, old_key: signer.keyId, old_days: days, message: r.error })
+    process.exit(r.ok ? 0 : 1)
+  }
+  if (args.includes('--revoke')) {
+    const id = arg('--revoke')
+    if (!id) throw new Error('--revoke needs a key id')
+    const r = await signer.revoke(id)
+    logger.info({ event: 'signer_key_revoked', ok: r.ok, organisations: r.revoked, key: id, by: signer.keyId, message: r.error })
+    process.exit(r.ok ? 0 : 1)
+  }
+  const published = await signer.publish()
+  if (!published.ok) {
+    // A second key without a rotation message is refused by the database: rotate with the current key first (runbook).
+    logger.error({ event: 'signer_key_not_published', key: signer.keyId, message: published.error })
+    process.exit(1)
+  }
+  logger.info({ event: 'signer_key_published', key: signer.keyId, organisations: published.published })
+  if (args.includes('--publish')) process.exit(0)
+
+  const clientToken = getSecret('signer')
+  if (!clientToken) {
+    logger.error({ event: 'signer_config_missing', message: 'SIGNER_SECRET (the worker\'s client token, 32+ characters) is not set: node scripts/gen-secrets.mjs' })
+    process.exit(1)
+  }
+  const port = Number(process.env.SIGNER_PORT ?? SIGNER_DEFAULT_PORT)
+  await startSignerServer(signer, clientToken, port, log)
+  logger.info({ event: 'signer_started', port, key: signer.keyId, store: key.store })
+  // New organisations get the key too (their agents bootstrap it at enrolment or their first fleet check-in).
+  const again = setInterval(() => void signer.publish().catch(() => undefined), 5 * 60_000)
+  again.unref?.()
+}
+
+main().catch((e) => {
+  logger.error({ event: 'signer_crashed', error: e })
+  process.exit(1)
+})

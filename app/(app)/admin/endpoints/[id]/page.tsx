@@ -10,6 +10,8 @@ import { IT_VIEW } from '@/lib/auth/capabilities'
 import { mayAdminister, requireCapability } from '@/lib/auth/profile'
 import { statusEndpoints, statusSessions } from '@/lib/branding/queries'
 import { endpointDetail } from '@/lib/queries/endpoints'
+import { endpointJobs } from '@/lib/fleet/queries'
+import { ACTION_LABEL, type FleetAction } from '@/lib/fleet/library'
 import { createClient } from '@/lib/supabase/server'
 import { formatDateTime } from '@/lib/time'
 
@@ -71,7 +73,8 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
   if (!found) notFound()
   const { endpoint: e, checkins } = found
   // W-1: this computer's wallpaper / screensaver state and its accounts (read as the person, like everything on this page).
-  const [brand, accounts] = await Promise.all([statusEndpoints(rls, { endpoint: id }), statusSessions(rls, { endpoint: id })])
+  // F-1: this computer's fleet job history (only when the person's fleet capabilities cover it: row-level security).
+  const [brand, accounts, fleetJobs] = await Promise.all([statusEndpoints(rls, { endpoint: id }), statusSessions(rls, { endpoint: id }), endpointJobs(rls, profile.org_id, id)])
   const b = brand?.[0] ?? null
   const asset = e.assets as unknown as { name: string; locations: { code: string; name: string } | null } | null
   const name = asset?.name ?? e.computer_name ?? 'Computer'
@@ -135,6 +138,29 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
             </div>
           </div>
         )}
+      </section>
+      <section className="rounded-xl border bg-card p-4" aria-labelledby="fleet-jobs">
+        <h2 id="fleet-jobs" className="mb-2 font-medium">Fleet changes on this computer</h2>
+        <p className="mb-2 text-xs text-muted-foreground">Fleet ready: {e.fleet_ready_at ? `since ${formatDateTime(e.fleet_ready_at)} (the agent holds the signing keys)` : 'no (agent 0.4.0 or later needed)'}.</p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-muted-foreground">
+              <tr><th scope="col" className="px-2 py-1">Rollout</th><th scope="col" className="px-2 py-1">Change</th><th scope="col" className="px-2 py-1">State</th><th scope="col" className="px-2 py-1">Verification</th><th scope="col" className="px-2 py-1">Updated</th></tr>
+            </thead>
+            <tbody>
+              {fleetJobs.map((f) => (
+                <tr key={f.job.id} className="border-t">
+                  <td className="px-2 py-1"><Link className="font-medium text-primary underline-offset-2 hover:underline" href={`/admin/fleet/rollouts/${f.job.rollout_id}`}>{f.title}</Link></td>
+                  <td className="px-2 py-1">{ACTION_LABEL[f.kind as FleetAction] ?? f.kind}</td>
+                  <td className="px-2 py-1">{f.job.state.replace(/_/g, ' ')}{f.job.terminal_reason ? <span className="block text-xs text-muted-foreground">{f.job.terminal_reason.replace(/_/g, ' ')}</span> : null}</td>
+                  <td className="px-2 py-1">{f.job.verification?.outcome ?? '—'}</td>
+                  <td className="whitespace-nowrap px-2 py-1">{formatDateTime(new Date(f.job.updated_at).toISOString())}</td>
+                </tr>
+              ))}
+              {fleetJobs.length === 0 && <tr><td colSpan={5} className="px-2 py-3 text-center text-muted-foreground">No fleet change you can see has run here.</td></tr>}
+            </tbody>
+          </table>
+        </div>
       </section>
       {allSections(e.latest).map((v) => <Section key={v.section} view={v} />)}
       <section className="rounded-xl border bg-card p-4" aria-labelledby="checkins">

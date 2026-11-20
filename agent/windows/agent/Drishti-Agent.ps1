@@ -19,7 +19,8 @@
   travel back in the next check-in. It keeps working offline from that cache; an offline PC gets only the latest version.
   This SYSTEM process never writes a registry value and never opens another user's hive.
   A new credential in an answer is saved (DPAPI, machine scope, private ACL) before anything else. The answer's
-  `commands` list is reserved for signed commands (E-2) and is always empty: this agent runs no command at all.
+  F-1: the answer's `commands` are signed fleet commands; each is verified (signature, this computer, window, replay, package hash,
+  parameters) BEFORE anything runs, journalled before acting and verified afterwards by its detection rule (Drishti.Agent.Fleet.ps1).
   The agent talks only to the configured server address, over HTTPS with certificate validation on; plain http only
   for a development server named at install time with -AllowInsecureDevHttp, never for a production server.
 
@@ -45,9 +46,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Common.ps1')
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Branding.ps1')
+. (Join-Path $PSScriptRoot 'Drishti.Agent.Fleet.ps1')
 
 $paths = Get-DrishtiAgentPaths -DataRoot $DataRoot
 $bp = Get-DrishtiBrandingPaths -DataRoot $DataRoot
+$fp = Get-DrishtiFleetPaths -DataRoot $DataRoot
 $collector = Join-Path $PSScriptRoot 'Collect-DrishtiInventory.ps1'
 $HealthSections = 'network,services,security,updates,metrics'
 $InventoryEverySec = 86400
@@ -97,11 +100,14 @@ function Invoke-DrishtiCollect {
 function Get-DrishtiNowSec { return [double]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) }
 
 function Add-DrishtiCheckin {
-    param($Journal, [string]$Kind, [string]$Document, $BrandingReport = $null)
+    param($Journal, [string]$Kind, [string]$Document, $BrandingReport = $null, $Fleet = $null)
     # Fix round 1 (review I-1): never queue a body the server cannot take (it would block the outbox): too large an inventory leaves
     # out its application list (then its hotfixes), reported as unavailable; if it is still too large, the check-in goes without it.
     # W-1 fix round 1 (review M-8): the document is fitted to what the branding report leaves of the send limit.
-    $fit = Get-DrishtiSendableDocument -Document $Document -MaxBytes (240000 - (Get-DrishtiReportBytes $BrandingReport))
+    # F-1: the fleet reports take their room first too (at most 50 reports of at most 8 KB each are far below the limit).
+    $fleetBytes = 0
+    if ($null -ne $Fleet) { $fleetBytes = [System.Text.Encoding]::UTF8.GetByteCount(($Fleet | ConvertTo-Json -Compress -Depth 12)) }
+    $fit = Get-DrishtiSendableDocument -Document $Document -MaxBytes (240000 - (Get-DrishtiReportBytes $BrandingReport) - $fleetBytes)
     if (@($fit.Trimmed).Count -gt 0) {
         Write-DrishtiLog -Path $paths.Log -Message ('document too large to send: left out ' + (@($fit.Trimmed) -join ', '))
     }
@@ -113,7 +119,7 @@ function Add-DrishtiCheckin {
     Save-DrishtiJournal $Journal
     $sentAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     $file = Join-Path $paths.Outbox ($seq.ToString('D12') + '.json')
-    Write-DrishtiFileAtomic -Path $file -Text (New-DrishtiCheckinBody -JournalId $Journal.journal_id -Seq $seq -Kind $Kind -Document $fit.Text -SentAt $sentAt -BrandingReport $BrandingReport)
+    Write-DrishtiFileAtomic -Path $file -Text (New-DrishtiCheckinBody -JournalId $Journal.journal_id -Seq $seq -Kind $Kind -Document $fit.Text -SentAt $sentAt -BrandingReport $BrandingReport -Fleet $Fleet)
     $drop = Select-DrishtiOutboxTrim -Entries (Get-DrishtiOutboxEntries)
     foreach ($e in (Get-DrishtiOutboxEntries)) {
         if ($drop -contains [int64]$e.Seq) {
@@ -143,6 +149,21 @@ function Send-DrishtiOutbox {
         # Accepted then: this server does not take reports (e.g. a web app rolled back to E-1): the remembered results are forgotten and
         # reports pause for a day, and the check-in itself (health, inventory) is kept. Refused again: the 400 was about something else,
         # and the reports go on.
+        # F-1: an older (E-1 / W-1) server does not know the fleet part either: a 400 for a check-in that carried one is tried ONCE more
+        # without it (and without a branding report, which an E-1 server refuses too). The fleet reports stay in fleet\state.json until a
+        # server acknowledges them, so nothing is lost; the check-in itself (health, inventory) is kept.
+        if ($r.Status -eq 400) {
+            $noFleet = Remove-DrishtiFleetPart -Json $json
+            if ($noFleet) {
+                $noBoth = Remove-DrishtiBrandingReport -Json $noFleet
+                if (-not $noBoth) { $noBoth = $noFleet }
+                $r3 = Invoke-DrishtiPost -BaseUrl $Config.server_url -Path '/api/agent/checkin' -Json $noBoth -Bearer ($Credential.EndpointId + '.' + $Credential.Secret)
+                if ($r3.Status -eq 200) {
+                    Write-DrishtiLog -Path $paths.Log -Message 'fleet: the server took the check-in without the fleet part (it does not know fleet changes yet)'
+                    $r = $r3
+                }
+            }
+        }
         if ($r.Status -eq 400) {
             $bare = Remove-DrishtiBrandingReport -Json $json
             if ($bare) {
@@ -167,9 +188,6 @@ function Send-DrishtiOutbox {
                 $Credential.Secret = [string]$a.rotation.secret
                 $Credential.Generation = [int]$a.rotation.generation
                 Write-DrishtiLog -Path $paths.Log -Message ('credential rotated to generation ' + $Credential.Generation)
-            }
-            if (@($a.commands).Count -gt 0) {
-                Write-DrishtiLog -Path $paths.Log -Message 'the server sent commands: ignored (this agent runs no command; signed commands come with a later version)'
             }
             $Journal.inventory_due = [bool]$a.inventory_due
             $Journal.next_checkin_sec = [int]$a.next_checkin_sec
@@ -317,7 +335,7 @@ function Update-DrishtiBranding {
 # Fix round 1 (review I-2): before anything is read or written, every folder the agent uses must be ours (SYSTEM or Administrators
 # own it, nobody else may change it, no junction or link). The log is written only when its own folder is safe.
 $unsafe = @()
-foreach ($d in @((Split-Path $paths.Root -Parent), $paths.Root, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding)) {
+foreach ($d in @((Split-Path $paths.Root -Parent), $paths.Root, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding, $fp.Root, $fp.Staging, $fp.Journal, $fp.Work)) {
     $p = Get-DrishtiFolderProblem -Path $d
     if ($p) { $unsafe += $p }
 }
@@ -343,6 +361,8 @@ try {
     # W-1: the branding folders (an agent installed before W-1 gets them here, with the same rights the installer gives).
     foreach ($d in @($bp.Assets, $bp.Slideshow, $bp.Branding)) { if (-not (Test-Path -LiteralPath $d)) { New-DrishtiPrivateFolder -Path $d -UsersRead } }
     if (-not (Test-Path -LiteralPath $bp.Results)) { New-DrishtiPrivateFolder -Path $bp.Results -UsersCreate }
+    # F-1: the fleet folders (an agent installed before F-1 gets them here, SYSTEM and Administrators only).
+    foreach ($d in @($fp.Root, $fp.Staging, $fp.Journal, $fp.Work)) { if (-not (Test-Path -LiteralPath $d)) { New-DrishtiPrivateFolder -Path $d } }
     try { $credential = Read-DrishtiCredential -Path $paths.Credential }
     catch { throw 'credential.bin cannot be read (missing, damaged or copied from another computer): revoke this computer on the Endpoints page, uninstall and install again with a new token.' }
     $journal = Get-DrishtiJournal
@@ -376,7 +396,10 @@ while ($true) {
         $report = $null
         try { $report = Get-DrishtiBrandingReportNow }
         catch { Write-DrishtiLog -Path $paths.Log -Message ('branding report failed: ' + $_.Exception.GetType().Name) }
-        Add-DrishtiCheckin -Journal $journal -Kind $kind -Document $doc -BrandingReport $report
+        $fleetUpload = $null
+        try { $fleetUpload = Get-DrishtiFleetUpload -Paths $fp -State (Read-DrishtiFleetState -Paths $fp -LogPath $paths.Log) }
+        catch { Write-DrishtiLog -Path $paths.Log -Message ('fleet upload failed: ' + $_.Exception.GetType().Name) }
+        Add-DrishtiCheckin -Journal $journal -Kind $kind -Document $doc -BrandingReport $report -Fleet $fleetUpload
         if ($doc -and $kind -eq 'inventory') {
             $journal.last_inventory_utc = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             Save-DrishtiJournal $journal
@@ -387,6 +410,9 @@ while ($true) {
             $unauthorised = 0
             try { Update-DrishtiBranding -Answer $sent.Response -Config $config -Credential $credential }
             catch { Write-DrishtiLog -Path $paths.Log -Message ('branding failed: ' + $_.Exception.GetType().Name) }
+            # F-1: signed commands and read-only requests (Drishti.Agent.Fleet.ps1). A failure is logged; the journal makes it safe to retry.
+            try { Invoke-DrishtiFleetAnswer -Answer $sent.Response -Paths $fp -DeviceId $credential.EndpointId -BaseUrl $config.server_url -Bearer ($credential.EndpointId + '.' + $credential.Secret) -LogPath $paths.Log }
+            catch { Write-DrishtiLog -Path $paths.Log -Message ('fleet failed: ' + $_.Exception.GetType().Name) }
             $delay = Get-DrishtiNextDelaySeconds -ServerSec $journal.next_checkin_sec
             if ($journal.inventory_due -and (Get-DrishtiNowSec) -ge [double]$journal.inventory_hold_until) { $delay = 60 }
         }

@@ -8,12 +8,13 @@ import { SERVICE_KEY_ENV, serviceKeyFor, type ServiceRole } from '@/lib/supabase
 // (lib/runtime-mode.ts) any problem stops the process with the plain message; in development the same findings are warnings only (the
 // fallback to the service key stays, with its warning). Never returns or mentions a key or secret value.
 
-export type ProcessName = 'web' | 'worker' | 'gateway'
+export type ProcessName = 'web' | 'worker' | 'gateway' | 'signer'
 type Env = Record<string, string | undefined>
 
-const ROLES: Record<ProcessName, ServiceRole[]> = { web: ['app_web', 'media_service', 'agent_service'], worker: ['monitor_worker'], gateway: ['video_gateway'] }
-const SECRETS: Record<ProcessName, SecretPurpose[]> = { web: ['stream_token', 'access_preview', 'merge_confirm', 'verified_user'], worker: [], gateway: ['stream_token'] }
-const GO2RTC: Record<ProcessName, boolean> = { web: true, worker: false, gateway: true }
+// F-1: the signer service has its own key (fleet_signer) and the client token the worker presents (SIGNER_SECRET).
+const ROLES: Record<ProcessName, ServiceRole[]> = { web: ['app_web', 'media_service', 'agent_service'], worker: ['monitor_worker'], gateway: ['video_gateway'], signer: ['fleet_signer'] }
+const SECRETS: Record<ProcessName, SecretPurpose[]> = { web: ['stream_token', 'access_preview', 'merge_confirm', 'verified_user'], worker: [], gateway: ['stream_token'], signer: ['signer'] }
+const GO2RTC: Record<ProcessName, boolean> = { web: true, worker: false, gateway: true, signer: false }
 /** A key that ends within this many days is announced at every start. */
 export const KEY_WARN_DAYS = 30
 

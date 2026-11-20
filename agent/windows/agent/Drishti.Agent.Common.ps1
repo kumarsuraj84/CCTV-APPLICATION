@@ -15,7 +15,7 @@
   PowerShell 5.1, plain ASCII.
 #>
 
-$script:DrishtiAgentVersion = '0.3.0'
+$script:DrishtiAgentVersion = '0.4.0'
 $script:DrishtiEntropy = [System.Text.Encoding]::ASCII.GetBytes('CityKart-Drishti-Agent-Credential-v1')
 $script:SidSystem = 'S-1-5-18'
 $script:SidAdministrators = 'S-1-5-32-544'
@@ -316,12 +316,14 @@ $script:MaxBodyBytes = 240000
 
 function New-DrishtiCheckinBody {
     # The exact check-in body (JSON text). Pure.
-    param([string]$JournalId, [int64]$Seq, [string]$Kind, [string]$Document, [string]$SentAt, $BrandingReport = $null)
+    param([string]$JournalId, [int64]$Seq, [string]$Kind, [string]$Document, [string]$SentAt, $BrandingReport = $null, $Fleet = $null)
     $body = [ordered]@{ protocol = 1; journal_id = $JournalId; seq = $Seq; agent_version = $script:DrishtiAgentVersion; sent_at = $SentAt }
     if ($Document) { $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document } }
     # W-1: the wallpaper / screensaver results of the version this PC holds (New-DrishtiBrandingReport).
     if ($null -ne $BrandingReport) { $body['branding_report'] = $BrandingReport }
-    return ($body | ConvertTo-Json -Compress -Depth 8)
+    # F-1: the fleet part (Get-DrishtiFleetUpload): keys held, their ids, unacknowledged reports.
+    if ($null -ne $Fleet) { $body['fleet'] = $Fleet }
+    return ($body | ConvertTo-Json -Compress -Depth 12)
 }
 
 function Remove-DrishtiBrandingReport {
@@ -459,7 +461,8 @@ function Invoke-DrishtiPost {
     $uri = $BaseUrl.TrimEnd('/') + $Path
     # W-1 fix round 2 (re-review N-1): the capability travels as a HEADER, which an older (E-1) server ignores; a body field would make
     # its strict schema refuse every check-in. The server gives the desired branding state only to an agent that says 'branding'.
-    $headers = @{ 'X-Drishti-Features' = 'branding' }
+    # F-1: and 'fleet' (signed commands; the server sends them only to an agent that can verify them).
+    $headers = @{ 'X-Drishti-Features' = 'branding,fleet' }
     if ($Bearer) { $headers['Authorization'] = 'Bearer ' + $Bearer }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
     try {

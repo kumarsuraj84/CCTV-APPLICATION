@@ -2,6 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { DesiredBranding } from '@/lib/branding/protocol'
 import { AGENT_BODY_BYTES } from '@/lib/web/body-limit'
+import type { PublicKeyInfo, SignedCommand } from '@/lib/fleet/envelope'
+import type { FleetDownload } from '@/lib/fleet/agent-protocol'
 
 // E-1: the agent protocol (machine to server, docs/drishti/agent-enrolment.md). Plain data and pure functions shared by the routes
 // (app/api/agent/*), the service (lib/agent/service.ts), the simulator (lib/agent/simulator.ts) and the tests. Nothing here logs.
@@ -106,8 +108,13 @@ export const checkinRequest = z.strictObject({
    * too, for good). The route checks it entry by entry (sanitiseBrandingReport) and drops only what is wrong.
    */
   branding_report: z.unknown().optional(),
+  /**
+   * F-1: the fleet part (lib/fleet/agent-protocol.ts): { has_keys, key_ids, reports }. Not validated in the strict envelope either (as the
+   * branding report): checked entry by entry by sanitiseFleet, a bad entry is dropped, never the check-in.
+   */
+  fleet: z.unknown().optional(),
   /** W-1 fix round 1 (review I-5): what the agent can do. Only an agent that says 'branding' gets the desired state and the hint. */
-  features: z.array(z.enum(['branding'])).max(8).optional(),
+  features: z.array(z.enum(['branding', 'fleet'])).max(8).optional(),
 })
 export type CheckinRequest = z.infer<typeof checkinRequest>
 
@@ -119,6 +126,8 @@ export type EnrolResponse = {
   next_checkin_sec: number
   environment: 'production' | 'development'
   server_time: string
+  /** F-1: the signer's public keys (trusted from enrolment; later changes only by signed rotation messages). */
+  signing_keys?: PublicKeyInfo[]
 }
 
 export type CheckinResponse = {
@@ -130,8 +139,13 @@ export type CheckinResponse = {
   inventory_due: boolean
   /** A new device secret, shown once: the device must use it from its next request (the old one keeps working for 24 hours). */
   rotation?: { secret: string; generation: number }
-  /** Reserved for signed commands (E-2). Always empty: a device credential can never create or approve a command. */
-  commands: never[]
+  /**
+   * F-1: signed commands for THIS device (only for an agent that declares the 'fleet' feature; otherwise always empty). They are made by
+   * people's approved rollouts and the separate signer; a device credential can never create, approve or sign one.
+   */
+  commands: SignedCommand[]
+  /** F-1: acknowledgements, withdrawn commands, read-only requests and key material (fleet agents only). */
+  fleet?: FleetDownload
   server_time: string
   /** W-1: the desired branding state (null: no policy applies). Absent when it could not be read just now (the PC keeps its cache). */
   branding?: DesiredBranding | null

@@ -13,7 +13,8 @@ import { resilientFetch } from '@/lib/supabase/resilient-fetch'
 //   media_service  the video path and the NVR login reads of the web process (createMediaClient)
 //   monitor_worker the worker
 //   video_gateway  the gateway (three registry functions only)
-//   agent_service  the agent routes of the web process (E-1: /api/agent/*): the agent functions only (four of E-1, three of W-1), no table
+//   agent_service  the agent routes of the web process (E-1: /api/agent/*): the agent functions only (four of E-1, three of W-1, two of F-1), no table
+//   fleet_signer   the signer service (F-1, services/signer): the fleet_signer_* functions only, no table; never in the web app or worker
 //
 // Compatibility: when a role's key is missing, development falls back to SUPABASE_SERVICE_ROLE_KEY with a loud warning (once per role
 // and process) so running processes keep working until the keys are added — only while the database is on this computer (the local
@@ -21,7 +22,7 @@ import { resilientFetch } from '@/lib/supabase/resilient-fetch'
 // NODE_ENV=production) refuses, and lib/startup-checks.ts stops each process at start-up before it serves anything.
 // Keys go only into request headers: never into a URL, an error message or a log line.
 
-export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service'
+export type ServiceRole = 'app_web' | 'media_service' | 'monitor_worker' | 'video_gateway' | 'agent_service' | 'fleet_signer'
 
 export const SERVICE_KEY_ENV: Record<ServiceRole, string> = {
   app_web: 'SUPABASE_APP_WEB_KEY',
@@ -29,6 +30,7 @@ export const SERVICE_KEY_ENV: Record<ServiceRole, string> = {
   monitor_worker: 'SUPABASE_MONITOR_WORKER_KEY',
   video_gateway: 'SUPABASE_VIDEO_GATEWAY_KEY',
   agent_service: 'SUPABASE_AGENT_SERVICE_KEY',
+  fleet_signer: 'SUPABASE_FLEET_SIGNER_KEY',
 }
 
 type Env = Record<string, string | undefined>

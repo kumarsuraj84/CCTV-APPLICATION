@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
-import type { AdminCapability } from '@/lib/auth/capabilities'
-import { getCurrentProfile, requireAdministration, type CurrentProfile } from '@/lib/auth/profile'
+import { holdsAny, type AdminCapability, type Capability } from '@/lib/auth/capabilities'
+import { isAdminRole } from '@/lib/admin/roles'
+import { getCurrentProfile, requireAdministration, requireProfile, type CurrentProfile } from '@/lib/auth/profile'
 import { freshAuthRefusal } from '@/lib/auth/session-policy'
 
 // P3-1 review I-3: the ONE fresh-sign-in mechanism. Every Server Action and route handler either goes through one of these guards or is
@@ -32,3 +33,17 @@ export async function requireFreshProfile(o: { unless?: (p: CurrentProfile) => b
 
 /** For a route handler that already holds the profile: null when fresh, else the words to show. */
 export const requireFreshFor = (profile: Pick<CurrentProfile, 'session'>): string | null => freshAuthRefusal(profile)
+
+/** F-1: the capabilities of fleet changes (lib/fleet/library.ts ACTION_CAPABILITY). */
+export const FLEET_CAPABILITIES = ['it.software.manage', 'it.script.run', 'it.config.deploy', 'it.patch.manage', 'it.diagnostics'] as const satisfies readonly Capability[]
+
+/**
+ * F-1: fleet changes. Administrative role AND at least one fleet capability (or the named one) at any scope (the database then decides
+ * per computer, as the person), then a fresh sign-in. Camera access never passes.
+ */
+export async function requireFreshFleet(cap?: (typeof FLEET_CAPABILITIES)[number]): Promise<Fresh<CurrentProfile>> {
+  const profile = await requireProfile()
+  if (!isAdminRole(profile.role) || !holdsAny(profile.capabilities, cap ? [cap] : FLEET_CAPABILITIES)) redirect('/home')
+  const stale = freshAuthRefusal(profile)
+  return stale ? { ok: false, error: stale } : { ok: true, profile }
+}

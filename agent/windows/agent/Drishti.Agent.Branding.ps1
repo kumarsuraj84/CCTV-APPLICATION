@@ -358,9 +358,10 @@ function Invoke-DrishtiDownload {
     # The agent's second network call: POST {protocol, sha256} to /api/agent/asset of the ONE configured server, with the device
     # credential; the answer is written to $OutFile. Certificate validation stays ON, TLS 1.2, no redirect followed. Returns the
     # HTTP status (0: no answer). Never logs the bearer value.
-    param([string]$BaseUrl, [string]$Bearer, [string]$Sha256, [string]$OutFile)
+    # F-1: also the package of one of this computer's signed commands (/api/agent/artifact): the same rules; only these two paths.
+    param([string]$BaseUrl, [string]$Bearer, [string]$Sha256, [string]$OutFile, [ValidateSet('/api/agent/asset', '/api/agent/artifact')][string]$Path = '/api/agent/asset')
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-    $uri = $BaseUrl.TrimEnd('/') + '/api/agent/asset'
+    $uri = $BaseUrl.TrimEnd('/') + $Path
     $json = '{"protocol":1,"sha256":"' + $Sha256 + '"}'
     try {
         $r = Invoke-WebRequest -Uri $uri -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -ContentType 'application/json; charset=utf-8' -Headers @{ Authorization = ('Bearer ' + $Bearer) } -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -OutFile $OutFile -PassThru

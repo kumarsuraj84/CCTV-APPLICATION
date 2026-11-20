@@ -8,7 +8,7 @@ import type { BrandingReport } from '@/lib/branding/protocol'
 // with a bound, replay after a "crash", credential rotation. Used by the tests; it never touches a real PC and writes no file: its
 // "disk" is a plain object the test can keep across a simulated crash.
 
-export type AgentPath = '/api/agent/enrol' | '/api/agent/checkin' | '/api/agent/asset'
+export type AgentPath = '/api/agent/enrol' | '/api/agent/checkin' | '/api/agent/asset' | '/api/agent/artifact'
 export type Transport = (path: AgentPath, init: { method: 'POST'; headers: Record<string, string>; body: string }) => Promise<Response>
 
 /** What the agent keeps on disk (C:\ProgramData\Drishti\Agent: config, credential, journal, outbox). */
@@ -118,13 +118,13 @@ export class AgentSimulator {
   }
 
   /** Journals one check-in (with an optional document) in the outbox, then sends the outbox oldest first. */
-  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown> } = {}): Promise<SendResult[]> {
+  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown>; fleet?: unknown } = {}): Promise<SendResult[]> {
     this.queue(o)
     return this.flush()
   }
 
   /** Journals a check-in without sending (an offline cycle); the outbox keeps at most maxOutbox, dropping the oldest. */
-  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown> } = {}): number {
+  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport | Record<string, unknown>; fleet?: unknown } = {}): number {
     const seq = this.disk.nextSeq++
     // As the Windows agent: a document too large to send is trimmed before it is queued (noFit: send it as it is, for the tests).
     const doc = o.doc && !o.noFit ? fitDocument(o.doc as never).doc : o.doc
@@ -132,7 +132,7 @@ export class AgentSimulator {
       const text = JSON.stringify(doc)
       return { kind: o.kind ?? 'health', sha256: documentHash(text), document: text }
     })() : undefined
-    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}) })
+    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}), ...(o.fleet !== undefined ? { fleet: o.fleet } : {}) })
     this.disk.outbox.push({ seq, body })
     while (this.disk.outbox.length > this.maxOutbox) this.disk.outbox.shift()
     return seq
@@ -162,6 +162,18 @@ export class AgentSimulator {
     if (!this.disk.endpointId || !this.disk.secret) throw new Error('not enrolled')
     if (this.offline) throw new Error('offline')
     const res = await this.transport('/api/agent/asset', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: bearerOf(this.disk.endpointId, this.disk.secret) },
+      body: JSON.stringify({ protocol: AGENT_PROTOCOL, sha256 }),
+    })
+    const bytes = Buffer.from(await res.arrayBuffer())
+    return { status: res.status, bytes: res.status === 200 ? bytes : null }
+  }
+
+  /** F-1: downloads the package of one of this PC's live commands by its SHA-256 (POST /api/agent/artifact); the bytes only on 200. */
+  async fetchArtifact(sha256: string): Promise<{ status: number; bytes: Buffer | null }> {
+    if (!this.disk.endpointId || !this.disk.secret) throw new Error('not enrolled')
+    if (this.offline) throw new Error('offline')
+    const res = await this.transport('/api/agent/artifact', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: bearerOf(this.disk.endpointId, this.disk.secret) },
       body: JSON.stringify({ protocol: AGENT_PROTOCOL, sha256 }),
     })

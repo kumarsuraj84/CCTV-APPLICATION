@@ -11,6 +11,10 @@ import { runHousekeeping, scheduleHousekeeping } from '@/lib/monitor/housekeepin
 import { logger } from '@/lib/observability/logger'
 import { refusalMessage, startupProblems, watchKeyExpiry } from '@/lib/startup-checks'
 import { createServiceClient, serviceKeyFor } from '@/lib/supabase/service-clients'
+import { startFleetLoop } from '@/lib/fleet/loop'
+import { FLEET_LEASE_NAME } from '@/lib/fleet/worker'
+import { httpSignerClient, SIGNER_DEFAULT_PORT } from '@/lib/fleet/signer-http'
+import { getSecret } from '@/lib/secrets'
 
 /** How long a stop request waits for the checks in progress before the process exits anyway. */
 const SHUTDOWN_WAIT_MS = 15_000
@@ -27,7 +31,7 @@ async function main() {
     process.exit(1)
   })
 
-  const started: { supervisor?: WorkerSupervisor } = {}
+  const started: { supervisor?: WorkerSupervisor; fleet?: { stop(): Promise<void> } } = {}
   let stopping = false
   // SIGBREAK is what Ctrl+Break and closing the console send on Windows.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) {
@@ -39,7 +43,7 @@ async function main() {
       stopping = true
       // P2-7: the checks in progress finish (their writes still fenced with a valid token), then the lease is handed back so that
       // another worker can take it at once.
-      void (started.supervisor ? started.supervisor.stop(SHUTDOWN_WAIT_MS) : Promise.resolve(true)).then((drained) => {
+      void Promise.all([started.fleet?.stop().catch(() => undefined), started.supervisor ? started.supervisor.stop(SHUTDOWN_WAIT_MS) : Promise.resolve(true)]).then(([, drained]) => {
         logger.info({ event: 'worker_stopped', signal, finishedCurrentChecks: drained })
         process.exit(0)
       })
@@ -92,6 +96,28 @@ async function main() {
   scheduleHousekeeping({
     isActive: () => supervisor.isActive(),
     run: () => runHousekeeping({ rpc: (name, args) => admin.rpc(name as never, args as never) }, (e) => (e.event === 'housekeeping_failed' ? logger.warn(e) : logger.info(e))),
+  })
+  // F-1 (docs/drishti/fleet-changes.md): the fleet rollout driver, under its OWN worker lease 'fleet' (one fleet driver at a time,
+  // independent of the monitor lease). It signs nothing: offers go to the separate signer service (SIGNER_URL, client token
+  // SIGNER_SECRET); without the signer it still records the computers' reports and deadlines but offers nothing.
+  const signerToken = getSecret('signer')
+  if (!signerToken) logger.warn({ event: 'fleet_signer_not_configured', message: 'SIGNER_SECRET is not set: fleet rollouts record reports and deadlines but offer nothing until the signer is configured.' })
+  const fleetLease = new WorkerLease({
+    rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
+    name: FLEET_LEASE_NAME,
+    holderInfo: { host: hostname(), pid: process.pid, role: 'fleet' },
+  })
+  started.fleet = startFleetLoop({
+    lease: fleetLease,
+    deps: {
+      rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
+      signer: signerToken
+        ? httpSignerClient(process.env.SIGNER_URL ?? `http://127.0.0.1:${SIGNER_DEFAULT_PORT}`, signerToken)
+        : { health: async () => ({ ok: false }), sign: async () => ({ ok: false, reason: 'signer_not_configured', retry: true }) },
+      holder: fleetLease.holder,
+      log: (e) => logger.info(e),
+    },
+    log: (e) => (String(e.event).endsWith('failed') ? logger.warn(e) : logger.info(e)),
   })
   await supervisor.run()
 }

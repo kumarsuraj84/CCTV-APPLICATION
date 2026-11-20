@@ -9,12 +9,12 @@ export const BODY_LIMITS = { public: 64 * 1024, standard: 1024 * 1024, upload: 6
 /** Pages whose forms post files (lib/actions/admin/inventory.ts, import-locations.ts). */
 export const UPLOAD_PAGES = new Set(['/admin/import'])
 /** W-1: the branding page's image upload (a 10 MB picture plus form overhead; lib/actions/admin/branding.ts). The global Next.js limits
- *  (next.config.ts) are this size; every other page keeps its own smaller limit here. */
-export const IMAGE_UPLOAD_PAGES = new Set(['/admin/branding'])
+ *  (next.config.ts) are this size; every other page keeps its own smaller limit here. F-1: the fleet library's package upload (10 MB) too. */
+export const IMAGE_UPLOAD_PAGES = new Set(['/admin/branding', '/admin/fleet'])
 const PUBLIC = new Set(['/login', '/forgot-password', '/reset-password', '/auth/callback', '/api/csp-report', '/api/health', '/api/version'])
 
 /** E-1: the machine-to-server agent routes (no session; their own limit, the largest telemetry document they accept). */
-export const AGENT_PATHS = new Set(['/api/agent/enrol', '/api/agent/checkin', '/api/agent/asset'])
+export const AGENT_PATHS = new Set(['/api/agent/enrol', '/api/agent/checkin', '/api/agent/asset', '/api/agent/artifact'])
 export const AGENT_BODY_BYTES = 256 * 1024
 
 export type BodyRefusal = { status: 400 | 411 | 413; message: string }

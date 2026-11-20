@@ -28,7 +28,7 @@ export type LimitName =
   | 'forgot_password' | 'change_password' | 'admin_action' | 'users_change' | 'access_preview' | 'access_apply' | 'access_keep'
   | 'hierarchy_preview' | 'camera_search' | 'check_now' | 'import_check' | 'import_apply' | 'discovery' | 'discover_all'
   | 'connection_test' | 'merge_preview' | 'live_open' | 'playback_open' | 'playback_lookup' | 'vod_open' | 'agent_enrol' | 'agent_checkin' | 'agent_address' | 'agent_auth_failed'
-  | 'agent_asset'
+  | 'agent_asset' | 'agent_artifact'
   | 'fast_stream'
 
 /**
@@ -76,6 +76,8 @@ export const LIMITS: Record<LimitName, { limit: number; windowSec: number; failC
   agent_auth_failed: { limit: 60, windowSec: 600, failClosed: true },
   // W-1: image downloads per device (a version has at most 11 images; a PC downloads each once and keeps it).
   agent_asset: { limit: 60, windowSec: 3600, failClosed: true },
+  // F-1: package downloads per device (one per command; a failed download is retried at the next check-in).
+  agent_artifact: { limit: 30, windowSec: 3600, failClosed: true },
 }
 
 export const MSG_SLOW_DOWN = 'Too many requests in a short time. Wait a minute and try again.'

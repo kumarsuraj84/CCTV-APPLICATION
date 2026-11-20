@@ -40,6 +40,8 @@ export const NAV: NavItem[] = [
   // W-1: wallpaper and screensaver policies of the enrolled PCs: the status with the IT view (scope-checked as the person in the database);
   // uploading, publishing and withdrawing on the page itself need an administrative role and admin.inventory.
   { href: '/admin/branding', label: 'Wallpaper and screensaver', icon: 'image', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
+  // F-1: fleet changes (approved library, rollouts): holders of a fleet capability; changes need an administrative role on top.
+  { href: '/admin/fleet', label: 'Fleet changes', icon: 'boxes', group: 'Device Monitoring', needs: { anyOf: ['it.software.manage', 'it.script.run', 'it.config.deploy', 'it.patch.manage', 'it.diagnostics'] } },
   { href: '/live', label: 'Camera Live', mobileLabel: 'Live', icon: 'video', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.live'] }, mobile: true },
   { href: '/playback', label: 'Camera Playback', icon: 'history', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.playback'] } },
   { href: '/groups', label: 'Camera Grouping', icon: 'grid', group: 'CCTV Monitoring', needs: { anyOf: [...CCTV_CAPABILITIES] } },

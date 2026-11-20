@@ -3,7 +3,7 @@
 import { createHmac, randomUUID } from 'node:crypto'
 
 /** The service roles that may be named in a key (migration 20261021000033_p26_service_roles.sql). */
-export const SERVICE_ROLES = ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service']
+export const SERVICE_ROLES = ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service', 'fleet_signer']
 
 /** The environment variable that holds each role's key. */
 export const SERVICE_KEY_ENV = {
@@ -13,6 +13,8 @@ export const SERVICE_KEY_ENV = {
   video_gateway: 'SUPABASE_VIDEO_GATEWAY_KEY',
   // E-1: the agent routes of the web process (machine enrolment and check-in).
   agent_service: 'SUPABASE_AGENT_SERVICE_KEY',
+  // F-1: the signer service (services/signer): the fleet_signer_* functions only.
+  fleet_signer: 'SUPABASE_FLEET_SIGNER_KEY',
 }
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')

@@ -37,7 +37,11 @@ export const PRODUCTION_FILES = {
   },
   'worker.env': {
     title: 'Monitoring worker (service DrishtiWorker, account NT SERVICE\\DrishtiWorker). Its own key only; NOT the service key.',
-    lines: [...COMMON, ['SUPABASE_MONITOR_WORKER_KEY', null], ['WORKER_SECRET', null]],
+    lines: [
+      ...COMMON, ['SUPABASE_MONITOR_WORKER_KEY', null], ['WORKER_SECRET', null],
+      ['# F-1: the signer service on this computer (its own service and env file: docs/drishti/signer-runbook.md). Copy SIGNER_SECRET into the signer file.', undefined],
+      ['SIGNER_URL', 'http://127.0.0.1:3512'], ['SIGNER_SECRET', null],
+    ],
   },
   'gateway.env': {
     title: 'Video gateway (service DrishtiGateway, account NT SERVICE\\DrishtiGateway). Its own key only; NOT the service key.',

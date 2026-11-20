@@ -77,10 +77,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Common.ps1')
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Branding.ps1')
+. (Join-Path $PSScriptRoot 'Drishti.Agent.Fleet.ps1')
 
 $TaskPath = '\Drishti\'
 $TaskName = 'DrishtiAgent'
-$Files = @('Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti-UserHelper.ps1', 'Collect-DrishtiInventory.ps1', 'Uninstall-DrishtiAgent.ps1')
+$Files = @('Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti.Agent.Fleet.ps1', 'Drishti-UserHelper.ps1', 'Collect-DrishtiInventory.ps1', 'Uninstall-DrishtiAgent.ps1')
 $HelperTaskName = 'DrishtiUserHelper'
 $Orphaned = ' The token is used up and the server lists this computer: revoke it on the Endpoints page, run Uninstall-DrishtiAgent.ps1, and install again with a new token.'
 
@@ -129,13 +130,14 @@ if ($existing -or $existingHelper -or (Test-Path -LiteralPath (Join-Path $DataRo
 
 $paths = Get-DrishtiAgentPaths -DataRoot $DataRoot
 $bp = Get-DrishtiBrandingPaths -DataRoot $DataRoot
+$fp = Get-DrishtiFleetPaths -DataRoot $DataRoot
 $dataParent = Split-Path $DataRoot -Parent
 $installParent = Split-Path $InstallDir -Parent
 
 # Fix round 1 (review I-2): every folder of the agent that already exists must be ours (owned by SYSTEM or the Administrators, writable
 # by nobody else, no junction or link). A standard user may create folders in C:\ProgramData: such a folder is refused, never reused.
 $problems = @()
-foreach ($d in @($dataParent, $DataRoot, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding, $installParent, $InstallDir)) {
+foreach ($d in @($dataParent, $DataRoot, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding, $fp.Root, $fp.Staging, $fp.Journal, $fp.Work, $installParent, $InstallDir)) {
     $p = Get-DrishtiFolderProblem -Path $d
     if ($p) { $problems += $p }
 }
@@ -156,6 +158,9 @@ try {
     # W-1: the staged images and the policy cache are readable by Users (each user's helper reads them), writable by nobody else.
     foreach ($d in @($bp.Assets, $bp.Slideshow, $bp.Branding)) { New-DrishtiPrivateFolder -Path $d -UsersRead }
     New-DrishtiPrivateFolder -Path $bp.Results -UsersCreate
+    # F-1: the fleet folders (staged packages, the execution journal, program output) are SYSTEM and Administrators only: an approved
+    # package runs only from here, never from a path a user can write.
+    foreach ($d in @($fp.Root, $fp.Staging, $fp.Journal, $fp.Work)) { New-DrishtiPrivateFolder -Path $d }
     New-DrishtiPrivateFolder -Path $installParent -UsersRead
     New-DrishtiPrivateFolder -Path $InstallDir -UsersRead
 }
@@ -203,6 +208,8 @@ if ($PSCmdlet.ShouldProcess($ServerUrl, 'Enrol this computer (uses up the token)
         $a = $r.Body | ConvertFrom-Json
         Assert-DrishtiTransport -Url $ServerUrl -Environment ([string]$a.environment)
         Save-DrishtiCredential -Path $paths.Credential -EndpointId ([string]$a.endpoint_id) -Secret ([string]$a.secret) -Generation ([int]$a.credential_generation)
+        # F-1: the signer's public keys from the enrolment answer (trusted from here on; later changes only by signed messages).
+        if ($a.PSObject.Properties['signing_keys']) { [void](Add-DrishtiTrustedKeys -Paths $fp -KeyList $a.signing_keys); Set-DrishtiPrivateAcl -Path $fp.Keys -Confirm:$false }
         $a = $null
         $cfg = [ordered]@{ server_url = $ServerUrl.TrimEnd('/'); allow_insecure_dev_http = [bool]$AllowInsecureDevHttp; environment = 'development' }
         if ($r.Body -match '"environment":"production"') { $cfg['environment'] = 'production' }

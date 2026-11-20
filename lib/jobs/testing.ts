@@ -7,7 +7,7 @@ import { JobEngine, type EngineEnvironment, type EngineOptions, type Revalidatio
 import { sha256Hex, type JsonValue } from './canonical'
 import { FakeAdapter, fakeCapabilities } from './fake-adapter'
 import { RolloutRunner } from './runner'
-import { InMemoryJobStore } from './store'
+import { InMemoryJobStore, type JobStore } from './store'
 import type { Fence, JobEvent, OfferedJob, Outcome, Plan, Rollout, SecretRef, TargetCandidate } from './types'
 
 /** Capabilities of the fake Wi-Fi adapter used in tests. */
@@ -55,9 +55,20 @@ export class TestEnvironment implements EngineEnvironment {
   }
 }
 
+/**
+ * F-1: the store every setupEngine / createWorld uses when none is passed. In-memory by default; the contract test
+ * (tests/integration/fleet-store-contract.test.ts) swaps in the database store so the same scenarios run against both.
+ */
+let storeFactory: () => JobStore = () => new InMemoryJobStore()
+export function useStoreFactory(factory: (() => JobStore) | null): void {
+  storeFactory = factory ?? (() => new InMemoryJobStore())
+}
+/** A fresh store from the current factory (the store tests run against both stores). */
+export const newTestStore = (): JobStore => storeFactory()
+
 export interface EngineSetup {
   engine: JobEngine
-  store: InMemoryJobStore
+  store: JobStore
   clock: FakeClock
   env: TestEnvironment
   /** The test's offering lease (holder "test"), renewed on every call. */
@@ -69,9 +80,9 @@ export interface EngineSetup {
 }
 
 /** An engine over an in-memory store with a fake clock, sequential ids and the test environment. */
-export function setupEngine(options: Partial<Omit<EngineOptions, 'store' | 'clock' | 'ids' | 'env'>> & { clock?: FakeClock; store?: InMemoryJobStore } = {}): EngineSetup {
+export function setupEngine(options: Partial<Omit<EngineOptions, 'store' | 'clock' | 'ids' | 'env'>> & { clock?: FakeClock; store?: JobStore } = {}): EngineSetup {
   const clock = options.clock ?? new FakeClock()
-  const store = options.store ?? new InMemoryJobStore()
+  const store = options.store ?? storeFactory()
   const env = new TestEnvironment()
   const engine = new JobEngine({ adapters: { fake: FAKE_CAPABILITIES }, ...options, store, clock, ids: sequentialIds(), env })
   const fence = async () => must(await engine.acquireOfferingLease('test', 3_600_000))

@@ -37,6 +37,7 @@ const GROUPS = 'lib/groups/service.ts'
 const MFA = 'lib/auth/mfa.ts'
 const E1 = 'supabase/migrations/20261021000053_e1_endpoint_enrolment.sql'
 const W1 = 'supabase/migrations/20261021000055_w1_branding.sql'
+const F1 = 'supabase/migrations/20261021000058_f1_fleet_changes.sql'
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   // Access rights: grants and revocations (the access editor; the super administrator's automatic grants in the database).
@@ -123,6 +124,21 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('branding_policy_published', 'inventory', 'Wallpaper / screensaver policy version published', W1),
   A('branding_policy_withdrawn', 'inventory', 'Wallpaper / screensaver policy withdrawn', W1),
   A('branding_settings_changed', 'inventory', 'Branding delivery target changed', W1),
+  // F-1: fleet changes (library, rollouts, approvals as the person, signing by the separate signer, results the agents reported).
+  A('fleet_artifact_created', 'inventory', 'Fleet library version added', F1),
+  A('fleet_artifact_approved', 'inventory', 'Fleet library version approved for use', F1),
+  A('fleet_artifact_rejected', 'inventory', 'Fleet library version rejected', F1),
+  A('fleet_artifact_archived', 'inventory', 'Fleet library version archived', F1),
+  A('fleet_rollout_created', 'inventory', 'Fleet rollout created and submitted', F1),
+  A('fleet_rollout_approved', 'inventory', 'Fleet rollout approved (this version)', F1),
+  A('fleet_rollout_rejected', 'inventory', 'Fleet rollout rejected', F1),
+  A('fleet_rollout_paused', 'inventory', 'Fleet rollout paused', F1),
+  A('fleet_rollout_resumed', 'inventory', 'Fleet rollout resumed', F1),
+  A('fleet_rollout_cancelled', 'inventory', 'Fleet rollout cancelled', F1),
+  A('fleet_job_resolved_manually', 'inventory', 'Fleet job settled by hand', F1),
+  A('fleet_command_signed', 'inventory', 'Fleet command signed for a computer', F1),
+  A('fleet_sign_refused', 'inventory', 'Fleet command not signed (database re-check refused)', F1),
+  A('fleet_job_executed', 'inventory', 'Fleet command result reported by a computer', F1),
   // Monitoring.
   A('check_requested', 'monitoring', 'Check now asked for', 'lib/monitor/check-now.ts'),
   A('cameras_discovered', 'monitoring', 'Cameras found on an NVR', 'supabase/migrations/20261021000026_p25c_admin.sql'),

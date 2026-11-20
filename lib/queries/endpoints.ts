@@ -22,10 +22,12 @@ export async function listEndpoints(rls: Client): Promise<EndpointRow[]> {
 
 export type EndpointDetail = EndpointRow & {
   revoked_at: string | null; revoke_reason: string | null; credential_rotated_at: string | null; last_inventory_at: string | null; latest: unknown
+  /** F-1: the agent holds the signing keys (it can verify signed commands). */
+  fleet_ready_at: string | null
 }
 export type CheckinRow = { id: string; received_at: string; seq: number; agent_version: string | null; credential_generation: number; telemetry_kind: string | null; telemetry_outcome: string }
 
-const DETAIL = `${LIST}, revoked_at, revoke_reason, credential_rotated_at, last_inventory_at, latest`
+const DETAIL = `${LIST}, revoked_at, revoke_reason, credential_rotated_at, last_inventory_at, latest, fleet_ready_at`
 
 /** One endpoint and its recent check-ins, or null when the person may not see it (or it does not exist: the same answer). */
 export async function endpointDetail(rls: Client, id: string): Promise<{ endpoint: EndpointDetail; checkins: CheckinRow[] } | null> {
