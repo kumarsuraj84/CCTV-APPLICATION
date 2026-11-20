@@ -33,8 +33,8 @@ describe('navigation by capability', () => {
   // E-1: the IT view also shows Endpoints (the enrolled Windows PCs), under Device Monitoring.
   // W-1: and the wallpaper / screensaver status (scope-checked as the person in the database).
   it('the IT view shows Devices, Endpoints, Wallpaper and screensaver and Locations, never the CCTV pages', () => {
-    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints', '/admin/branding'])
-    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices', '/admin/endpoints', '/admin/branding'])
+    expect(hrefs('user', caps(['it.inventory.view']))).toEqual(['/home', '/locations', '/devices', '/devices/incidents', '/devices/availability', '/devices/maintenance', '/admin/endpoints', '/admin/branding'])
+    expect(hrefs('user', caps(['it.monitoring.view']))).toEqual(['/home', '/locations', '/devices', '/devices/incidents', '/devices/availability', '/devices/maintenance', '/admin/endpoints', '/admin/branding'])
     expect(hrefs('operator', caps(['it.monitoring.operate']))).toEqual(['/home', '/locations'])
   })
 
@@ -48,16 +48,16 @@ describe('navigation by capability', () => {
 
   it('administrative capabilities show admin pages only together with an administrative role, and never data pages', () => {
     const adminSet = caps(['admin.users', 'admin.access', 'admin.inventory'], ORG)
-    expect(hrefs('admin', adminSet)).toEqual(['/home', '/admin/users', '/admin/access-review', '/admin/monitoring', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/admin/import'])
+    expect(hrefs('admin', adminSet)).toEqual(['/home', '/admin/users', '/admin/access-review', '/admin/monitoring', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/devices/setup', '/admin/import'])
     // P5.4 brief item 3 (replaces "a super administrator sees exactly the administrator's list"): the Health page is for super
     // administrators only, next to Monitoring.
-    expect(hrefs('platform_owner', adminSet)).toEqual(['/home', '/admin/users', '/admin/access-review', '/admin/monitoring', '/admin/health', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/admin/import'])
+    expect(hrefs('platform_owner', adminSet)).toEqual(['/home', '/admin/users', '/admin/access-review', '/admin/monitoring', '/admin/health', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/devices/setup', '/admin/import'])
     for (const role of ['user', 'operator', 'manager'] as const) expect(hrefs(role, adminSet), role).toEqual(['/home'])
   })
 
   it('each admin page needs its own capability, organisation-wide', () => {
     expect(hrefs('admin', caps(['admin.users'], ORG))).toEqual(['/home', '/admin/users'])
-    expect(hrefs('admin', caps(['admin.inventory'], ORG))).toEqual(['/home', '/admin/monitoring', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/admin/import'])
+    expect(hrefs('admin', caps(['admin.inventory'], ORG))).toEqual(['/home', '/admin/monitoring', '/admin/locations', '/admin/nvrs/new', '/admin/regions', '/admin/assets', '/admin/devices', '/devices/setup', '/admin/import'])
     // P2-3 review: "Access review" for admin.access (the editor itself is reached from Users).
     expect(hrefs('admin', caps(['admin.access'], ORG))).toEqual(['/home', '/admin/access-review'])
     expect(NAV.find((i) => i.href === '/admin/access-review')?.label).toBe('Access review')
@@ -144,7 +144,7 @@ describe('mobile navigation', () => {
   it('has the two sections the owner asked for, with their pages', () => {
     const names = (group: string) => NAV.filter((i) => i.group === group).map((i) => `${i.label} ${i.href}`)
     expect(names('CCTV Monitoring')).toEqual(['Camera Live /live', 'Camera Playback /playback', 'Camera Grouping /groups', 'Add NVR /admin/nvrs/new'])
-    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Endpoints /admin/endpoints', 'Wallpaper and screensaver /admin/branding', 'Fleet changes /admin/fleet', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices'])
+    expect(names('Device Monitoring')).toEqual(['Device Dashboard /devices', 'Incidents /devices/incidents', 'Availability /devices/availability', 'Maintenance windows /devices/maintenance', 'Endpoints /admin/endpoints', 'Wallpaper and screensaver /admin/branding', 'Fleet changes /admin/fleet', 'Wi-Fi inventory /locations/wifi', 'Add Device /admin/devices', 'Checks and dependencies /devices/setup'])
     // W-1: the branding page is a viewing page too (status with the IT view); camera access never shows it; publishing on it needs an
     // administrative role and admin.inventory (checked again by the action and the database).
     expect(NAV.find((i) => i.href === '/admin/branding')?.needs).toEqual({ anyOf: ['it.inventory.view', 'it.monitoring.view'] })
@@ -168,6 +168,19 @@ describe('mobile navigation', () => {
     // Add NVR and Add Device are administration: they need an administrative role AND admin.inventory.
     expect(NAV.find((i) => i.href === '/admin/nvrs/new')?.needs).toEqual({ admin: 'admin.inventory' })
     expect(NAV.find((i) => i.href === '/admin/devices')?.needs).toEqual({ admin: 'admin.inventory' })
+    // M-1: the central monitoring views need the IT view (camera access or admin.inventory alone never show them); the check and
+    // dependency editor is administration (administrative role AND admin.inventory).
+    for (const h of ['/devices/incidents', '/devices/availability', '/devices/maintenance']) {
+      expect(NAV.find((i) => i.href === h)?.needs, h).toEqual({ anyOf: ['it.inventory.view', 'it.monitoring.view'] })
+      expect(hrefs('user', caps(['cctv.live', 'cctv.playback', 'cctv.export'], ORG)), h).not.toContain(h)
+      expect(hrefs('admin', caps(['admin.inventory'], ORG)), h).not.toContain(h)
+      expect(hrefs('user', caps(['it.monitoring.view'], AT_ONE)), h).toContain(h)
+    }
+    expect(NAV.find((i) => i.href === '/devices/setup')?.needs).toEqual({ admin: 'admin.inventory' })
+    expect(hrefs('operator', caps(['it.monitoring.view', 'it.inventory.view'], ORG))).not.toContain('/devices/setup')
+    expect(hrefs('admin', caps(['admin.inventory'], AT_ONE))).not.toContain('/devices/setup')
+    expect(hrefs('admin', caps(['admin.inventory'], ORG))).toContain('/devices/setup')
+    expect(NAV.filter((i) => i.href.startsWith('/devices/')).every((i) => !i.mobile)).toBe(true)
     // The phone bar keeps short names.
     expect(NAV.filter((i) => i.mobileLabel).map((i) => i.mobileLabel)).toEqual(['Devices', 'Live'])
   })

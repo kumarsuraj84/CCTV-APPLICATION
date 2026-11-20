@@ -29,7 +29,8 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 // F-1: requireFreshFleet (administrative role + a fleet capability + fresh sign-in) is one of the guards of lib/auth/fresh.ts too.
-const GUARDS = new Set(['requireFreshAdministration', 'requireFreshProfile', 'requireFreshFor', 'requireFreshFleet'])
+// M-1: requireFreshMonitoring (administrative role + admin.inventory + fresh sign-in) too.
+const GUARDS = new Set(['requireFreshAdministration', 'requireFreshProfile', 'requireFreshFor', 'requireFreshFleet', 'requireFreshMonitoring'])
 const scriptKind = (file: string) =>
   /\.(tsx)$/.test(file) ? ts.ScriptKind.TSX : /\.(jsx)$/.test(file) ? ts.ScriptKind.JSX : /\.(m?js|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS
 const parse = (src: string, file: string) => ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, scriptKind(file))
@@ -230,6 +231,9 @@ const MUST_BE_GUARDED = [
   'lib/actions/admin/fleet.ts#operateFleetRolloutAction', 'lib/actions/admin/fleet.ts#resolveFleetJobAction',
   // F-1 fix round 2: the requester's confirmation again, and the administrator's decision about a signing-key proposal.
   'lib/actions/admin/fleet.ts#confirmFleetRolloutAction', 'lib/actions/admin/fleet.ts#decideFleetKeyAction',
+  // M-1: checks, dependencies and maintenance windows of central monitoring (the database decides again as the person).
+  'lib/actions/central.ts#saveCheckAction', 'lib/actions/central.ts#setDependencyAction', 'lib/actions/central.ts#createWindowAction',
+  'lib/actions/central.ts#cancelWindowAction',
 ]
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])

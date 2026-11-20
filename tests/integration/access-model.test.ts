@@ -997,6 +997,25 @@ describe('capability access model (P2-1)', () => {
       fleet_key_decide: ['authenticated'],
       fleet_rollout_confirmation: ['authenticated'],
       fleet_key_owner_restore: [],
+      // M-1 (20261021000061): monitoring changes and reads as the person; the worker's fenced functions; internal helpers; the test helper.
+      mon_check_save: ['authenticated'],
+      mon_dependency_set: ['authenticated'],
+      mon_window_create: ['authenticated'],
+      mon_window_cancel: ['authenticated'],
+      mon_may_manage: ['authenticated'],
+      mon_dashboard: ['authenticated'],
+      mon_windows_list: ['authenticated'],
+      mon_window_visible: ['authenticated'],
+      mon_window_active: ['authenticated'],
+      mon_location_uplink: ['authenticated'],
+      mon_worker_orgs: ['monitor_worker'],
+      mon_worker_snapshot: ['monitor_worker'],
+      mon_worker_apply: ['monitor_worker'],
+      mon_worker_prune: ['monitor_worker'],
+      mon_age_test: server,
+      mon_caller_admin: [],
+      mon_require_manage: [],
+      mon_scope_assets: [],
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)
@@ -1056,6 +1075,9 @@ describe('capability access model (P2-1)', () => {
       'fleet_rollout_claim', 'fleet_upload_ticket',
       // F-1 fix round 2: a signing-key decision and the requester-confirmation read, as the person.
       'fleet_key_decide', 'fleet_rollout_confirmation',
+      // M-1: monitoring changes and reads as the person (row-level security and the database's own scope checks).
+      'mon_check_save', 'mon_dependency_set', 'mon_window_create', 'mon_window_cancel', 'mon_may_manage', 'mon_dashboard', 'mon_windows_list',
+      'mon_window_visible', 'mon_window_active', 'mon_location_uplink',
     ])
     for (const f of data ?? []) {
       expect(f.grantees.filter((g) => g === 'anon' || g.startsWith('PUBLIC')), `${f.name}(${f.args})`).toEqual([])
