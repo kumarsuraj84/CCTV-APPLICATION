@@ -116,6 +116,11 @@ describe('M-1 central monitoring (database)', () => {
     const periods = (await adminClient().from('mon_periods').select('state, ended_at').eq('asset_id', router).order('started_at')).data!
     expect(periods.map((p) => p.state)).toEqual(['ok', 'not_ok', 'ok'])
     expect(periods.at(-1)!.ended_at).toBeNull()
+    // Fix round 1 (review finding 7): the devices behind it recorded that time as unknown BECAUSE OF A PARENT.
+    const child = (await adminClient().from('mon_periods').select('state').eq('asset_id', devices[0]).order('started_at')).data!.map((p) => p.state)
+    expect(child).toContain('suppressed')
+    // Fix round 1 (review finding 1): one incident for the whole episode, opened once and alerted once.
+    expect((await incidents(orgA)).filter((i) => i.root_asset_id !== router)).toEqual([])
   })
 
   it('availability is computed over known time and reports coverage, as the person', async () => {
@@ -149,7 +154,8 @@ describe('M-1 central monitoring (database)', () => {
     // An administrator WITHOUT admin.inventory.
     const plainAdmin = await createUser(orgA, 'admin')
     await grant(orgA, plainAdmin.id, 'it.monitoring.view', ORG_SCOPE)
-    expect(await setDependency(plainAdmin.client, devices[0], router)).toEqual({ ok: false, error: expect.stringMatching(/admin\.inventory/) })
+    // Fix round 1 (review finding 12): refused exactly like a device that does not exist (no existence oracle).
+    expect(await setDependency(plainAdmin.client, devices[0], router)).toEqual({ ok: false, error: 'Device not found.' })
     // Cross-organisation IDOR: B's administrator names A's devices and window.
     expect(await saveCheck(adminB.client, { assetId: devices[0], kind: 'reachability', enabled: true, intervalSec: 60, timeoutMs: 3000, freshnessSec: 300, openAfter: 3, closeAfter: 2, params: {} }))
       .toEqual({ ok: false, error: 'Device not found.' })
@@ -213,13 +219,16 @@ describe('M-1 central monitoring (database)', () => {
     expect(st.get(other)).toMatchObject({ display: 'maintenance', state: 'not_ok', maintenance_window_id: (win as { value: string }).value })
     let open = (await incidents(orgA)).filter((i) => i.status === 'open' && i.root_asset_id === other)
     expect(open).toEqual([expect.objectContaining({ alert: 'held', alerted_at: null, held_window_id: (win as { value: string }).value })])
-    // The window ends; still failing -> it alerts now.
+    // The window ends; still failing -> the end is recorded, fresh checks are forced, and it alerts on a failure taken after the end.
     await sleep(Math.max(0, now + 6_500 - Date.now()))
     await w.tick()
     open = (await incidents(orgA)).filter((i) => i.status === 'open' && i.root_asset_id === other)
-    expect(open).toEqual([expect.objectContaining({ alert: 'alerting' })])
+    expect(open[0].window_ended_at).not.toBeNull()
+    await tickUntil(w, async () => (await openFor(orgA, other))[0]?.alert === 'alerting', 4)
+    open = await openFor(orgA, other)
     expect(open[0].alerted_at).not.toBeNull()
     expect(open[0].released_at).not.toBeNull()
+    expect(Date.parse(open[0].alerted_at!)).toBeGreaterThanOrEqual(Date.parse(open[0].window_ended_at!))
     st = await deviceStates(orgA)
     expect(st.get(other)).toMatchObject({ display: 'not_ok', maintenance_window_id: null })
     net.down.clear()
@@ -244,6 +253,36 @@ describe('M-1 central monitoring (database)', () => {
     await w.tick()
     expect((await deviceStates(orgA)).get(other)!.display).toBe('ok')
     expect((await cancelWindow(admin.client, (win as { value: string }).value, null))).toEqual({ ok: false, error: 'This window is already over.' })
+  })
+
+  it('fix round 1 (review finding 3): a device repaired just before its window ends never alerts; its incident closes', async () => {
+    const net = new FakeNetwork()
+    const w = await centralWorker(orgA, net)
+    const ip = (await adminClient().from('assets').select('ip').eq('id', other).single()).data!.ip!
+    const now = Date.now()
+    const win = await createWindow(admin.client, { scopeKind: 'asset', scopeId: other, includeDependants: false, timezone: 'UTC', reason: 'reboot test', kind: 'once', startsAt: new Date(now - 60_000).toISOString(), endsAt: new Date(now + 5_000).toISOString() })
+    expect(win.ok).toBe(true)
+    net.down.add(ip)
+    for (let i = 0; i < 6; i++) await w.tick() // confirmed and backed off inside the window
+    const held = await openFor(orgA, other)
+    expect(held).toEqual([expect.objectContaining({ alert: 'held' })])
+    net.down.clear() // repaired
+    await sleep(Math.max(0, now + 5_500 - Date.now()))
+    await tickUntil(w, async () => (await openFor(orgA, other)).length === 0, 8)
+    const closed = (await incidents(orgA)).find((i) => i.id === held[0].id)!
+    expect(closed).toMatchObject({ status: 'closed', close_reason: 'recovered', alert: 'none', alerted_at: null })
+    expect(closed.window_ended_at).not.toBeNull()
+  })
+
+  it('fix round 1 (review finding 4): weekly windows across real daylight-saving changes (Europe/London, 2027), as the person', async () => {
+    const active = async (at: string, start = '10:00', minutes = 60, from = '2027-10-01', until = '2027-11-30') =>
+      (await rpcOf(admin.client)('mon_window_active', { p_kind: 'weekly', p_tz: 'Europe/London', p_starts: null, p_ends: null, p_weekdays: [7], p_start: start, p_minutes: minutes, p_from: from, p_until: until, p_at: at })).data
+    expect(await active('2027-10-24T09:30:00Z')).toBe(true) // 10:30 BST
+    expect(await active('2027-10-24T10:30:00Z')).toBe(false)
+    expect(await active('2027-10-31T10:30:00Z')).toBe(true) // 10:30 GMT after the change
+    expect(await active('2027-10-31T09:30:00Z')).toBe(false)
+    expect(await active('2027-03-28T03:15:00Z', '00:30', 180, '2027-03-01', '2027-04-30')).toBe(true) // spans the spring jump
+    expect(await active('2027-03-28T03:31:00Z', '00:30', 180, '2027-03-01', '2027-04-30')).toBe(false)
   })
 
   it('weekly windows are zone-explicit; bad input is refused', async () => {
@@ -276,6 +315,8 @@ describe('M-1 central monitoring (database)', () => {
   it('check settings are bounded by the database too (a direct call with junk is refused)', async () => {
     const call = (o: Record<string, unknown>) => rpcOf(admin.client)('mon_check_save', { p_asset: devices[0], p_kind: 'reachability', p_enabled: true, p_interval_sec: 60, p_timeout_ms: 3000, p_freshness_sec: 300, p_open_after: 3, p_close_after: 2, p_params: {}, ...o })
     expect((await call({ p_open_after: 50 })).error?.code).toBe('22023')
+    // Fix round 1 (review finding 2): freshness below twice the interval is refused (room for a backed-off run).
+    expect((await call({ p_interval_sec: 300, p_freshness_sec: 500 })).error?.code).toBe('22023')
     expect((await call({ p_params: { command: 'rm -rf' } })).error?.code).toBe('22023')
     expect((await call({ p_params: { port: 99999 } })).error?.code).toBe('22023')
     expect((await call({ p_kind: 'recording_health' })).error?.message).toMatch(/NVRs only/)

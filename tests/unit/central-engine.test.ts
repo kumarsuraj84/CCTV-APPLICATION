@@ -105,6 +105,10 @@ describe('M-1 state machine', () => {
     expect(configProblem('reachability', { ...base, intervalSec: 10 })).toMatch(/interval/)
     expect(configProblem('reachability', { ...base, timeoutMs: 60_000 })).toMatch(/timeout/)
     expect(configProblem('reachability', { ...base, freshnessSec: 30 })).toMatch(/freshness/)
+    // Fix round 1 (review finding 2): room for a backed-off run before the evidence turns stale.
+    expect(configProblem('reachability', { ...base, freshnessSec: 119 })).toMatch(/twice the interval/)
+    expect(configProblem('reachability', { ...base, freshnessSec: 120 })).toBeNull()
+    for (const [k, d] of Object.entries(DEFAULTS)) expect(configProblem(k, { ...d }), k).toBeNull()
     expect(configProblem('reachability', { ...base, params: { port: 70000 } })).toMatch(/port/)
     expect(configProblem('reachability', { ...base, params: { command: 1 } })).toMatch(/not a setting/)
     expect(configProblem('nope', base)).toMatch(/Unknown/)
@@ -175,10 +179,13 @@ describe('M-1 check runners (fakes only; nothing real is contacted)', () => {
 
 // ── Correlation ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 type Dev = { id: string; loc?: string; parents?: string[]; uplink?: string | null; cams?: number }
-const device = (d: Dev): DeviceInfo => ({ id: d.id, locationId: d.loc ?? 'L1', parents: d.parents ?? [], uplink: d.uplink ?? null, name: d.id.toUpperCase(), locationCode: 'L001', cameraCount: d.cams ?? 0 })
+// rootSince an hour ago: these static pictures are SETTLED states (the settle time itself is tested on its own below).
+const device = (d: Dev & { rootSince?: string | null }): DeviceInfo => ({ id: d.id, locationId: d.loc ?? 'L1', parents: d.parents ?? [], uplink: d.uplink ?? null, name: d.id.toUpperCase(), locationCode: 'L001', cameraCount: d.cams ?? 0, rootSince: d.rootSince === undefined ? at(-3600) : d.rootSince })
 const reachRow = (id: string, state: 'ok' | 'not_ok' | 'unknown', evSec = 0): { cfg: CheckConfig; row: CheckStateRow } => {
   const c = cfg('reachability', { id: `r-${id}`, assetId: id })
-  return { cfg: c, row: { ...freshState(c.id), state, evidenceAt: state === 'unknown' ? null : at(evSec), reason: state } }
+  // The last result agrees with the state (a NOT OK is being seen failing now); the state was reached an hour ago.
+  return { cfg: c, row: { ...freshState(c.id), state, evidenceAt: state === 'unknown' ? null : at(evSec), reason: state, stateSince: state === 'unknown' ? null : at(-3600),
+    lastOutcome: state === 'unknown' ? null : state === 'ok' ? 'pass' : 'fail', lastRunAt: state === 'unknown' ? null : at(evSec), consecutiveFail: state === 'not_ok' ? 3 : 0 } }
 }
 const evalAt = (devices: Dev[], states: Record<string, 'ok' | 'not_ok' | 'unknown'>, o: { incidents?: OpenIncident[]; maintenance?: { assetId: string; windowId: string; includeDependants: boolean }[]; extra?: { cfg: CheckConfig; row: CheckStateRow }[] } = {}) =>
   evaluate({ now: T0 + 10_000, devices: devices.map(device), checks: [...Object.entries(states).map(([id, s]) => reachRow(id, s)), ...(o.extra ?? [])], maintenance: o.maintenance ?? [], openIncidents: o.incidents ?? [] })
@@ -248,7 +255,7 @@ describe('M-1 correlation', () => {
     expect(e.roots.sort()).toEqual(['d', 'p2'])
   })
   it('a parent whose only problem is a full disk does not explain its children (only a host that does not answer does)', () => {
-    const disk = { cfg: cfg('disk_free', { id: 'df', assetId: 'r' }), row: { ...freshState('df'), state: 'not_ok' as const, evidenceAt: at(0), reason: 'C: 2% free' } }
+    const disk = { cfg: cfg('disk_free', { id: 'df', assetId: 'r' }), row: { ...freshState('df'), state: 'not_ok' as const, evidenceAt: at(0), reason: 'C: 2% free', lastOutcome: 'fail' as const, lastRunAt: at(0) } }
     const e = evalAt([{ id: 'r' }, { id: 'a', parents: ['r'] }], { r: 'ok', a: 'not_ok' }, { extra: [disk] })
     expect(e.roots.sort()).toEqual(['a', 'r'])
     expect(e.devices.get('a')!.suppressedBy).toBeNull()
@@ -269,7 +276,7 @@ describe('M-1 correlation', () => {
     const same = evalAt(devs, { r: 'not_ok', a: 'not_ok' })
     const t = same.incidents.open[0].title
     const again = evalAt(devs, { r: 'not_ok', a: 'not_ok' }, { incidents: [{ ...inc('i1', 'r', 1), title: t }] })
-    expect(again.incidents).toEqual({ open: [], update: [], release: [], close: [] })
+    expect(again.incidents).toEqual({ open: [], update: [], release: [], windowEnded: [], close: [] })
     const merged = evalAt(devs, { r: 'not_ok', a: 'not_ok' }, { incidents: [inc('ia', 'a')] })
     expect(merged.incidents.open.map((o) => o.rootAssetId)).toEqual(['r'])
     expect(merged.incidents.close).toEqual([{ id: 'ia', reason: 'merged', mergedIntoRoot: 'r' }])
@@ -290,7 +297,14 @@ describe('M-1 correlation', () => {
     expect(e.incidents.open).toEqual([expect.objectContaining({ rootAssetId: 'r', held: true, windowId: 'w1' })])
     const held: OpenIncident = { id: 'i1', rootAssetId: 'r', alert: 'held', affectedCount: 1, cameraCount: 0, title: e.incidents.open[0].title, cause: 'host' }
     expect(evalAt(devs, { r: 'not_ok', a: 'not_ok', x: 'ok' }, { maintenance: win, incidents: [held] }).incidents.release).toEqual([])
-    expect(evalAt(devs, { r: 'not_ok', a: 'not_ok', x: 'ok' }, { incidents: [held] }).incidents.release).toEqual([{ id: 'i1' }])
+    // Fix round 1 (review finding 3): the window is over -> marked and re-checked first, no release on the old result ...
+    const ended = evalAt(devs, { r: 'not_ok', a: 'not_ok', x: 'ok' }, { incidents: [held] })
+    expect(ended.incidents.release).toEqual([])
+    expect(ended.incidents.windowEnded).toEqual([{ id: 'i1' }])
+    expect(ended.recheck).toEqual(expect.arrayContaining(['r-r', 'r-a']))
+    // ... a failure taken before the end releases nothing; one taken after the end does.
+    expect(evalAt(devs, { r: 'not_ok', a: 'not_ok', x: 'ok' }, { incidents: [{ ...held, windowEndedAt: at(5) }] }).incidents.release).toEqual([])
+    expect(evalAt(devs, { r: 'not_ok', a: 'not_ok', x: 'ok' }, { incidents: [{ ...held, windowEndedAt: at(-60) }] }).incidents.release).toEqual([{ id: 'i1' }])
     // Recovered inside the window: closed (the database records it as never alerted).
     expect(evalAt(devs, { r: 'ok', a: 'ok', x: 'ok' }, { maintenance: win, incidents: [held] }).incidents.close).toEqual([{ id: 'i1', reason: 'recovered', mergedIntoRoot: null }])
     // Without "dependants" only the device itself.
@@ -367,5 +381,79 @@ describe('M-1 scheduling of a tick', () => {
     // Oldest A checks first.
     expect(due.filter((c) => c.location === 'A')[0].row.nextDueAt).toBe(at(-149))
     expect(selectDue(list, T0, { ...DEFAULT_LIMITS, maxChecksPerTick: 5 })).toHaveLength(5)
+  })
+})
+
+describe('M-1 fix round 1: correlation rules from the review', () => {
+  const row = (id: string, o: Partial<CheckStateRow>): { cfg: CheckConfig; row: CheckStateRow } => {
+    const c = cfg('reachability', { id: `r-${id}`, assetId: id })
+    return { cfg: c, row: { ...freshState(c.id), ...o } }
+  }
+  const failing = (sec = 0) => ({ state: 'not_ok' as const, evidenceAt: at(sec), stateSince: at(sec - 120), lastOutcome: 'fail' as const, lastRunAt: at(sec), consecutiveFail: 3, reason: 'no answer' })
+  const fine = (sec = 0) => ({ state: 'ok' as const, evidenceAt: at(sec), stateSince: at(-7200), lastOutcome: 'pass' as const, lastRunAt: at(sec), reason: 'answers' })
+  const ev = (checks: { cfg: CheckConfig; row: CheckStateRow }[], devices: DeviceInfo[], incidents: OpenIncident[] = []) =>
+    evaluate({ now: T0 + 10_000, devices, checks, maintenance: [], openIncidents: incidents })
+
+  it('finding 1: a child confirmed NOT OK while its parent is failing but not yet confirmed is held (UNKNOWN, waiting), not a root', () => {
+    const e = ev([row('p', { ...fine(-60), consecutiveFail: 1, lastOutcome: 'fail', lastRunAt: at(0) }), row('c', failing())], [device({ id: 'p' }), device({ id: 'c', parents: ['p'] })])
+    expect(e.devices.get('c')).toMatchObject({ state: 'unknown', cause: 'parent', suppressedBy: 'p', reason: expect.stringContaining('waiting') })
+    expect(e.roots).toEqual([])
+    expect(e.incidents.open).toEqual([])
+  })
+  it('finding 1: a new root with ancestors waits the settle time (rootSince is carried); without ancestors it opens at once', () => {
+    const devs = [device({ id: 'p' }), device({ id: 'c', parents: ['p'], rootSince: null })]
+    const first = ev([row('p', fine()), row('c', failing())], devs)
+    expect(first.incidents.open).toEqual([])
+    expect(first.devices.get('c')!.rootSince).toBe(new Date(T0 + 10_000).toISOString())
+    const later = evaluate({ now: T0 + 10_000 + 75_000, devices: [devs[0], { ...devs[1], rootSince: first.devices.get('c')!.rootSince }], checks: [row('p', fine(80)), row('c', failing(80))], maintenance: [], openIncidents: [] })
+    expect(later.incidents.open.map((o) => o.rootAssetId)).toEqual(['c'])
+    expect(ev([row('lone', failing())], [device({ id: 'lone', rootSince: null })]).incidents.open).toHaveLength(1)
+  })
+  it('finding 1: after a parent recovers, a child whose last result predates the recovery is held and re-checked at once', () => {
+    const p = row('p', { ...fine(), stateSince: at(0) })
+    const c = row('c', { ...failing(-30), nextDueAt: at(200) })
+    const e = ev([p, c], [device({ id: 'p' }), device({ id: 'c', parents: ['p'] })])
+    expect(e.devices.get('c')).toMatchObject({ state: 'unknown', cause: 'parent', reason: expect.stringContaining('Re-checking') })
+    expect(e.recheck).toEqual(['r-c'])
+    expect(e.roots).toEqual([])
+  })
+  it('finding 1: a NOT OK whose last result is a pass (recovering) opens nothing new', () => {
+    const e = ev([row('a', { ...failing(), lastOutcome: 'pass', consecutiveOk: 1 })], [device({ id: 'a' })])
+    expect(e.incidents.open).toEqual([])
+  })
+  it('finding 2: an incident whose root turned STALE stays open (no "recovered" on absence of evidence)', () => {
+    const stale = row('a', failing(-3600))
+    const e = ev([stale], [device({ id: 'a' })], [{ id: 'i1', rootAssetId: 'a', alert: 'alerting', affectedCount: 0, cameraCount: 0, title: 'x', cause: 'host' }])
+    expect(e.devices.get('a')!.state).toBe('stale')
+    expect(e.incidents.close).toEqual([])
+    expect(e.incidents.update[0].title).toMatch(/no current evidence/)
+  })
+  it('finding 2: back-off never waits past the freshness window', () => {
+    const rec = cfg('recording_health') // 300 s / 900 s
+    const down = { ...freshState('c'), state: 'not_ok' as const, evidenceAt: at(0), backoff: 2 }
+    for (const r of [0, 0.5, 0.999]) {
+      const s = schedule(rec, down, 'fail', T0, () => r)
+      expect(Date.parse(s.nextDueAt) - T0).toBeLessThanOrEqual(900_000 - 30_000 - 15_000)
+      expect(Date.parse(s.nextDueAt) - T0).toBeGreaterThanOrEqual(270_000)
+    }
+  })
+  it('finding 5: a device behind a down parent with its OWN problem (disk full) is not hidden: its own root', () => {
+    const disk = { cfg: cfg('disk_free', { id: 'df', assetId: 'c' }), row: { ...freshState('df'), state: 'not_ok' as const, evidenceAt: at(0), lastOutcome: 'fail' as const, lastRunAt: at(0), reason: 'C: 2% free' } }
+    const e = ev([row('p', failing()), row('c', fine()), disk], [device({ id: 'p' }), device({ id: 'c', parents: ['p'] })])
+    expect(e.devices.get('c')).toMatchObject({ state: 'not_ok', cause: 'check', suppressedBy: null })
+    expect(e.roots.sort()).toEqual(['c', 'p'])
+  })
+  it('finding 7: a suppressed device records its period as "suppressed" (unknown because of a parent)', () => {
+    const e = ev([row('p', failing()), row('c', failing())], [device({ id: 'p' }), device({ id: 'c', parents: ['p'] })])
+    expect(e.devices.get('c')!.period).toBe('suppressed')
+    expect(e.devices.get('p')!.period).toBe('not_ok')
+  })
+  it('finding 11: an agent that is no longer enrolled drops the state of its checks at once (UNKNOWN), not after the freshness window', async () => {
+    const c = cfg('disk_free')
+    const okRow = { ...freshState(c.id), state: 'ok' as const, evidenceAt: at(0), reason: 'fine' }
+    const r = await runCheck({ cfg: c, assetType: 'windows_pc', ip: null, tcpPort: null, agent: null }, { tcp: async () => ({ ok: true }), icmp: async () => ({ ok: true }), cert: async () => ({ ok: false }), recording: notProvidedRecordingHealth }, T0)
+    expect(r.reset).toBe(true)
+    const after = applyRun(okRow, c, { checkId: c.id, at: at(60), outcome: r.outcome, detail: r.detail, durationMs: 1, reset: r.reset })
+    expect(after).toMatchObject({ state: 'unknown', evidenceAt: null })
   })
 })

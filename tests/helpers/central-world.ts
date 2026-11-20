@@ -98,11 +98,14 @@ let worldClock = Date.now()
  * A worker for one test organisation: its own test lease (never 'central'), the real monitor_worker database role, fake probes and a
  * clock the test moves (each tick() advances it by `stepSec`, default 61 s: a reachability check is due at every tick, as in real life).
  */
-export async function centralWorker(orgId: string, net: FakeNetwork, o: { stepSec?: number; limits?: CentralDeps['limits'] } = {}) {
+export async function centralWorker(orgId: string, net: FakeNetwork, o: { stepSec?: number; limits?: CentralDeps['limits']; seed?: number } = {}) {
+  // A seed gives production-like jitter (review finding 1); without one the jitter is zero (lock-step).
+  let seed = o.seed ?? 0
+  const rand = o.seed === undefined ? () => 0.5 : () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
   const lease = await takeTestLease(testLeaseName())
   const mw = serviceClient('monitor_worker')
   const deps: CentralDeps = {
-    rpc: rpcOf(mw), lease: { name: lease.name, token: () => lease.token }, probes: net.probes(), clock: () => worldClock, rand: () => 0.5, limits: o.limits,
+    rpc: rpcOf(mw), lease: { name: lease.name, token: () => lease.token }, probes: net.probes(), clock: () => worldClock, rand, limits: o.limits,
   }
   return {
     lease, deps,

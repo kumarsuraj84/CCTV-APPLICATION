@@ -51,7 +51,8 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     const all = [...routers, ...behind.flat()]
     expect(all).toHaveLength(5000)
     const net = new FakeNetwork()
-    const w = await centralWorker(org, net)
+    // Fix round 1 (review finding 1): real tick spacing (15 s) and production jitter (seeded), not lock-step.
+    const w = await centralWorker(org, net, { stepSec: 15, seed: 20261120 })
     const tickMs: number[] = []
     const timed = async () => {
       const t0 = performance.now()
@@ -61,7 +62,7 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     }
     // Warm-up: every check runs at least once (3,000 checks per tick at most, 100 per location per tick).
     let st = await deviceStates(org)
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 16; i++) {
       await timed()
       st = await deviceStates(org)
       if ([...st.values()].filter((d) => d.display === 'ok').length === 5000) break
@@ -73,7 +74,7 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     const ips = (await adminClient().from('assets').select('ip').eq('location_id', locations[0])).data!.map((a) => a.ip!)
     expect(ips).toHaveLength(200)
     for (const ip of ips) net.down.add(ip)
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       await timed()
       const open = (await incidents(org)).filter((x) => x.status === 'open')
       st = await deviceStates(org)
@@ -101,6 +102,19 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     const t2 = performance.now()
     expect((await listIncidents(admin.client)).open).toHaveLength(1)
     const incidentsMs = performance.now() - t2
+
+    // The WAN comes back: the uplink recovers, the devices behind it are re-checked at once, nothing new opens.
+    net.down.clear()
+    for (let i = 0; i < 60; i++) {
+      await timed()
+      st = await deviceStates(org)
+      if ([...st.values()].every((d) => d.display === 'ok')) break
+    }
+    expect([...st.values()].filter((d) => d.display !== 'ok')).toEqual([])
+    // ONE incident for the whole outage, onset and recovery, opened once, alerted once, closed as recovered.
+    const ever = await incidents(org)
+    expect(ever).toHaveLength(1)
+    expect(ever[0]).toMatchObject({ root_asset_id: routers[0], status: 'closed', close_reason: 'recovered', alert: 'alerting' })
 
     const report = {
       devices: all.length, locations: 200, ticks: tickMs.length, tick_p50_ms: Math.round(pct(tickMs, 50)), tick_p95_ms: Math.round(pct(tickMs, 95)),
