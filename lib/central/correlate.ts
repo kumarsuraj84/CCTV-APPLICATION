@@ -263,9 +263,10 @@ export const SETTLE_TICK_MS = 15_000
 /** The settle wait is never longer than this (plus one tick), whatever the ancestors' intervals (review N-4). */
 export const SETTLE_CAP_MS = 120_000
 /**
- * Round 3 (review P-2), the common-cause rule: when at least COMMON_MIN of the watched devices behind a parent, and at least
- * COMMON_RATIO of them, failed a reachability or agent check within the hold limit, they share one cause: the topmost such parent is the
- * root of every one of them that is not OK, whatever the parent's own check says (down, flapping, lossy, unrunnable or even OK).
+ * Round 3 (review P-2), the common-cause rule: when at least COMMON_MIN of the units directly behind a parent (each direct child, or its
+ * whole subtree when it is a parent itself), and at least COMMON_RATIO of them, failed a reachability or agent check within the hold limit
+ * (or are a common cause themselves), they share one cause: the topmost such parent is the root of every device behind it that is not OK,
+ * whatever the parent's own check says (down, flapping, lossy, unrunnable or even OK).
  */
 export const COMMON_MIN = 3
 export const COMMON_RATIO = 0.5
@@ -392,16 +393,29 @@ export function evaluate(input: EvaluationInput): Evaluation {
   }
   const watched = (x: string) => (checksOf.get(x) ?? []).some((c) => watchedKind(c.cfg.kind))
   const failedRecently = (x: string) => { const tf = lastFail.get(x); return tf !== undefined && now - tf <= policy.holdLimitMs }
+  // Counted in units, bottom-up: each direct child of p is ONE unit (the child itself, or its whole subtree when the child is a parent).
+  // A unit is troubled when the device failed recently, or when its own subtree is a common cause. So a failure concentrated under one
+  // switch makes that switch the common cause, never the uplink above it (a switch with 20 devices is one unit of the uplink).
   const commonCause = new Set<string>()
-  for (const p of children.keys()) {
-    if (!byId.has(p)) continue
-    // Counted in independent units: a device already explained by a DOWN device below p is that device's failure, not another one.
-    const under = new Set(descendants(p))
-    const behind = [...under].filter(watched).filter((x) => !anc(x).some((a) => under.has(a) && down(a)))
-    const n = behind.filter(failedRecently).length
-    if (n >= COMMON_MIN && n >= COMMON_RATIO * behind.length) commonCause.add(p)
+  const ccMemo = new Map<string, boolean>()
+  const hasWatched = new Map<string, boolean>()
+  const unitWatched = (x: string): boolean => {
+    if (hasWatched.has(x)) return hasWatched.get(x)!
+    hasWatched.set(x, false)
+    const v = watched(x) || (children.get(x) ?? []).some(unitWatched)
+    hasWatched.set(x, v)
+    return v
   }
-
+  const isCommonCause = (p: string): boolean => {
+    if (ccMemo.has(p)) return ccMemo.get(p)!
+    ccMemo.set(p, false) // the topology is acyclic; this only guards a malformed input
+    const units = [...new Set(children.get(p) ?? [])].filter((c) => byId.has(c) && unitWatched(c))
+    const troubled = units.filter((c) => failedRecently(c) || ((children.get(c) ?? []).length > 0 && isCommonCause(c))).length
+    const v = troubled >= COMMON_MIN && troubled >= COMMON_RATIO * units.length
+    ccMemo.set(p, v)
+    return v
+  }
+  for (const p of children.keys()) if (byId.has(p) && isCommonCause(p)) commonCause.add(p)
   const devices = new Map<string, DeviceEval>()
   for (const d of [...input.devices].sort((a, b) => a.id.localeCompare(b.id))) {
     const o = own.get(d.id)!
