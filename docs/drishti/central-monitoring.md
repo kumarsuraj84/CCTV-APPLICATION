@@ -55,64 +55,93 @@ The read side decides too: `mon_dashboard` turns an OK / NOT OK whose `fresh_unt
 - pass: unknown -> OK at once; NOT OK -> OK after `close_after` passes in a row; OK stays OK.
 - fail: OK or UNKNOWN -> NOT OK after `open_after` failures in a row; until then the state is kept and the reason says "1 of 3 failures".
 - error (the check could not run): no evidence either way; state and counters unchanged; a never-checked check stays UNKNOWN with the reason.
+  Exception (review finding 11): when the source of the evidence is gone (no enrolled agent any more) the state is dropped to UNKNOWN at once.
 - The evidence time moves only with a result that agrees with the resulting state, so a state kept while the opposite results are counted
   ages and turns STALE if that lasts longer than the freshness window.
 - Flapping is suppressed by the hysteresis (`open_after`, `close_after`: 1 to 10 each, per check).
 - Scheduling: next run after the interval with a jitter of up to 10 % either way; back-off (x2, x4 at most) only once a NOT OK is confirmed
-  or while the check cannot run, reset by a pass (the failures that open a NOT OK are counted at the normal pace).
+  or while the check cannot run, reset by a pass (the failures that open a NOT OK are counted at the normal pace). Review finding 2: a
+  backed-off run is never later than its evidence + freshness - one interval's jitter - one tick, so a continuing failure never turns
+  STALE between runs.
 
-Bounds (code and database): interval 30 s to 24 h; timeout 0.5 to 30 s and shorter than the interval; freshness 60 s to 7 days and at
-least the interval; parameters only those of the kind, integers within their bounds (`PARAM_BOUNDS`).
+Bounds (code and database, migration 0062): interval 30 s to 24 h; timeout 0.5 to 30 s and shorter than the interval; freshness 60 s to 7
+days and **at least twice the interval**; parameters only those of the kind, integers within their bounds (`PARAM_BOUNDS`).
 
 ## 4. Correlation rules (`lib/central/correlate.ts`)
+
+The rules take real timing into account (review finding 1): checks of a parent and of the devices behind it run independently, with jitter,
+so in any one tick some children may already be confirmed NOT OK while their parent is still counting its failures, or (at recovery) the
+parent may be OK again while its children are still backed off. No alerting decision is taken from such a partial view.
 
 1. **Topology.** Parents = explicit network dependencies; a device without one depends on its location's uplink (not the uplink itself).
    Edges that would close a cycle are refused: explicit ones by the database (`asset_dependencies_no_cycle`, and `mon_dependency_set`
    follows uplinks too), implicit ones by the engine (dropped and logged as `central_topology_issues`). Order never matters (ids sorted).
-2. **Down.** A device is DOWN when its own state is NOT OK with cause host. A parent whose only problem is a full disk or a silent agent
-   explains nothing about its children.
-3. **Suppressed by parent.** A device that is not OK by its own evidence and has a DOWN ancestor (any level, any parent: a shared or a
-   second parent counts) is UNKNOWN with cause parent, `suppressed_by` = the root (the topmost DOWN device of that chain), `suppressed_via`
-   = the nearest DOWN parent. A device whose own checks pass stays OK under a down parent (its evidence says it answers).
-4. **One incident per root cause.** Roots are the devices left NOT OK and not suppressed. Each has exactly one open incident (a unique index
-   in the database too) with the number of devices it explains (and the cameras of NVRs among them). When a parent fails after its child,
-   the child's incident closes as `merged` into the parent's. A recovered root closes `recovered`; a device that is no longer monitored
-   closes `removed`.
-5. **Location-wide outage.** All devices of a location behind its uplink failing = one incident (the uplink) and the rest UNKNOWN (parent):
-   unit test with 200 devices, and the 5,000-device performance test with a 200-device location.
+   Only `network` dependencies are evaluated; `power` and `recording` dependencies are recorded in the inventory but NOT evaluated.
+2. **Down.** A device is DOWN when its own state is NOT OK with cause host.
+3. **What a parent can explain.** A host or agent problem, or the absence of current evidence (UNKNOWN, STALE). A device's own check
+   failures (disk, restart, patch age, certificate, recording) are never hidden behind a parent (review finding 5): they stay their own roots.
+4. **Suppressed by parent.** A device with an explainable problem and a DOWN ancestor (any level, any parent) is UNKNOWN, cause parent,
+   `suppressed_by` = the root (the topmost DOWN device of that chain), `suppressed_via` = the nearest DOWN parent.
+5. **Held while a parent is in doubt.** If no ancestor is DOWN but one is IN DOUBT (its reachability is failing but not yet confirmed, its
+   last run could not complete, or it is STALE) the device is held as UNKNOWN (cause parent, "waiting for <parent>"). A stale parent
+   therefore never releases its children as roots (review finding 2).
+6. **Re-checked after a parent recovers.** If an ancestor's reachability turned OK after the device's last result (5 s margin), that result
+   was taken during the outage and decides nothing: the device is held and its checks are made due at once (`recheck`, applied by
+   `mon_worker_apply`). It becomes a root only if a result taken after the recovery fails.
+7. **Root candidates and settle time.** A candidate is NOT OK, not suppressed or held, and still seen failing (its last result a failure:
+   a NOT OK that is recovering opens nothing). A candidate whose problem a parent could explain must stay a candidate for a settle time
+   (the longest reachability interval among its ancestors + one 15 s tick; `mon_device_state.root_since` carries it between ticks) before
+   its incident opens; a device with no ancestor (or a check failure of its own) opens at once.
+8. **One incident per root cause.** Each root has exactly one open incident (a unique index in the database too) with the number of devices
+   it explains (and the cameras of NVRs among them). Incidents close only on POSITIVE evidence (review finding 2): the root OK again
+   (`recovered`), the root now explained by a DOWN parent (`merged`), or the device no longer monitored (`removed`). A root that turns STALE
+   or UNKNOWN keeps its incident open, titled "no current evidence; last seen failing".
+9. **Location-wide outage.** Seeded simulations with production jitter at 15 s ticks over the real engine (`tests/unit/central-outage-sim.test.ts`:
+   40 seeds, a 200-device location cut for 30 minutes then restored; router-only; multi-level router -> switches -> devices; the reviewer's
+   own simulation) and the 5,000-device database test (jittered, 15 s ticks, onset AND recovery): exactly one incident ever opened, alerted
+   once, closed as recovered; none at the recovery.
 
-Release 1's camera correlation (a camera whose NVR is down is "Recorder not reachable", grouped under the NVR's outage) is unchanged; the
-NVR's incident here carries the number of cameras mapped to it.
+Cameras are not M-1 devices: the NVR -> camera correlation is Release 1 code, unchanged by M-1 (a camera whose NVR is down is "Recorder not
+reachable", grouped under the NVR's outage). An NVR's incident here only carries the number of cameras mapped to it.
 
 ## 5. Maintenance windows
 
 - Scope: a device (optionally with its dependants), a location, a cluster or a region ("group" of the brief: the existing hierarchy groups;
   camera groups are for cameras). Kind: one-off (at most 7 days) or weekly (weekdays, local start time, 1 to 1440 minutes, valid between
-  two local dates at most 366 days apart). The IANA time zone is stored; weekly windows are computed in it (`mon_window_active`,
-  daylight saving included; self-checked by the migration).
+  two local dates at most 366 days apart). The IANA time zone is stored; weekly windows are computed in it (`mon_window_active`). Daylight
+  saving: verified by migration 0062's self-check and an integration test with Europe/London across the March and October 2027 changes.
 - Created and ended early by an administrator with admin.inventory at the scope (as the person), with a fresh sign-in; audited
-  (`mon_window_created`, `mon_window_cancelled`). At most 500 open windows per organisation. They expire by themselves (`expires_at`).
+  (`mon_window_created`, `mon_window_cancelled`). With "dependants" every dependant must also be within the caller's admin.inventory scope
+  (review finding 6). At most 500 open windows per organisation. They expire by themselves (`expires_at`).
 - Inside a window a device shows MAINTENANCE; its state is still evaluated and recorded. A root cause opening inside a window opens HELD
-  (no alert). When the root is no longer inside a window (it ended or was ended early) it is re-evaluated at the next tick: still NOT OK ->
-  `alerting` (`alerted_at`, `released_at`); recovered meanwhile -> closed with alert `none` (it never alerted).
+  (no alert). When the window is over (ended or ended early) the incident records `window_ended_at`, the root and its dependants are
+  re-checked at once, and (review finding 3) it alerts (`alerted_at`, `released_at`) only on a FAILURE taken after the end; a repaired
+  device passes and its incident closes with alert `none` (it never alerted).
 
 ## 6. Availability
 
 `lib/central/availability.ts` from `mon_periods`, `mon_eval_gaps` and the current evaluation silence:
 availability = OK time / known time (OK + NOT OK); coverage = known time / (period - maintenance); unknown = UNKNOWN + STALE time, time in
 an evaluation gap, and time no period covers (before monitoring started). Maintenance time is reported on its own. Unknown is never counted
-as up; the screen shows availability, coverage and unknown side by side, per location and for everything the person can see.
+as up. Review finding 7: time a device was unknown BECAUSE OF A PARENT is recorded as its own period state (`suppressed`) and shown in its
+own column, so a location cut off from head office shows that time instead of a near-perfect availability; every switched-on device the
+person can see counts (one without history is unknown for the whole period), under the location it is at now.
 
 ## 7. Proactive checks and the worker
 
 - Own worker lease **`central`** (`lib/central/loop.ts`), separate from `monitor` and `fleet`; tick every 15 s; every database call is a
   fenced `mon_worker_*` function (`worker_fence`, SQLSTATE WL001 for a stale token). Prune hourly.
-- One tick per organisation (`runCentralOrg`): snapshot -> due checks -> state machine -> correlation -> one fenced write. Bounded:
-  32 network checks in flight, 4 per location, at most 100 started per location and 3,000 per organisation per tick (oldest due first;
-  the rest wait).
-- Real devices are contacted only for checks an administrator ENABLED (`mon_checks.enabled`, default off): the tick registers only those
-  endpoints with the target guard (`lib/security/targets.ts`), which refuses anything else. The real probes are the existing monitor's
-  (`lib/monitor/probes.ts`) and a TLS end-date reader (`lib/central/probes.ts`). Tests use fakes only.
+- One tick per organisation (`runCentralOrg`): snapshot -> due checks -> state machine -> correlation -> one fenced write (results, check
+  states, changed devices, incident changes, then the re-checks). Bounded: 32 network checks in flight, 4 per location, at most 100 started
+  per location and 3,000 per organisation per tick (oldest due first; the rest wait).
+- Ceiling (review finding 9): 100 per location per tick at 4 ticks a minute is 400 check runs per location per minute; a location with more
+  than about 400 checks at a 60 s interval cannot keep up and its states drift into STALE (honestly). Raise the interval or the cap for such
+  a location. 3,000 per organisation per tick is 12,000 runs a minute.
+- Real devices are contacted only for checks an administrator ENABLED (`mon_checks.enabled`, default off): the snapshot holds enabled checks
+  only, and only their endpoints are run. The target guard (`lib/security/targets.ts`) is NOT what restricts this (review finding 4): its
+  registrations are process-wide and the Release 1 monitor in the same process registers every enabled device; the guard still refuses
+  anything never registered and every special address. The real probes are the existing monitor's (`lib/monitor/probes.ts`) and a TLS
+  end-date reader (`lib/central/probes.ts`). Tests use fakes only.
 - No credential is used by any check, and no outside text reaches a result: details are fixed phrases and numbers (`safeDetail`); the
   recording-health hook accepts a code and numbers only (unit test with a password in every probe answer).
 - NVR recording health: `RecordingHealthProvider` / `RecordingHealthCode` (`recording`, `gaps`, `storage_error`, `not_recording`,
@@ -120,17 +149,18 @@ as up; the screen shows availability, coverage and unknown side by side, per loc
 
 ## 8. Budgets (asserted by `tests/integration/central-monitoring-perf.test.ts`)
 
-5,000 devices over 200 locations (one location of 200), fake probes, local stack on the build PC:
+5,000 devices over 200 locations (one location of 200), fake probes, production jitter (seeded), 15 s ticks, local stack on the build PC;
+the run covers warm-up, a 200-device location outage and its recovery:
 
-| Measure | Budget | Measured (2026-11-20) |
+| Measure | Budget | Measured (2026-11-20, fix round 1) |
 |---|---|---|
-| One evaluation tick (snapshot, checks, evaluation, fenced write), p95 | < 5 s | 553 ms (first run), 937 ms (regression run) |
-| One evaluation tick, max | < 10 s | 553 ms / 937 ms |
-| Dashboard query as a person (organisation-wide counts + first 200 rows; one location) | < 1 s | 35-36 ms p50, 38-39 ms max |
+| One evaluation tick (snapshot, checks, evaluation, fenced write), p95 | < 5 s | 888 ms (29 ticks) |
+| One evaluation tick, max | < 10 s | 965 ms |
+| Dashboard query as a person (organisation-wide counts + first 200 rows; one location) | < 1 s | 34 ms p50, 38 ms max |
 
-Retention (`mon_worker_prune`): results 7 days and the newest 300 per check; periods 90 days after they end; closed incidents 180 days;
-windows 90 days after they are over; evaluation gaps 90 days. Queries are capped: dashboard page 500 rows, incidents 500 open / 200 closed,
-windows 1,000.
+Retention (`mon_worker_prune`): results 7 days and the newest 300 per check (pruned through each check's own index, review finding 10);
+periods 90 days after they end; closed incidents 180 days; windows 90 days after they are over; evaluation gaps 90 days. Queries are capped:
+dashboard page 500 rows, incidents 500 open / 200 closed, windows 1,000.
 
 ## 9. Permissions
 
@@ -138,7 +168,8 @@ windows 1,000.
   location (`it_view_asset_ids`); windows by their scope (`mon_window_visible`). Camera rights give nothing. `mon_dashboard` and
   `mon_windows_list` are SECURITY INVOKER (row-level security decides).
 - Changes: `mon_check_save`, `mon_dependency_set`, `mon_window_create`, `mon_window_cancel` run as the person: administrative role, active,
-  own password; `admin.inventory` at the scope (`has_capability_for_user`, MFA as the session has it); a sign-in within the hour; audited.
+  own password; `admin.inventory` at the scope (`has_capability_for_user`, MFA as the session has it; a scope the caller may not change is
+  refused exactly like one that does not exist, review finding 12); a sign-in within the hour; audited.
   The Server Actions (`lib/actions/central.ts`) add the fresh sign-in guard `requireFreshMonitoring` and the administration rate limit.
 - Service roles: `monitor_worker` gets only `mon_worker_orgs / _snapshot / _apply / _prune` (no table); `app_web` and `agent_service`
   get nothing new; `mon_age_test` (tests, test organisations only) the service key only. `privilege_violations()` pins all of it.
@@ -153,9 +184,11 @@ builds no notification routing.
 
 Verified locally (fakes and synthetic data, test organisations only): the state machine, correlation, availability maths (unit); the
 database end to end with fake probes, permissions as people (camera-only, another location, non-administrator, administrator without
-admin.inventory, another organisation, stale sign-in), service-role refusals, fencing between two workers, maintenance hold and the
-end-of-window re-evaluation, early end, weekly zone arithmetic, cycle refusal through uplinks, retention, evaluation gaps (integration);
-5,000 devices (performance). The screens were type-checked, linted and built and their queries run as people in the tests.
+admin.inventory, another organisation, stale sign-in), service-role refusals, fencing between two workers, maintenance hold, the
+end-of-window re-check (alerts only on a failure after the end; a repaired device never alerts), early end, weekly zone arithmetic across
+real daylight-saving changes, cycle refusal through uplinks, retention, evaluation gaps (integration); seeded jitter simulations of outages
+at onset and recovery (unit); 5,000 devices with jitter, onset and recovery (performance). Not testable here: the dependants scope refusal
+of a window (finding 6) never triggers while admin.inventory can only be granted for the whole organisation. The screens were type-checked, linted and built and their queries run as people in the tests.
 
 NOT verified: real devices (no real NVR, PC, switch or AP was contacted; the real probes are the existing monitor's and a TLS reader), the
 loop inside the running worker process (the owner's worker was not restarted), the screens in a browser, real agent telemetry beyond E-1's
