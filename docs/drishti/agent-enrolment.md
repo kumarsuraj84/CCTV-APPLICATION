@@ -158,6 +158,17 @@ Process-scoped `RemoteSigned` runs these local, unsigned files (never a policy t
 four scripts with the organisation's Authenticode code-signing certificate (`Set-AuthenticodeSignature -TimestampServer ...`), distribute
 the signed files, and change the task's argument to `-ExecutionPolicy AllSigned`. Group Policy can then require signed scripts machine-wide.
 
+
+### 3.x F-1: fleet changes (agent 0.4.0)
+
+Agent 0.4.0 adds `Drishti.Agent.Fleet.ps1` and declares `X-Drishti-Features: branding,fleet`. The enrolment answer now carries the signer's
+public keys (`signing_keys`), which the installer stores in `C:\ProgramData\Drishti\Agent\fleet\keys.json` (SYSTEM and Administrators
+only); later keys arrive only as signed rotation messages. The check-in body carries a `fleet` part (keys held, unacknowledged reports) and
+the answer carries signed `commands` and a `fleet` part (acknowledgements, withdrawn commands, read-only requests, key messages). New
+folders under `fleet\` (`staging`, `journal`, `work`) are SYSTEM and Administrators only and are checked at every start like the others. An
+older server that refuses the `fleet` part gets the check-in once more without it. Everything about fleet changes:
+`docs/drishti/fleet-changes.md`. UNVERIFIED on a real PC.
+
 ## 4. Who may do what
 
 | Operation | Needs | Enforced |

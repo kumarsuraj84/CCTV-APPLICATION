@@ -1,0 +1,264 @@
+# Controlled fleet changes on Windows PCs (package F-1)
+
+**Status.** Server side, database, signer, worker driver, agent protocol, screens and the simulated computers are built and verified on
+the local stack (tests below). The Windows executor (`agent/windows/agent/Drishti.Agent.Fleet.ps1`) is checked by static rules, the
+PowerShell parser and its pure functions run in PowerShell 5.1 (signature verification with Windows CNG included); **nothing of it has run
+as SYSTEM on a real PC: every Windows runtime behaviour is UNVERIFIED** until the opt-in lab suite (`tests/windows-lab/fleet.lab.test.ts`)
+and the manual lab steps below have run on a lab PC. Nothing here is "production ready".
+
+## 1. What it does
+
+IT runs **approved, versioned actions** on enrolled Windows PCs: install / remove software (`.msi`, `.exe`), approved scripts (`.ps1`,
+`.cmd`), configuration deployment, read-only diagnostics, a **controlled restart** and **Windows Updates**. Each change is:
+
+1. taken from the **approved library** (immutable versions, SHA-256, author, a reviewer other than the author, declared parameters, run /
+   uninstall / detection definition);
+2. planned as a **rollout** (exact parameters checked against the schema, target computers with exclusions, maintenance window, canary,
+   batches, stop rules), whose immutable plan is hashed (`payload_hash`) and whose targets, exclusions, impact and risk form the
+   **approval subject**;
+3. **approved by people other than its authors** against that subject (every change one approver; high risk two, in sessions confirmed
+   with the authenticator app), each approval written to an append-only ledger **as the person** by the database;
+4. **signed per computer by a separate authority** (the signer service, ECDSA P-256) after the database re-checked it;
+5. delivered through the check-in, **verified by the agent before anything runs**, executed once under a journal, **verified by a
+   detection rule** (never by an exit code alone), reported, and **reconciled** from the journal after a crash or a lost answer.
+
+A device credential can never create, approve or sign anything: the agent's database role (`agent_service`) has exactly two fleet
+functions, both about its own jobs (tests: `tests/integration/fleet-e2e.test.ts` "who may do what").
+
+## 2. Parts
+
+| Part | Where | Role (database identity) |
+|---|---|---|
+| Durable job store | `lib/fleet/pg-store.ts` over migration `20261021000058_f1_fleet_changes.sql` | web app (`app_web`), worker (`monitor_worker`, fenced) |
+| Engine (unchanged, the single source of behaviour) | `lib/jobs/engine.ts`, configured in `lib/fleet/engine.ts` | — |
+| Library, rollouts, approvals (screens + actions) | `/admin/fleet`, `lib/fleet/admin.ts`, `lib/actions/admin/fleet.ts` | the person (`authenticated`) for every decision; `app_web` for the store |
+| Rollout driver | `lib/fleet/worker.ts`, `lib/fleet/loop.ts`, wired in `services/worker/index.ts` | `monitor_worker`, worker lease `fleet` |
+| Signer | `services/signer/index.ts`, `lib/fleet/signer-core.ts`, `lib/fleet/signer-http.ts`, `lib/fleet/signer-key.ts` | `fleet_signer` (its own role) |
+| Agent protocol | `lib/agent/service.ts` (check-in `fleet` part, `/api/agent/artifact`), `lib/fleet/agent-protocol.ts` | `agent_service` |
+| Windows executor | `agent/windows/agent/Drishti.Agent.Fleet.ps1` (+ wiring in `Drishti-Agent.ps1`, `Install-DrishtiAgent.ps1`) | the device credential |
+| Simulator | `lib/fleet/agent-sim.ts` (with `lib/agent/simulator.ts`) | — |
+| LAPS read path (interface + fake) | `lib/fleet/laps.ts` | — |
+
+## 3. Durable engine (brief decision 1)
+
+`PgJobStore` implements the engine's `JobStore` contract on new tables: `fleet_store_ns` (one engine namespace per organisation,
+`org:<id>`, with its event and rollout sequences), `fleet_rollouts` and `fleet_jobs` (the engine records as jsonb with their version),
+`fleet_slots` (counter slots), `fleet_engine_leases` (fencing leases), `fleet_events` (append-only; a trigger refuses updates; gapless
+sequence per namespace). `fleet_store_apply` is the atomic commit: it locks the namespace row (commits of one engine are serialised), checks
+the fence (lease token), the guards (versions read by the caller) and the record versions (compare-and-set), and only then writes records
+at version + 1, bumps slots and appends events — all in one transaction; any refusal writes nothing. On top of the engine's own rules the
+database enforces:
+
+- a **partial unique index**: never two active jobs (offered, acked, running, verifying, unknown, reconciling) for one computer;
+- a started rollout's **plan never changes**, a finished rollout **stays finished** (trigger `fleet_rollout_guard`);
+- every author of every version goes into **`fleet_rollout_authors`**, which only grows.
+
+**Contract tests.** `tests/integration/fleet-store-contract.test.ts` runs the engine's own suites (store, lifecycle, protocol, scenarios,
+review probes, and the property test with 6 random worlds) against the database store; the same files run against the in-memory store in
+the unit suite (`lib/jobs/testing.ts` `useStoreFactory`). Result: 154/154.
+
+**Driver: a worker tick, not the check-in** (decision recorded). The check-in runs as the agent's role, which must have no path to the
+store (it could otherwise write any record); the worker already holds a fenced lease, and deadlines (offer and run leases, reconcile
+backoff, verification deadline, approval window) must advance whether or not a computer checks in. The worker runs the fleet loop under its
+**own worker lease `fleet`** (separate from `monitor`); every fleet write of the worker carries that lease's fencing token
+(`fleet_worker_*` call `worker_fence`), and offers additionally carry the engine's own offering lease. One cycle (every 10 s): the agents'
+reports → engine; tick (only when the signer answers its health check) → sign each new offer; open read-only requests (reconcile for due
+unknown jobs, verify for jobs in verification, stop for a cancelled restart).
+
+Leases sized for agents that check in every 5 minutes (every 60 s while they have fleet work): offer 30 min, run 3 h (longest package
+timeout 2 h), reconcile 30 min with backoff 10 min doubling to 6 h, 6 automatic tries, verification deadline 2 h.
+
+## 4. Permissions and approvals (brief decision 7)
+
+| Action | Capability at every target computer's scope |
+|---|---|
+| Install / remove software | `it.software.manage` |
+| Approved script | `it.script.run` |
+| Controlled restart | `it.script.run` (no restart capability exists for computers; a restart is an approved operational action like a script; `wifi.device.reboot_upgrade` is Wi-Fi only) |
+| Configuration | `it.config.deploy` |
+| Windows Updates | `it.patch.manage` |
+| Diagnostics | `it.diagnostics` |
+
+`it.os.deploy` is not used. Camera rights give nothing here.
+
+- **Creating** a rollout: administrative role + the capability (Server Action guard `requireFreshFleet`, fresh sign-in); the computers are
+  decided **as the person** by `fleet_target_preview` (their grants at each computer's scope, MFA counted as the session has it); every
+  other computer is listed as excluded with the reason.
+- **Approving**: `fleet_approval_record` runs as the person (`auth.uid()`): administrative role, the capability on **every** target
+  computer, signed in within the last hour (the action's guard enforces the configured fresh window first), a session confirmed with the
+  authenticator app for **high** risk, never an author of any version (ledger), never twice, only the **current** subject. Rules: every
+  fleet change needs one such approver; high risk needs two. The engine then records the approval and checks the same four-eyes rules on its
+  record; once enough approvals count, the rollout is scheduled.
+- **Library**: an administrator holding the action's capability for the whole organisation adds a version; **another** such administrator
+  reviews it (as the person, fresh sign-in) before it can be used.
+- **Operating** (pause, resume, cancel, settle a job by hand): `fleet_may_operate` as the person.
+- **Audit** (`admin_audit_log`): library created / approved / rejected / archived; rollout created / approved / rejected / paused / resumed
+  / cancelled; job settled by hand; every **signature** (`fleet_command_signed`, with envelope hash, counter, key, approvers) and every
+  **refusal to sign** (`fleet_sign_refused`); every **execution result** a computer reported (`fleet_job_executed`).
+
+**Trust boundary (stated honestly).** The web app's role writes the engine store after the person checks, as every other action of the
+web app does. A compromised web app could forge engine records, but **cannot forge approvals** (they are written only by the person's own
+session) and **cannot sign**: the signer counts approvals from the ledger, never from the record (test "approvals forged into the engine
+record ... are refused").
+
+## 5. Library (brief decision 4)
+
+`fleet_artifacts` (+ `fleet_artifact_blobs`, at most 10 MB, read only by the database and the service key). A version is immutable but for
+its review / archive marks (trigger); a change is a new version. Definition (`lib/fleet/library.ts`, validated before it reaches the
+database and again by the signer and the agent):
+
+- `params_schema`: declared parameters only (string with length / enum / anchored pattern, integer with range, boolean). **No free-form
+  command line from a screen.** Every string value: letters, digits, space and `. _ : / \ @ = , + { } # -` only (no quote, no shell or
+  cmd.exe metacharacter), and never starting with `-` or `/` (a value never becomes a switch).
+- `run`: argument templates with `{param}` placeholders (same safe characters), timeout (30 s – 2 h), success and restart-pending exit codes.
+- `detection`: `msi_product` (product code, present, minimum version), `file_sha256`, `file_version`, `file_absent`, `registry_value`
+  (HKLM only), `service_state`, `boot_after_command` (restart), `no_missing_updates` (patching), or — for read-only diagnostics only —
+  `none` (the job then ends "accepted but not verified": never "verified" by an exit code).
+- the **rollback** item: another library family (an uninstall or restore) that is run as **its own approved rollout** (the rollout page
+  links a recovery rollout preset with the failed computers).
+- `risk` never below the action's minimum (scripts are high; diagnostics low; the rest medium).
+
+Upload discipline as for wallpapers: the declared size is checked before the file is read (10 MB; the page's body limit is 11 MB), the bytes
+must be what the name says (`.msi` OLE header, `.exe` MZ, scripts plain text), scripts with `Invoke-Expression`, encoded commands or
+`-ExecutionPolicy Bypass` are refused, the database re-checks the SHA-256, fresh sign-in. Built-in actions (restart, Windows Updates) have no
+package; their SHA-256 is the definition's. **Deviation**: packages are capped at 10 MB because they are stored in the database like the
+wallpapers; larger installers need an object store with the same hash and approval rules (not built).
+
+## 6. Signing authority (brief decision 2, D-9)
+
+The **signer** is its own Node process (`npm run signer`), with its own database role `fleet_signer` (EXECUTE on the five
+`fleet_signer_*` functions only, no table) and the **private key**, which never enters the web app, the worker, the agent's role, the
+database or the repository. It offers **one operation** to the worker on `127.0.0.1` behind the client token `SIGNER_SECRET`
+(constant-time compare, strict 4 KB body): sign the offer of job J with lease token T.
+
+For each request the database re-checks in `fleet_signer_prepare`: the job is **offered with this lease**, the rollout is running, **not
+before its start, not expired, not superseded** by a started newer rollout of the same key, the payload and per-target effective hash are
+consistent, the computer is enrolled, active and fleet-ready, the artifact version is **approved** (not archived) and is exactly the plan's
+(id, version, SHA-256, action), there is no rejection, and **enough approvals of the current subject exist in the ledger by people who
+never authored the rollout** (one, two at high risk — the higher of the rollout's and the artifact's risk). Then the signer re-computes in
+code the plan's payload hash, the approval subject, the definition hash, checks the parameters against the schema and that the maintenance
+window is open, builds the envelope **from the database's facts** and signs it; `fleet_signer_store` re-checks that the job is still offered
+with that lease and that the envelope names this job, computer, counter, key and payload, and stores it. Refusals are audited; a final
+refusal fails the job (nothing was delivered), a transient one leaves the offer to run out (unknown → reconcile, never a blind re-send).
+
+Keys: per organisation, `fleet_signing_keys` (active / retiring until a bound end / revoked). The first key of an organisation is
+published bare (the signer publishes to every organisation without a key at start and every 5 minutes); agents receive it in the
+**enrolment answer** (or their first fleet check-in) over the authenticated TLS channel. A new key is accepted by agents **only through a
+rotation message signed by the current key** that bounds the old key's acceptance (at most 30 days); a key is revoked by a message signed by
+**another** trusted key. Production key store: see `signer-runbook.md` (the Windows CNG store is the design; it is **not built**: production
+refuses a file key unless `DRISHTI_SIGNER_ALLOW_FILE_KEY=1` records the accepted risk).
+
+## 7. Command envelope (brief decision 3)
+
+Canonical JSON (`lib/jobs/canonical.ts`), signed as `"drishti.command.v1\n" + text` with ECDSA P-256 / SHA-256, IEEE P1363 signature,
+base64url. Transmitted **as that exact text**: the agent verifies the signature over the bytes it received and only then parses them (no
+canonicalisation in PowerShell). Fields: `command_id`, `org_id`, `device_id`, `job_id`, `rollout_id`, `idempotency_key` (job id + payload
+hash), `attempt`, `action`, `artifact` {id, family, immutable version, SHA-256, size, package type, file name}, the library `definition`
+and its hash, the exact `params`, `policy_version`, `payload_hash`, `effective_hash`, `approval` {subject, approver ids, approval ids},
+`not_before` / `not_after` (the action's own validity, the plan's end and the end of the open maintenance window — UTC instants, so the
+agent needs no time-zone rules), `issued_at`, `nonce`, per-device `counter`, `key_id`.
+
+The agent refuses (and reports the reason): unknown, revoked or retired key; bad signature; malformed; **wrong device**; not yet;
+**expired**; **replayed** (a seen command id; a re-delivery of a command it already handled is answered from the journal, never run
+twice); a counter at or below its **replay floor** (seen ids are forgotten after expiry, raising the floor, so an old command can never come
+back); an artifact hash not in the library's form; parameters that do not satisfy the declared schema; and, after the download, an
+**artifact whose SHA-256 differs** (`artifact_hash_mismatch`).
+
+## 8. Agent executor (brief decision 5)
+
+Agent 0.4.0 declares `X-Drishti-Features: branding,fleet`. The check-in body carries `fleet` = {has_keys, key_ids, up to 50 unacknowledged
+reports}; the answer carries `commands` (signed envelopes of jobs still offered, not past their end) and `fleet` = {acked, withdrawn,
+requests, keys (bootstrap only), key_messages}. Like the W-1 report, `fleet` is checked entry by entry and never fails a check-in; an older
+server that refuses the field is retried once without it (the reports stay on the PC until acknowledged). While a computer has fleet work
+it checks in every 60 s.
+
+Per command (Drishti.Agent.Fleet.ps1): verify (above) → queue (state.json) → before running, re-check its end and the server's
+**withdrawn** list (cancelled / superseded / expired) and stop requests → stage: download through `/api/agent/artifact` (only the package of
+one of the computer's own live commands; 404 otherwise), check SHA-256, keep it as `<sha256>.<type>` in `C:\ProgramData\Drishti\Agent\fleet\staging`
+(SYSTEM and Administrators only; never a user-writable path) → **journal the intent** (with the envelope and attempt) **before acting** →
+acknowledge and "started" → execute with a timeout, output to files in the private work folder, read back as a 4 KB tail and scrubbed →
+journal the outcome → **verify with the detection rule** → report (`report_id` per report; the server stores each once per computer).
+
+- msi `msiexec.exe /i|/x <staged> <args>`; exe `<staged> <args>`; ps1 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned
+  -File <staged> <args>`; cmd `cmd.exe /d /c <staged> <args>`. Never `Invoke-Expression`, never an encoded command, never
+  `-ExecutionPolicy Bypass`. A package past its timeout is ended with its children (`taskkill /T /F`) and reported **unknown** (verified
+  later, never assumed).
+- **Controlled restart**: `shutdown.exe /r /t <delay> /c "<message>"` with a delay of at least 5 minutes (or the library's / the parameter's
+  larger warning), which must end before the signed end; signed-in users see Windows' own warning; the administrator's cancel sends a stop
+  request and the agent runs `shutdown.exe /a`. Never an immediate restart. Verified after boot (`boot_after_command`).
+- **Windows Updates** through the Windows Update Agent API (`Microsoft.Update.Session`: search, download, install the chosen classes);
+  updates that need a licence acceptance are left out with a reason; the result code and **pending restart** are reported; this action
+  never restarts (a restart is its own approved rollout).
+- **Reconciliation**: on the server's reconcile request the journal answers — a recorded outcome as recorded; an **intent without an
+  outcome** (a crash or power loss mid-action) by the **detection rule** (match: applied; mismatch: not applied, and the entry is marked so
+  that only a LATER attempt may run; otherwise unknown → a person decides). Nothing is ever re-run blindly (tests: "a crash after the intent
+  record ...", "a lost result after the change ran ...").
+- No user sign-in secret is asked for or handled, no local administrator account is enabled or changed, antivirus settings are never
+  touched (static rules in `tests/unit/fleet-ps.test.ts`).
+
+## 9. Rollout controls (brief decision 6)
+
+From the engine (now durable): zone-explicit maintenance windows (daily in a named IANA zone, or an absolute period), canary (first N or
+per location) with soak, bounded batches with an overall and a per-location cap (counted across rollouts), "unknown blocks the location",
+pause / resume / cancel (cancel writes the rollout first so no offer can land after it; waiting jobs cancelled; in-flight jobs get a stop
+request), failure-stop thresholds (count, percentage, in a row, since the last human decision), post-action verification, supersession of
+queued jobs by a started newer rollout of the same library item, expiry. Recovery: the rollback item as its own approved rollout.
+
+## 10. Screens
+
+`/admin/fleet` (menu "Fleet changes" under Device Monitoring, for holders of a fleet capability): rollouts (unfinished first) and the
+library (add a version: action, package, risk, rollback item, definition JSON; archive). `/admin/fleet/artifacts/[id]`: the version, its
+hashes, declared parameters, how it runs and is verified; review (approve / reject) for another administrator. `/admin/fleet/rollouts/new`:
+the wizard (approved version, parameters generated from the schema, computers by location / cluster / region / single / organisation,
+when and the window, canary / batches / stop rules, risk) with a **preview** of the plan as it will be approved, the included and excluded
+computers with reasons and the impact; "Create and ask for approval" only after a preview. `/admin/fleet/rollouts/[id]`: counts per
+state, pause reason, controls, the approval panel (subject shown; impact acknowledgement), what was approved (hashes, window, spread, the
+**redacted parameter diff** against the previous rollout of the same item), the approval ledger, per-computer state and verification with
+"settle by hand", exclusions, recovery link, events. Endpoint detail: "Fleet changes on this computer" and "Fleet ready". Offline notice in
+the forms; the app's loading and error boundaries apply. The screens were type-checked, linted and built; their queries run as people in
+the integration tests; **they were not opened in a browser** (no visual check at desktop or phone width).
+
+## 11. LAPS (RM-13 / RM-14)
+
+`lib/fleet/laps.ts`: the eligible-domain **read path as an adapter interface** with a fake and an honest "not configured" production
+adapter. Eligibility: domain / Entra / hybrid joined, Windows build with Windows LAPS, policy seen. **Workgroup computers have no directory:
+their local administrator secret needs a separate design that does not exist yet.** No real directory reader (Graph
+`deviceLocalCredentials`, LDAP `msLAPS-Password` decryption), no read screen, no credentials for it are built. Drishti never generates,
+rotates or stores a local administrator secret and has **no "enable local administrator" action** (the library has no such action type;
+the static rules refuse local-account commands in the agent).
+
+## 12. Tests
+
+- `tests/integration/fleet-e2e.test.ts` (14): the happy path (library → review → rollout → approval → canary → batches; signed, verified,
+  executed once, events consistent, audit); who may do what (device and signer roles cannot create / approve / sign; people never read
+  commands, bytes, requests or reports; `privilege_violations()` empty); four-eyes, camera rights, location scope, stale subject; high risk
+  needs MFA; forged approvals refused by the signer; tampered / wrong device / expired / unknown key / replay / counter / foreign download;
+  crash after intent and lost result (reconciled, executed once); cancel with a command waiting on the PC; offline return past the end;
+  canary failure stop and partial failure with redacted output; pause / resume; supersession; two workers with fencing; key rotation and
+  revocation.
+- `tests/integration/fleet-store-contract.test.ts` (154): the engine suites against the database store.
+- `tests/integration/fleet-perf.test.ts`: one rollout to 500 simulated computers (numbers in the F-1 report and the evidence log).
+- `tests/unit/fleet-core.test.ts`, `tests/unit/fleet-ps.test.ts`: library rules, envelope and key messages, sanitiser, signer interface and
+  key store, environment, LAPS; the PowerShell executor's static rules and pure functions (CNG signature verification with Node-made
+  signatures, envelope checks, parameters and arguments, journal and reconcile decisions, restart plan, redaction, key messages).
+- `tests/windows-lab/fleet.lab.test.ts` (opt-in, **not run**).
+
+## 13. Lab validation (to do on a lab PC; UNVERIFIED until recorded here)
+
+1. Install agent 0.4.0 on a lab PC (domain-joined and workgroup), confirm "Fleet ready" on its endpoint page.
+2. Run `DRISHTI_WINDOWS_LAB=1 npm run test:windows-lab` (fleet folders' ACLs, a harmless signed script end to end on the PC, journal
+   idempotency); with `DRISHTI_WINDOWS_LAB_RESTART=1` the restart warning and abort; with `DRISHTI_WINDOWS_LAB_WU=1` the update search.
+3. A lab `.msi` rollout from a dev server with a dev signer: install, detection verified, uninstall rollback rollout.
+4. Power off the PC right after "started": after boot the job is reconciled, never re-run.
+5. A signed-in user sees the restart warning; cancel the rollout; the restart is aborted.
+6. Windows Updates on a PC with missing updates: installed, pending restart reported, no restart.
+7. Defender / AMSI: note any detection of the agent's CNG verification or the RemoteSigned script runs.
+
+## 14. Known limits
+
+- Packages at most 10 MB (database storage).
+- One signer process; its CNG key store is not built (file key in development).
+- The agent is single-threaded: a long package blocks its check-ins until it ends (bounded by the 2 h timeout and the 3 h run lease).
+- Delivery tokens (the offer's lease token, the reconcile / verification tokens) are kept raw in `fleet_commands` / `fleet_requests`,
+  readable only by the database, the worker's fenced functions and the service key; they never go to the device.
+- A rollout targets at most 5,000 computers.

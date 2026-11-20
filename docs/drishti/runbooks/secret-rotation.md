@@ -54,7 +54,9 @@ Rules that hold for every step below:
 | `VERIFIED_USER_SECRET` | signs the proxy's verified-user header (was the service key before P2-6) | web app | nothing visible: unsigned or old headers make the page check the session itself |
 | `GO2RTC_API_USERNAME` / `GO2RTC_API_PASSWORD` | go2rtc's API login (D-13; go2rtc's stream list holds NVR sources with passwords) | web app, gateway, go2rtc container | section 4 (order matters) |
 | `CRON_SECRET`, `WORKER_SECRET`, `SYSTEM_LOG_INGEST_SECRET` | reserved purposes of the first release (no endpoint uses them today) | — | `gen-secrets --rotate=NAME` |
-| `SIGNER_SECRET`, `AGENT_INGEST_SECRET`, `AUDIT_CHECKPOINT_SECRET` | reserved for D-9 command signing, agent check-ins and D-15 checkpoints | — (later packages) | the package that uses one adds its own steps here |
+| `SIGNER_SECRET` | F-1: the client token the worker presents to the signer service (`docs/drishti/signer-runbook.md`) | the signer and the worker | `node scripts/gen-secrets.mjs --rotate=SIGNER_SECRET`, put the same value in both env files, restart the signer, then the worker (fleet offers pause in between; nothing is lost) |
+| `SUPABASE_FLEET_SIGNER_KEY` | F-1: the signer service's database key (role `fleet_signer`) | the signer | `node scripts/gen-secrets.mjs --rotate=SUPABASE_FLEET_SIGNER_KEY`, restart the signer |
+| `AGENT_INGEST_SECRET`, `AUDIT_CHECKPOINT_SECRET` | reserved for agent check-ins and D-15 checkpoints | — (later packages) | the package that uses one adds its own steps here |
 | NVR passwords | in the Vault, written by the admin screens and the import (write-only) | `media_service`, `monitor_worker` through `recorder_credential_read` (logged in `vault_reads`) | change the password on the NVR, then save it on the NVR's page (or re-import); the worker uses it from its next round |
 
 Production requires every key above that a running process reads: without its own key no process starts — the worker and the gateway

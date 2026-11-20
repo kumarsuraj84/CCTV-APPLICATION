@@ -2,7 +2,9 @@
 
 Shared core for endpoint fleet changes (software, scripts, configuration, patches) and Wi-Fi configuration rollouts (DECISIONS W-3). It is a deterministic state-machine library in TypeScript with an injected persistence interface, an injected clock and id generator, and an in-memory store for tests. Later packages persist it in PostgreSQL (P7-1/P7-2, Wi-Fi rollout package) and drive it from the worker and the agent API.
 
-**Status: orchestration verified with fakes only.** No database, no agent, no screen, no real adapter exists yet. The fake adapter proves orchestration; it proves nothing about how a NETGEAR AP or a Windows PC behaves. Nothing in this package may be cited as real-device validation. Revised after the independent review (round 1); the changes are listed at the end.
+**F-1 (2026-11-20): the engine is now durable** for Windows fleet changes: `lib/fleet/pg-store.ts` implements `JobStore` on migration `20261021000058` (atomic commit with record compare-and-set, guards, counter slots, fencing leases, append-only events, a per-target unique index), the worker drives it under its lease `fleet`, and the engine suites in this document run against both stores (`tests/integration/fleet-store-contract.test.ts`). See `docs/drishti/fleet-changes.md`. The Wi-Fi adapters below are still fakes.
+
+**Status (P7-0): orchestration verified with fakes only.** No database, no agent, no screen, no real adapter exists yet. The fake adapter proves orchestration; it proves nothing about how a NETGEAR AP or a Windows PC behaves. Nothing in this package may be cited as real-device validation. Revised after the independent review (round 1); the changes are listed at the end.
 
 ## Files
 
