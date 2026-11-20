@@ -142,6 +142,7 @@ The spike (`docs/drishti/adr-service-roles.md`) showed that PostgREST on the pin
 | `media_service` (`SUPABASE_MEDIA_SERVICE_KEY`) | the video path of the web process (`createMediaClient`: open live, playback, fast playback; the NVR login of discovery and the connection test) | camera routes (SELECT on cameras, locations, mappings, recorders, assets), `media_session_create/open/still_valid/close`, `recorder_credential_read` for `live`/`playback`/`vod`/`export`/`discovery`/`connection_test`, the access audit rows of video |
 | `monitor_worker` (`SUPABASE_MONITOR_WORKER_KEY`) | worker | monitoring inputs (read), `recorder_credential_read` for `monitoring`, housekeeping prunes; P2-7: the lease functions and the fenced writes (`monitor_apply_results`, `monitor_heartbeat`, `monitor_record_gap`, `monitor_mark_round`, `monitor_run_started/progress/finished`, `monitor_save_camera_ips`); no direct table or column write |
 | `video_gateway` (`SUPABASE_VIDEO_GATEWAY_KEY`) | gateway | EXECUTE on `media_session_open` / `media_sessions_still_valid` / `media_session_close` only; no table (not even through the API description) |
+| `agent_service` (`SUPABASE_AGENT_SERVICE_KEY`) | the agent routes of the web process (`createAgentClient`: `/api/agent/enrol`, `/api/agent/checkin`; E-1, migration `20261021000053`) | EXECUTE on `agent_enrol`, `agent_authenticate`, `agent_checkin`, `agent_rotate` only; no table, column, sequence or other function (no approval, command or job table exists yet); NOBYPASSRLS. A device credential is checked inside those functions on every request (`docs/drishti/agent-enrolment.md`) |
 | `fleet_service` | Phase 7 | not created yet |
 | signer (separate Windows service) | D-9 | holds the command-signing key in CNG, signs only after its own database checks |
 
@@ -605,7 +606,7 @@ sequenceDiagram
   AG->>API: ack / result, then read back and verified (exit code is not proof)
 ```
 
-A compromised device key can report data but cannot create, approve or sign commands. The engine that drives offers, leases, reconciliation and verification is BUILT in memory (section 7.4); the agent, API, signer and database store are not.
+E-1 (Release 2) BUILT the first half with a simpler credential: a single-use hashed enrolment token, then a server-generated 256-bit device secret (hash stored, rotation with a 24-hour grace window, revocation at the next request) instead of a device key pair, check-ins with validated telemetry and the reserved, always empty `commands` (`docs/drishti/agent-enrolment.md`). A compromised device credential can report data but cannot create, approve or sign commands. The engine that drives offers, leases, reconciliation and verification is BUILT in memory (section 7.4); the agent, API, signer and database store are not.
 
 ### 6.10 Wi-Fi rollout (PLANNED; orchestration core BUILT with fakes)
 
