@@ -125,12 +125,22 @@ export async function availabilityByLocation(supabase: Client, o: { from: Date; 
   const now = (o.now ?? new Date()).getTime()
   const from = o.from.getTime()
   const to = o.to.getTime()
-  const periods = await fetchAll((a, b) => {
-    let q = supabase.from('mon_periods').select('asset_id, location_id, state, started_at, ended_at').lt('started_at', o.to.toISOString())
-      .or(`ended_at.is.null,ended_at.gt.${o.from.toISOString()}`).order('asset_id').order('started_at').order('id')
+  // Review finding 7: every switched-on device the person can see counts (one without any history is unknown for the whole period), and
+  // a device counts under the location it is at now (its periods are found by device, not by the location they were recorded at).
+  const assets = await fetchAll((a, b) => {
+    let q = supabase.from('assets').select('id, location_id').eq('enabled', true).order('id')
     if (o.locationId) q = q.eq('location_id', o.locationId)
     return q.range(a, b)
   })
+  const periodsQuery = (ids?: string[]) => fetchAll((a, b) => {
+    let q = supabase.from('mon_periods').select('asset_id, location_id, state, started_at, ended_at').lt('started_at', o.to.toISOString())
+      .or(`ended_at.is.null,ended_at.gt.${o.from.toISOString()}`).order('asset_id').order('started_at').order('id')
+    if (ids) q = q.in('asset_id', ids)
+    return q.range(a, b)
+  })
+  const periods = o.locationId
+    ? (await Promise.all(Array.from({ length: Math.ceil(assets.length / 200) }, (_, i) => periodsQuery(assets.slice(i * 200, i * 200 + 200).map((x) => x.id))))).flat()
+    : await periodsQuery()
   const [gapsRes, evalRes] = await Promise.all([
     supabase.from('mon_eval_gaps').select('gap_from, gap_to').gt('gap_to', o.from.toISOString()).lt('gap_from', o.to.toISOString()).limit(5000),
     supabase.from('mon_eval').select('last_evaluated_at').maybeSingle(),
@@ -140,12 +150,11 @@ export async function availabilityByLocation(supabase: Client, o: { from: Date; 
   // The evaluation not running right now: from its last run (plus the 3-minute grace) on is unknown too.
   const last = evalRes.data?.last_evaluated_at ? Date.parse(evalRes.data.last_evaluated_at) : null
   if (last !== null && now - last > 3 * 60_000) gaps.push({ from: last, to: now })
-  const byAsset = new Map<string, { loc: string | null; periods: Period[] }>()
+  const byAsset = new Map<string, { loc: string | null; periods: Period[] }>(assets.map((x) => [x.id, { loc: x.location_id, periods: [] }]))
   for (const p of periods) {
-    const e = byAsset.get(p.asset_id) ?? { loc: p.location_id, periods: [] }
-    e.periods.push({ state: p.state as DisplayState, from: Date.parse(p.started_at), to: p.ended_at ? Date.parse(p.ended_at) : null })
-    e.loc = p.location_id
-    byAsset.set(p.asset_id, e)
+    const e = byAsset.get(p.asset_id)
+    if (!e) continue // switched off now: not counted
+    e.periods.push({ state: p.state as Period['state'], from: Date.parse(p.started_at), to: p.ended_at ? Date.parse(p.ended_at) : null })
   }
   const perLoc = new Map<string | null, Availability[]>()
   for (const { loc, periods: list } of byAsset.values()) perLoc.set(loc, [...(perLoc.get(loc) ?? []), deviceAvailability(list, gaps, from, to, now)])

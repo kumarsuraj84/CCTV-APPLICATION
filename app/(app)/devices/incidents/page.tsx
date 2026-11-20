@@ -28,17 +28,27 @@ export default async function IncidentsPage() {
   } catch (e) {
     error = e instanceof Error ? e.message : 'Could not read the incidents.'
   }
+  // Review finding 8: an empty list means "nothing is NOT OK" only while central monitoring is evaluating.
+  const { data: evalRow } = await supabase.from('mon_eval').select('last_evaluated_at').maybeSingle()
+  const evaluatedAt = evalRow?.last_evaluated_at ?? null
+  const evaluationStale = !evaluatedAt || new Date().getTime() - Date.parse(evaluatedAt) > 3 * 60_000
   return (
     <div className="space-y-4">
       <PageHeader title="Incidents" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Incidents' }]}
         description="Open root causes of the devices you can see: one per cause, however many devices it affects. A failure inside a maintenance window is held and alerts only if it still fails when the window ends." />
+      <p className="text-xs text-muted-foreground">{evaluatedAt ? <>Last evaluated {formatDateTime(evaluatedAt)}.</> : 'Central monitoring has not evaluated yet (no check is enabled).'}</p>
+      {evaluatedAt && evaluationStale && (
+        <p role="status" className="rounded-lg border border-amber-500 bg-amber-50 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          Central monitoring has not evaluated for more than 3 minutes: this list is not current (is the worker running?).
+        </p>
+      )}
       {error && <p role="alert" className="rounded-lg border border-destructive bg-destructive-soft/40 p-3 text-sm text-destructive-strong">{error} Reload the page to try again.</p>}
       {data && (
         <>
           <section aria-labelledby="open-heading" className="space-y-2">
             <h2 id="open-heading" className="text-base font-semibold">Open ({data.open.length})</h2>
             {data.open.length === 0 ? (
-              <div className="rounded-xl border bg-card"><EmptyState icon={CircleCheck} title="No open incident" description="Nothing you can see is NOT OK right now." /></div>
+              <div className="rounded-xl border bg-card"><EmptyState icon={CircleCheck} title="No open incident" description={evaluationStale ? 'No incident is recorded, but the evaluation is not current: this says nothing about the devices now.' : 'Nothing you can see is NOT OK right now.'} /></div>
             ) : (
               <IncidentTable rows={data.open} open />
             )}

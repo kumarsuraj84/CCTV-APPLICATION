@@ -33,6 +33,11 @@ export function applyRun(prev: CheckStateRow, cfg: Pick<CheckConfig, 'openAfter'
     if (next.state !== state) next.stateSince = run.at
     next.state = state
   }
+  if (run.reset) {
+    // The source of the evidence is gone (an agent no longer enrolled): what it said before is no longer evidence of anything.
+    return { ...next, state: 'unknown', stateSince: prev.state === 'unknown' ? prev.stateSince : run.at, evidenceAt: null, consecutiveFail: 0, consecutiveOk: 0,
+      reason: `The check cannot run: ${run.detail}` }
+  }
   if (run.outcome === 'error') {
     next.reason = prev.state === 'unknown' ? `The check could not run: ${run.detail}` : `${stateWord(prev.state)} (last run could not complete: ${run.detail})`
     return next
@@ -93,14 +98,27 @@ export const MAX_BACKOFF = 2
 /** Jitter: the next run is moved by up to this share of the delay, either way, so checks of many devices do not run in lock-step. */
 export const JITTER = 0.1
 
+/** How much before its evidence turns stale a backed-off check runs again (one tick plus the jitter of one interval). */
+export const FRESHNESS_MARGIN_MS = 15_000
+
 /**
  * When the check runs next and its back-off step. `rand` returns [0, 1) (Math.random in the worker; a fixed sequence in tests).
  * Back-off only once a failure is confirmed (or the check cannot run): the failures that open a NOT OK are counted at the normal pace.
+ * Review finding 2: a backed-off check never waits past its own freshness window. It runs again before its evidence would turn STALE
+ * (evidence + freshness - one interval's jitter - one tick), and never sooner than its plain interval; the database requires
+ * freshness >= 2 x interval, so there is always room.
  */
-export function schedule(cfg: Pick<CheckConfig, 'intervalSec'>, after: CheckStateRow, outcome: Outcome, now: number, rand: () => number): { nextDueAt: string; backoff: number } {
+export function schedule(cfg: Pick<CheckConfig, 'intervalSec' | 'freshnessSec'>, after: CheckStateRow, outcome: Outcome, now: number, rand: () => number): { nextDueAt: string; backoff: number } {
   const backingOff = outcome === 'error' || (outcome === 'fail' && after.state === 'not_ok')
   const backoff = backingOff ? Math.min(MAX_BACKOFF, after.backoff + 1) : 0
-  const base = cfg.intervalSec * 1000 * 2 ** backoff
+  const interval = cfg.intervalSec * 1000
+  const base = interval * 2 ** backoff
   const jitter = (rand() * 2 - 1) * JITTER * base
-  return { nextDueAt: iso(now + Math.max(1000, Math.round(base + jitter))), backoff }
+  let due = now + Math.max(1000, Math.round(base + jitter))
+  const ev = ms(after.evidenceAt)
+  if (backoff > 0 && Number.isFinite(ev)) {
+    const deadline = ev + cfg.freshnessSec * 1000 - JITTER * interval - FRESHNESS_MARGIN_MS
+    due = Math.min(due, Math.max(deadline, now + Math.round(interval * (1 - JITTER))))
+  }
+  return { nextDueAt: iso(due), backoff }
 }

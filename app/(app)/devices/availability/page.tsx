@@ -35,7 +35,7 @@ export default async function AvailabilityPage({ searchParams }: { searchParams:
   return (
     <div className="space-y-4">
       <PageHeader title="Availability" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Availability' }]}
-        description="Availability counts only the time a device's state was known. Coverage says how much of the period that was; the rest is unknown, never counted as up." />
+        description="Availability counts only the time a device's state was known. Coverage says how much of the period that was; the rest is unknown, never counted as up. When a location is cut off, the devices behind its uplink are unknown because of a parent: that share has its own column." />
       <nav aria-label="Period" className="flex flex-wrap gap-3 text-sm">
         {(Object.keys(PERIODS) as PeriodKey[]).map((p) => (
           <Link key={p} href={`/devices/availability?period=${p}`} aria-current={p === key ? 'page' : undefined} className={p === key ? 'font-medium underline' : 'underline'}>{PERIODS[p].label}</Link>
@@ -51,7 +51,7 @@ export default async function AvailabilityPage({ searchParams }: { searchParams:
             <thead className="bg-muted text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-3 py-2">Location</th><th className="px-3 py-2 text-right">Devices</th><th className="px-3 py-2 text-right">Availability (known time)</th>
-                <th className="px-3 py-2 text-right">Coverage</th><th className="px-3 py-2 text-right">Unknown</th><th className="px-3 py-2 text-right">NOT OK time</th><th className="px-3 py-2 text-right">Maintenance</th>
+                <th className="px-3 py-2 text-right">Coverage</th><th className="px-3 py-2 text-right">Unknown</th><th className="px-3 py-2 text-right">of which: a parent down</th><th className="px-3 py-2 text-right">NOT OK time</th><th className="px-3 py-2 text-right">Maintenance</th>
               </tr>
             </thead>
             <tbody>
@@ -73,6 +73,7 @@ function Row({ label, devices, a, strong = false }: { label: string; devices: nu
       <td className="px-3 py-2 text-right tabular-nums">{formatPct(a.availabilityPct)}</td>
       <td className="px-3 py-2 text-right tabular-nums">{formatPct(a.coveragePct)}</td>
       <td className="px-3 py-2 text-right tabular-nums">{formatPct(a.unknownPct)}</td>
+      <td className="px-3 py-2 text-right tabular-nums">{formatPct(a.parentUnknownPct)}</td>
       <td className="px-3 py-2 text-right tabular-nums">{hours(a.notOkSec)}</td>
       <td className="px-3 py-2 text-right tabular-nums">{hours(a.maintenanceSec)}</td>
     </tr>

@@ -98,7 +98,7 @@ export type CheckStateRow = {
 }
 
 /** One run of one check. `evidenceAt`: when the data was taken (agent data carries its own collection time); default `at`. */
-export type CheckRun = { checkId: string; at: string; outcome: Outcome; detail: string; evidenceAt?: string | null; durationMs: number }
+export type CheckRun = { checkId: string; at: string; outcome: Outcome; detail: string; evidenceAt?: string | null; durationMs: number; reset?: boolean }
 
 export const freshState = (checkId: string): CheckStateRow => ({
   checkId, state: 'unknown', reason: 'Never checked.', evidenceAt: null, stateSince: null, consecutiveFail: 0, consecutiveOk: 0,
@@ -113,7 +113,8 @@ export function configProblem(kind: string, c: { intervalSec: number; timeoutMs:
   if (!within(c.timeoutMs, BOUNDS.timeoutMs)) return `The timeout must be ${BOUNDS.timeoutMs.min} to ${BOUNDS.timeoutMs.max} ms.`
   if (c.timeoutMs >= c.intervalSec * 1000) return 'The timeout must be shorter than the interval.'
   if (!within(c.freshnessSec, BOUNDS.freshnessSec)) return `The freshness window must be ${BOUNDS.freshnessSec.min} to ${BOUNDS.freshnessSec.max} seconds.`
-  if (c.freshnessSec < c.intervalSec) return 'The freshness window must be at least the interval.'
+  // Review finding 2: room for a backed-off run before the evidence turns stale (schedule() caps the back-off by the freshness window).
+  if (c.freshnessSec < 2 * c.intervalSec) return 'The freshness window must be at least twice the interval.'
   if (!within(c.openAfter, BOUNDS.openAfter)) return 'Failures to open must be 1 to 10.'
   if (!within(c.closeAfter, BOUNDS.closeAfter)) return 'Successes to close must be 1 to 10.'
   const allowed = PARAM_BOUNDS[kind as CheckKind]

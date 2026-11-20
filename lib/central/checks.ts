@@ -57,7 +57,8 @@ export type CheckTarget = {
   agent: AgentFacts | null
 }
 
-export type RunResult = { outcome: Outcome; detail: string; evidenceAt?: string | null }
+/** `reset`: the source of the evidence is gone (no enrolled agent): the check's earlier state is dropped at once (review finding 11). */
+export type RunResult = { outcome: Outcome; detail: string; evidenceAt?: string | null; reset?: boolean }
 
 // The phrases a probe may return (lib/probes.ts and lib/security/targets.ts word them plainly, never with an address); anything else is
 // replaced by a generic phrase.
@@ -126,7 +127,7 @@ async function runInner(t: CheckTarget, probes: CentralProbes, now: number): Pro
     }
     case 'agent_heartbeat': {
       const a = t.agent
-      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device' }
+      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device', reset: true }
       if (!a.lastCheckinAt) return { outcome: 'error', detail: 'the agent has never checked in' }
       const at = Date.parse(a.lastCheckinAt)
       const limit = (typeof p.max_silence_sec === 'number' ? p.max_silence_sec : Math.max(900, 3 * (a.nextCheckinSec ?? 300))) * 1000
@@ -136,7 +137,7 @@ async function runInner(t: CheckTarget, probes: CentralProbes, now: number): Pro
     }
     case 'disk_free': {
       const a = t.agent
-      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device' }
+      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device', reset: true }
       if (!a.metricsAt || !a.disks) return { outcome: 'error', detail: 'the agent has not sent disk figures' }
       const min = typeof p.min_free_pct === 'number' ? p.min_free_pct : 10
       const known = a.disks.filter((d) => typeof d.free_pct === 'number') as { drive: string; free_pct: number }[]
@@ -148,7 +149,7 @@ async function runInner(t: CheckTarget, probes: CentralProbes, now: number): Pro
     }
     case 'pending_reboot': {
       const a = t.agent
-      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device' }
+      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device', reset: true }
       if (!a.updatesAt || a.pendingReboot === null) return { outcome: 'error', detail: 'the agent has not said whether a restart is pending', evidenceAt: a.updatesAt }
       return a.pendingReboot
         ? { outcome: 'fail', detail: 'a restart is pending', evidenceAt: a.updatesAt }
@@ -156,7 +157,7 @@ async function runInner(t: CheckTarget, probes: CentralProbes, now: number): Pro
     }
     case 'patch_age': {
       const a = t.agent
-      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device' }
+      if (!a) return { outcome: 'error', detail: 'no agent is enrolled on this device', reset: true }
       if (!a.updatesAt) return { outcome: 'error', detail: 'the agent has not sent update history' }
       const max = typeof p.max_days === 'number' ? p.max_days : 45
       const times = [a.lastInstallAt, a.newestHotfixOn].map((x) => (x ? Date.parse(x) : NaN)).filter(Number.isFinite)
