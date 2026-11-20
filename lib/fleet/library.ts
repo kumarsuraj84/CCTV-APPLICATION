@@ -37,10 +37,11 @@ export const ACTION_LABEL: Record<FleetAction, string> = {
 /** Which package types each action takes ('none': a built-in action of the agent). */
 export const ACTION_PACKAGES: Record<FleetAction, readonly PackageType[]> = {
   'software.install': ['msi', 'exe'],
-  'software.uninstall': ['msi', 'exe', 'none'],
+  // F-1 fix round (review M-8): no 'none' here: the agent has no built-in uninstall or diagnostics, so such an item could never run.
+  'software.uninstall': ['msi', 'exe'],
   'script.run': ['ps1', 'cmd'],
   'config.deploy': ['ps1', 'cmd', 'msi'],
-  'diagnostics.run': ['ps1', 'none'],
+  'diagnostics.run': ['ps1'],
   'device.restart': ['none'],
   'windows.patch': ['none'],
 }
@@ -82,7 +83,8 @@ const paramSpec = z.discriminatedUnion('type', [
     type: z.literal('string'), label: z.string().min(1).max(80), required: z.boolean().default(true),
     max_length: z.number().int().min(1).max(200).default(100),
     enum: z.array(z.string().max(100).regex(SAFE_VALUE)).min(1).max(50).optional(),
-    pattern: z.string().max(200).optional(),
+    // Review M-12: a short pattern without nested quantifiers or back-references (it runs in the web app and the signer).
+    pattern: z.string().max(100).optional(),
     default: z.string().max(200).regex(SAFE_VALUE).optional(),
   }).strict(),
   z.object({
@@ -118,7 +120,38 @@ const run = z.object({
   timeout_sec: z.number().int().min(30).max(7200),
   success_exit_codes: z.array(z.number().int()).min(1).max(10),
   reboot_exit_codes: z.array(z.number().int()).max(10).default([]),
+  /**
+   * F-1 fix round (review I-5). exe: the vendor's switches that make it silent and stop it restarting (reviewed with the version,
+   * e.g. "/S", "/quiet", "/norestart"); placed before the arguments. msi needs none: the agent always adds /qn /norestart.
+   */
+  silent_args: z.array(z.string().max(60).regex(SAFE_VALUE)).max(6).optional(),
+  /** What the package does about restarts: 'none', or 'may_request' (it may ask for one: reported as a pending restart, never done). */
+  restart: z.enum(['none', 'may_request']).optional(),
 }).strict()
+
+/** msiexec: the agent supplies the verb, /qn and /norestart; an author passes only PROPERTY=value pairs, never REBOOT or REBOOTPROMPT. */
+const MSI_PROPERTY_ARG = /^[A-Za-z_][A-Za-z0-9_.]*=/
+const RESTART_SWITCH = /^[-/](forcerestart|promptrestart|restart|reboot|forcereboot)$/i
+/** Exit codes Windows Installer uses for "a restart is needed" (3010) and "a restart was started" (1641). */
+export const MSI_REBOOT_EXIT_CODES = [3010, 1641] as const
+
+/** Why an argument template is refused for a package type (null: allowed). The agent re-checks the filled arguments the same way. */
+export function argumentProblem(packageType: PackageType, template: string): string | null {
+  if (RESTART_SWITCH.test(template)) return `"${template}" would restart the computer: restarts go only through a controlled restart`
+  if (packageType === 'msi') {
+    if (!MSI_PROPERTY_ARG.test(template)) return `"${template}": an msi takes only PROPERTY=value arguments (the agent adds /i or /x, /qn and /norestart)`
+    if (/^(REBOOT|REBOOTPROMPT)=/i.test(template)) return `"${template}": the restart behaviour of an msi is fixed (/norestart)`
+  }
+  return null
+}
+
+/** Rejects regular expressions that can take exponential time (nested quantifiers, back-references, lookarounds) or are long. */
+export function patternProblem(p: string): string | null {
+  if (p.length > 100) return 'at most 100 characters'
+  if (/\\[1-9]|\(\?[=!<]/.test(p)) return 'no back-references or lookarounds'
+  if (/\([^)]*[+*}][^)]*\)\s*[+*{]/.test(p)) return 'no repeated group that itself repeats'
+  return null
+}
 
 export const definitionSchema = z.object({
   params_schema: z.record(z.string().regex(PARAM_NAME), paramSpec).refine((o) => Object.keys(o).length <= 20, 'at most 20 parameters'),
@@ -145,6 +178,8 @@ export function checkDefinition(action: FleetAction, packageType: PackageType, r
     if (spec.type === 'integer' && spec.min > spec.max) issues.push(`${name}: min is above max`)
     if (spec.type === 'string' && spec.pattern !== undefined) {
       if (!spec.pattern.startsWith('^') || !spec.pattern.endsWith('$')) issues.push(`${name}: the pattern must be anchored (^...$)`)
+      const pp = patternProblem(spec.pattern)
+      if (pp) issues.push(`${name}: the pattern: ${pp}`)
       try {
         new RegExp(spec.pattern)
       } catch {
@@ -154,6 +189,16 @@ export function checkDefinition(action: FleetAction, packageType: PackageType, r
   }
   for (const arg of d.run?.args ?? []) {
     for (const m of arg.matchAll(/\{([^}]*)\}/g)) if (!(m[1] in d.params_schema)) issues.push(`argument "${arg}" names an unknown parameter {${m[1]}}`)
+    const ap = argumentProblem(packageType, arg)
+    if (ap) issues.push(ap)
+  }
+  // F-1 fix round (review I-5): every package runs silently and never restarts by itself.
+  if (d.run) {
+    if (packageType === 'exe') {
+      if (!d.run.silent_args?.length) issues.push('an exe needs its silent switches (run.silent_args, e.g. /S or /quiet /norestart), reviewed with the version')
+      if (!d.run.restart) issues.push('an exe must declare its restart behaviour (run.restart: none or may_request)')
+    } else if (d.run.silent_args?.length) issues.push('only an exe takes silent switches (an msi is always run with /qn /norestart)')
+    for (const s of d.run.silent_args ?? []) if (RESTART_SWITCH.test(s)) issues.push(`"${s}" would restart the computer`)
   }
   if (action === 'device.restart') {
     if (!d.restart) issues.push('a restart needs restart.min_warning_minutes')
@@ -206,6 +251,23 @@ export function checkParams(schema: ArtifactDefinition['params_schema'], raw: un
 /** The arguments a package runs with (templates filled with checked values). The agent builds the same list and quotes each element. */
 export function buildArguments(d: ArtifactDefinition, params: Record<string, string | number | boolean>): string[] {
   return (d.run?.args ?? []).map((t) => t.replace(/\{([a-z][a-z0-9_]*)\}/g, (_m, n: string) => String(params[n] ?? '')))
+}
+
+/**
+ * What the agent starts for a package, as unquoted arguments after the program (Get-DrishtiProcessPlan is the twin): msi:
+ * /i|/x <staged> /qn /norestart PROPERTY=value...; exe: silent switches then arguments; ps1 / cmd: the script then arguments.
+ * null: an argument is refused (argumentProblem), nothing runs.
+ */
+export function processArguments(packageType: PackageType, action: FleetAction, d: ArtifactDefinition, params: Record<string, string | number | boolean>, staged = '<staged>'): string[] | null {
+  const args = buildArguments(d, params)
+  if (args.some((a) => argumentProblem(packageType, a) !== null)) return null
+  switch (packageType) {
+    case 'msi': return [action === 'software.uninstall' ? '/x' : '/i', staged, '/qn', '/norestart', ...args]
+    case 'exe': return [...(d.run?.silent_args ?? []), ...args]
+    case 'ps1': return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', staged, ...args]
+    case 'cmd': return ['/d', '/c', staged, ...args]
+    default: return null
+  }
 }
 
 /** Package type by file name (a type check of the bytes follows in checkPackageBytes). */

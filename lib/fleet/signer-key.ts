@@ -34,10 +34,18 @@ export function loadSigningKey(env: Env = process.env, projectRoot = process.cwd
   }
   const file = env.DRISHTI_SIGNER_KEY_FILE?.trim()
   if (!file) return { ok: false, error: 'DRISHTI_SIGNER_KEY_FILE is not set (make a key with: node scripts/signer-keygen.mjs).' }
-  if (!path.isAbsolute(file)) return { ok: false, error: 'DRISHTI_SIGNER_KEY_FILE must be an absolute path outside the project folder.' }
+  return loadKeyFile(file, projectRoot)
+}
+
+/**
+ * A key file under the same rules as the serving key (review M-4: the --rotate-to key too): an absolute path outside the project
+ * folder, a regular file, a P-256 PKCS#8 PEM.
+ */
+export function loadKeyFile(file: string, projectRoot = process.cwd()): KeyStoreAnswer {
+  if (!path.isAbsolute(file)) return { ok: false, error: 'the key file must be an absolute path outside the project folder.' }
   if (inside(file, projectRoot)) return { ok: false, error: 'the signing key file is inside the project folder: move it outside (it must never be committed).' }
   try {
-    if (!statSync(file).isFile()) return { ok: false, error: 'DRISHTI_SIGNER_KEY_FILE is not a file.' }
+    if (!statSync(file).isFile()) return { ok: false, error: 'the key file is not a file.' }
     const k = loadPrivateKeyPem(readFileSync(file, 'utf8'))
     return { ok: true, store: 'file', key: { keyId: k.keyId, privateKey: k.privateKey, x: k.x, y: k.y } }
   } catch {

@@ -171,25 +171,31 @@ export function RolloutWizard({ artifacts, scopes, preselect, nowMs }: { artifac
       {preview.plan !== undefined && (
         <section aria-labelledby="pv-heading" className="space-y-3 rounded-xl border bg-card p-4">
           <h2 id="pv-heading" className="font-medium">6. Preview</h2>
+          <input type="hidden" name="preview_digest" value={preview.digest ?? ''} />
           <p className="text-sm">Effective risk at least <strong>{preview.effectiveRisk}</strong>. {preview.impact?.join(' ')}</p>
           <div className="grid gap-3 md:grid-cols-2">
             <div>
               <h3 className="text-sm font-medium">Included ({preview.included?.length ?? 0})</h3>
-              <ul className="max-h-64 overflow-auto text-sm">{(preview.included ?? []).map((c) => <li key={c.id}>{c.name}</li>)}</ul>
+              <p className="text-xs text-muted-foreground">Tick a computer to leave it out, then preview again.</p>
+              <ul className="max-h-64 overflow-auto text-sm">
+                {(preview.included ?? []).map((c) => (
+                  <li key={c.id}><label className="flex items-start gap-2"><input type="checkbox" name="exclude" value={c.id} className="mt-1" aria-label={`Leave out ${c.name}`} />{c.name}</label></li>
+                ))}
+              </ul>
             </div>
             <div>
               <h3 className="text-sm font-medium">Left out ({preview.excluded?.length ?? 0})</h3>
               <ul className="max-h-64 overflow-auto text-sm">
                 {(preview.excluded ?? []).map((c) => (
                   <li key={c.id}>
-                    <label className="flex items-start gap-2"><input type="checkbox" name="exclude" value={c.id} defaultChecked className="mt-1" disabled />{c.name}: <span className="text-muted-foreground">{c.reasons.join('; ')}</span></label>
+                    <label className="flex items-start gap-2"><input type="checkbox" name="exclude" value={c.id} defaultChecked className="mt-1" aria-label={`Keep ${c.name} left out`} />{c.name}: <span className="text-muted-foreground">{c.reasons.join('; ')}</span></label>
                   </li>
                 ))}
               </ul>
             </div>
           </div>
           <details>
-            <summary className="cursor-pointer text-sm font-medium">The plan as it will be approved (secrets never appear; values are checked)</summary>
+            <summary className="cursor-pointer text-sm font-medium">The plan as it will be approved (parameters named like secrets are redacted; values are checked)</summary>
             <pre className="mt-2 max-h-96 overflow-auto rounded bg-muted p-2 text-xs">{JSON.stringify(preview.plan, null, 2)}</pre>
           </details>
         </section>

@@ -7,6 +7,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
 import { createHash } from 'node:crypto'
+import { canonicalize, type JsonValue } from '@/lib/jobs/canonical'
 import type { EngineEnvironment } from '@/lib/jobs/engine'
 import type { ImpactEstimate, MaintenanceWindow, Plan, RiskLevel, Rollout, TargetCandidate } from '@/lib/jobs/types'
 import { maxRisk } from '@/lib/jobs/approvals'
@@ -49,7 +50,13 @@ export type UploadInput = {
   rollbackFamily: string | null
 }
 
-export async function uploadArtifact(web: Client, actor: Actor, input: UploadInput): Promise<AdminResult<{ id: string; version: number; family_id: string }>> {
+/**
+ * Adds a library version. F-1 fix round (review I-2): the PERSON first asks the database for an upload ticket bound to this package's
+ * SHA-256 and action (fleet_upload_ticket, as themselves: their role, their organisation-wide capability with their session's MFA, a
+ * fresh sign-in); the web app's upload then consumes it, so the author recorded is the signed-in person, never a value the web app
+ * passes.
+ */
+export async function uploadArtifact(web: Client, person: Client, input: UploadInput & { orgId: string }): Promise<AdminResult<{ id: string; version: number; family_id: string }>> {
   if (!isAction(input.action)) return { ok: false, error: 'Choose what this item does.' }
   const action = input.action
   const risk = input.risk as RiskLevel
@@ -82,8 +89,10 @@ export async function uploadArtifact(web: Client, actor: Actor, input: UploadInp
   const defHash = definitionHash(def.value)
   const sha = bytes ? createHash('sha256').update(bytes).digest('hex') : defHash
   const fileName = input.file ? input.file.name.replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 120) : null
+  const ticket = await rpc(person, 'fleet_upload_ticket', { p_action: action, p_sha256: sha })
+  if (ticket.error) return refusal('upload_ticket', ticket.error)
   const { data, error } = await rpc(web, 'fleet_artifact_create', {
-    p_org: actor.orgId, p_actor: actor.id, p_family: input.family, p_name: input.name.trim(), p_description: input.description, p_action: action,
+    p_org: input.orgId, p_ticket: ticket.data, p_family: input.family, p_name: input.name.trim(), p_description: input.description, p_action: action,
     p_package_type: packageType, p_file_name: fileName, p_data_b64: bytes ? bytes.toString('base64') : null, p_sha256: sha, p_risk: risk,
     p_definition: def.value, p_definition_sha256: defHash, p_rollback_family: input.rollbackFamily,
   })
@@ -251,12 +260,29 @@ export async function prepareRollout(person: Client, actor: Actor, input: Rollou
   return { ok: true, plan, candidates, artifact: a, issues }
 }
 
-/** Create, validate, resolve and submit (as the requester). Approval then needs other people (fleet_approval_record). */
-export async function createRollout(web: Client, person: Client, actor: Actor, input: RolloutInput): Promise<AdminResult<{ rolloutId: string; state: string }>> {
+/**
+ * What a preview showed, as one hash (review M-6): the plan with its parameters and the computers included and left out. Creating
+ * requires the same hash, so the person creates exactly what they saw (anything changed in the form needs a new preview).
+ */
+export function previewDigest(p: Prepared): string {
+  const included = p.candidates.filter((c) => c.compatible).map((c) => c.target_id).sort()
+  const excluded = p.candidates.filter((c) => !c.compatible).map((c) => `${c.target_id}:${c.incompatibility_reasons.join('|')}`).sort()
+  return createHash('sha256').update(`drishti.fleet-preview.v1\n${canonicalize({ plan: p.plan as unknown as JsonValue, included, excluded })}`).digest('hex')
+}
+
+/**
+ * Create, validate, resolve and submit (as the requester), then the requester CONFIRMS the submitted version as the signed-in person
+ * (fleet_rollout_claim: review I-2; without it nobody can approve it and the signer refuses it). Approval then needs other people.
+ * `expectDigest` (the wizard): the preview's hash; a different result is refused (create exactly what was previewed).
+ */
+export async function createRollout(web: Client, person: Client, actor: Actor, input: RolloutInput, expectDigest?: string): Promise<AdminResult<{ rolloutId: string; state: string }>> {
   const p = await prepareRollout(person, actor, input)
   if (!p.ok) return p
   const prep = p
   if (prep.issues.length) return { ok: false, error: 'The rollout has problems.', issues: prep.issues }
+  if (expectDigest !== undefined && expectDigest !== previewDigest(prep)) {
+    return { ok: false, error: 'The form or the computers changed since the preview: preview again, then create.' }
+  }
   const policy = prep.plan.policy_version
   const engine = createFleetEngine({ store: webStore(web, actor.orgId), env: lifecycleEnvironment(policy) })
   const created = await engine.createRollout({ title: input.title.trim(), plan: prep.plan, actor: actor.id })
@@ -268,6 +294,10 @@ export async function createRollout(web: Client, person: Client, actor: Actor, i
   if (!r.ok) return { ok: false, error: r.error.code === 'no_targets' ? 'No computer is left after the exclusions.' : r.error.message }
   const s = await engine.submit(id, actor.id)
   if (!s.ok) return { ok: false, error: s.error.message }
+  if (s.value.state === 'pending_approval') {
+    const claimed = await rpc(person, 'fleet_rollout_claim', { p_rollout: id, p_subject: s.value.approval_subject })
+    if (claimed.error) return refusal('rollout_claim', claimed.error)
+  }
   await rpc(web, 'fleet_audit', {
     p_org: actor.orgId, p_actor: actor.id, p_action: 'fleet_rollout_created', p_rollout: id,
     p_detail: { title: input.title.trim(), action: prep.plan.kind, artifact: prep.plan.artifact, payload_hash: s.value.payload_hash, targets: s.value.targets.length,

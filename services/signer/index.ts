@@ -6,15 +6,16 @@
 //
 //   npm run signer                         serve (publishes this key's public point first when it is the first key)
 //   npm run signer -- --publish            publish this key and stop
-//   npm run signer -- --rotate-to <file>   the CURRENT key signs the introduction of the key in <file>; the current key stays accepted
-//                                          by agents for --old-days (default 7, at most 30) days; then serve with the new key file
-//   npm run signer -- --revoke <key id>    this key signs the revocation of ANOTHER key (a lost or suspected one)
-import { existsSync, readFileSync } from 'node:fs'
+//   npm run signer -- --rotate-to <file>   the CURRENT (active) key signs the introduction of the key in <file> (absolute, outside the
+//                                          project) as the next generation; the current key stays accepted by agents for --old-days
+//                                          (default 7, at most 30) days, or with --compromise is revoked by the same message; then serve
+//                                          with the new key file
+//   npm run signer -- --revoke <key id>    the ACTIVE key signs the revocation of an OLDER key (a lost or suspected one)
+import { existsSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
-import { loadPrivateKeyPem } from '@/lib/fleet/envelope'
 import { FleetSigner, type SignerDb } from '@/lib/fleet/signer-core'
 import { SIGNER_DEFAULT_PORT, startSignerServer } from '@/lib/fleet/signer-http'
-import { loadSigningKey } from '@/lib/fleet/signer-key'
+import { loadKeyFile, loadSigningKey } from '@/lib/fleet/signer-key'
 import { logger } from '@/lib/observability/logger'
 import { getSecret } from '@/lib/secrets'
 import { refusalMessage, startupProblems } from '@/lib/startup-checks'
@@ -53,10 +54,18 @@ async function main() {
   if (args.includes('--rotate-to')) {
     const file = arg('--rotate-to')
     if (!file) throw new Error('--rotate-to needs the new key file')
-    const next = loadPrivateKeyPem(readFileSync(file, 'utf8'))
+    // Review M-4: the new key file obeys the same rules as the serving key (absolute, outside the project folder).
+    const loaded = loadKeyFile(file)
+    if (!loaded.ok) {
+      logger.error({ event: 'signer_key_refused', message: loaded.error })
+      process.exit(1)
+    }
+    const next = loaded.key
     const days = Math.min(30, Math.max(1, Number(arg('--old-days') ?? 7)))
-    const r = await signer.rotateTo({ keyId: next.keyId, privateKey: next.privateKey, x: next.x, y: next.y }, Date.now() + days * 86_400_000)
-    logger.info({ event: 'signer_key_rotated', ok: r.ok, organisations: r.rotated, new_key: next.keyId, old_key: signer.keyId, old_days: days, message: r.error })
+    // --compromise: the old key is suspected; the same signed message revokes it (no window in which it could still act).
+    const compromise = args.includes('--compromise')
+    const r = await signer.rotateTo(next, Date.now() + days * 86_400_000, { revokeOld: compromise })
+    logger.info({ event: 'signer_key_rotated', ok: r.ok, organisations: r.rotated, new_key: next.keyId, old_key: signer.keyId, old_days: days, compromise, message: r.error })
     process.exit(r.ok ? 0 : 1)
   }
   if (args.includes('--revoke')) {

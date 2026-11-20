@@ -59,6 +59,8 @@ export interface PublicKeyInfo {
   y: string
   status: 'active' | 'retiring' | 'revoked'
   not_after: string | null
+  /** F-1 fix round (review I-1): 1 for an organisation's first key, +1 per rotation. A key may revoke only an older generation. */
+  generation?: number
 }
 
 export type KeyMessage = { kind: 'rotation' | 'revocation'; envelope: string; signature: string; signed_by: string }
@@ -110,16 +112,23 @@ export function loadPrivateKeyPem(pem: string): { privateKey: KeyObject; keyId: 
 
 export const newNonce = () => randomBytes(16).toString('base64url')
 
-/** A rotation message: signed by the OLD key, it introduces the new key and bounds how long the old one is still accepted. */
-export function rotationMessage(oldKey: { keyId: string; privateKey: KeyObject }, newKey: { keyId: string; x: string; y: string }, oldNotAfterMs: number, nowMs: number): KeyMessage {
+/**
+ * A rotation message: signed by the OLD (active) key, it introduces the new key with the NEXT generation (old + 1) and bounds how long
+ * the old one is still accepted. `revokeOld` (a compromise rotation): the old key is revoked by the same signed message, so there is
+ * no window in which the old key could still act.
+ */
+export function rotationMessage(
+  oldKey: { keyId: string; privateKey: KeyObject; generation: number }, newKey: { keyId: string; x: string; y: string },
+  oldNotAfterMs: number, nowMs: number, o: { revokeOld?: boolean } = {},
+): KeyMessage {
   const text = canonicalize({
-    v: 1, type: 'key_rotation', new_key: { key_id: newKey.keyId, x: newKey.x, y: newKey.y }, old_key_id: oldKey.keyId,
-    old_key_not_after: utcSeconds(oldNotAfterMs), issued_at: utcSeconds(nowMs), nonce: newNonce(),
+    v: 1, type: 'key_rotation', new_key: { key_id: newKey.keyId, x: newKey.x, y: newKey.y, generation: oldKey.generation + 1 }, old_key_id: oldKey.keyId,
+    old_key_not_after: utcSeconds(oldNotAfterMs), revoke_old: o.revokeOld === true, issued_at: utcSeconds(nowMs), nonce: newNonce(),
   })
   return { kind: 'rotation', envelope: text, signature: signText(KEY_DOMAIN, text, oldKey.privateKey), signed_by: oldKey.keyId }
 }
 
-/** A revocation message: signed by ANOTHER trusted key. */
+/** A revocation message: signed by ANOTHER trusted key of a NEWER generation (an older or retiring key never revokes a newer one). */
 export function revocationMessage(revoked: string, signer: { keyId: string; privateKey: KeyObject }, nowMs: number): KeyMessage {
   const text = canonicalize({ v: 1, type: 'key_revocation', key_id: revoked, issued_at: utcSeconds(nowMs), nonce: newNonce() })
   return { kind: 'revocation', envelope: text, signature: signText(KEY_DOMAIN, text, signer.privateKey), signed_by: signer.keyId }
@@ -127,7 +136,7 @@ export function revocationMessage(revoked: string, signer: { keyId: string; priv
 
 // ── The verifier (simulator and tests; the agent has the same rules in PowerShell) ─────────────────────────────────────────────────────
 
-export interface TrustedKey { key_id: string; x: string; y: string; not_after_ms: number | null; revoked: boolean }
+export interface TrustedKey { key_id: string; x: string; y: string; not_after_ms: number | null; revoked: boolean; generation: number }
 
 /** What a device remembers to refuse replays: every command id it has seen (until expiry) and a counter floor below which nothing is new. */
 export interface ReplayState { seen: Map<string, { counter: number; not_after_ms: number }>; counter_floor: number }
@@ -181,10 +190,18 @@ export function pruneReplay(state: ReplayState, nowMs: number): void {
   }
 }
 
-/** Applies a key message the device received (rotation signed by a trusted key; revocation signed by ANOTHER trusted key). */
+/**
+ * Applies a key message the device received. F-1 fix round (review I-1): keys are ordered by GENERATION, and only the ACTIVE key (no
+ * bound end: not retiring, not revoked) of the NEWEST generation may act:
+ *   - a rotation introduces exactly the next generation (signer + 1); a retiring key, or a key with a newer key beside it, may not
+ *     rotate (an older key that leaked cannot introduce a key of the thief's choosing); with revoke_old the signer is revoked at once;
+ *   - a revocation names only an OLDER generation (a leaked old key can never revoke the legitimate new one; never itself).
+ */
 export function applyKeyMessage(keys: TrustedKey[], m: KeyMessage, nowMs: number): { ok: boolean; reason?: string } {
   const signer = keys.find((k) => k.key_id === m.signed_by && !k.revoked && (k.not_after_ms === null || k.not_after_ms > nowMs))
   if (!signer) return { ok: false, reason: 'signed by an unknown or untrusted key' }
+  if (signer.not_after_ms !== null) return { ok: false, reason: 'a retiring key may neither rotate nor revoke' }
+  if (keys.some((k) => !k.revoked && k.generation > signer.generation)) return { ok: false, reason: 'a newer key exists: an older key may not act' }
   if (!verifyText(KEY_DOMAIN, m.envelope, m.signature, signer)) return { ok: false, reason: 'bad signature' }
   let body: JsonObject
   try {
@@ -193,21 +210,35 @@ export function applyKeyMessage(keys: TrustedKey[], m: KeyMessage, nowMs: number
     return { ok: false, reason: 'malformed' }
   }
   if (body.type === 'key_rotation') {
-    const nk = body.new_key as { key_id: string; x: string; y: string }
-    if (body.old_key_id !== signer.key_id || keyIdOf(nk) !== nk.key_id) return { ok: false, reason: 'rotation does not match its signer or key id' }
+    const nk = body.new_key as { key_id: string; x: string; y: string; generation?: unknown }
+    if (!nk || body.old_key_id !== signer.key_id || keyIdOf(nk) !== nk.key_id) return { ok: false, reason: 'rotation does not match its signer or key id' }
+    if (nk.generation !== signer.generation + 1) return { ok: false, reason: 'the new key must be the next generation' }
     const until = Date.parse(String(body.old_key_not_after))
     if (!Number.isFinite(until) || until > nowMs + 31 * 86_400_000) return { ok: false, reason: 'unbounded old key' }
-    if (!keys.some((k) => k.key_id === nk.key_id)) keys.push({ key_id: nk.key_id, x: nk.x, y: nk.y, not_after_ms: null, revoked: false })
-    signer.not_after_ms = Math.min(signer.not_after_ms ?? Infinity, until)
+    const known = keys.find((k) => k.key_id === nk.key_id)
+    if (known) {
+      if (known.revoked) return { ok: false, reason: 'the new key was revoked' }
+      known.generation = nk.generation
+    } else keys.push({ key_id: nk.key_id, x: nk.x, y: nk.y, not_after_ms: null, revoked: false, generation: nk.generation })
+    if (body.revoke_old === true) signer.revoked = true
+    else signer.not_after_ms = Math.min(signer.not_after_ms ?? Infinity, until)
     return { ok: true }
   }
   if (body.type === 'key_revocation') {
     if (body.key_id === signer.key_id) return { ok: false, reason: 'a key cannot revoke itself here' }
     const k = keys.find((x) => x.key_id === body.key_id)
+    if (k && k.generation >= signer.generation) return { ok: false, reason: 'a key may revoke only an older key' }
     if (k) k.revoked = true
     return { ok: true }
   }
   return { ok: false, reason: 'unknown message' }
+}
+
+/** Trusted keys from a bootstrap list (enrolment or the first fleet check-in): generation 1 when the server names none. */
+export function trustedFromList(list: { key_id: string; x: string; y: string; not_after?: string | null; generation?: number }[]): TrustedKey[] {
+  return list
+    .filter((k) => keyIdOf(k) === k.key_id)
+    .map((k) => ({ key_id: k.key_id, x: k.x, y: k.y, not_after_ms: k.not_after ? Date.parse(k.not_after) : null, revoked: false, generation: Number.isInteger(k.generation) && (k.generation as number) >= 1 ? (k.generation as number) : 1 }))
 }
 
 export const envelopeSha256 = (text: string) => sha256Hex(text)

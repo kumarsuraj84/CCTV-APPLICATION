@@ -55,9 +55,11 @@ export type RolloutDetail = {
   previousParams: Record<string, unknown> | null
 }
 
-export async function rolloutDetail(person: Client, orgId: string, id: string): Promise<RolloutDetail | null> {
+/** null: no such rollout (or not visible); 'error': it could not be read (review M-12: shown as an error, never as "not found"). */
+export async function rolloutDetail(person: Client, orgId: string, id: string): Promise<RolloutDetail | null | 'error'> {
   const ns = `org:${orgId}`
-  const { data: r } = await from(person, 'fleet_rollouts').select('record').eq('ns', ns).eq('id', id).maybeSingle()
+  const { data: r, error } = await from(person, 'fleet_rollouts').select('record').eq('ns', ns).eq('id', id).maybeSingle()
+  if (error) return 'error'
   if (!r) return null
   const rollout = (r as { record: Rollout }).record
   const [jobsRes, eventsRes, apprRes] = await Promise.all([
@@ -65,6 +67,7 @@ export async function rolloutDetail(person: Client, orgId: string, id: string): 
     from(person, 'fleet_events').select('record').eq('ns', ns).eq('rollout_id', id).order('seq', { ascending: false }).limit(300),
     from(person, 'fleet_approvals').select('id, approver, decision, subject, revision, aal2, at, note').eq('ns', ns).eq('rollout_id', id).order('at'),
   ])
+  if (jobsRes.error || eventsRes.error || apprRes.error) return 'error'
   const jobs = ((jobsRes.data as { record: Job }[] | null) ?? []).map((x) => x.record)
   const events = ((eventsRes.data as { record: JobEvent }[] | null) ?? []).map((x) => x.record)
   const approvals = (apprRes.data as LedgerRow[] | null) ?? []

@@ -9,7 +9,7 @@ import { approvalSubject } from '@/lib/jobs/approvals'
 import { payloadHash } from '@/lib/jobs/plan'
 import type { Job, Plan, Rollout } from '@/lib/jobs/types'
 import { isWindowOpen, parseZonedInstant } from '@/lib/jobs/window'
-import { COMMAND_DOMAIN, envelopeText, newNonce, rotationMessage, revocationMessage, signText, utcSeconds, type CommandEnvelope } from '@/lib/fleet/envelope'
+import { COMMAND_DOMAIN, KEY_DOMAIN, envelopeText, newNonce, rotationMessage, revocationMessage, signText, utcSeconds, verifyText, type CommandEnvelope } from '@/lib/fleet/envelope'
 import { ACTION_MAX_VALIDITY_MS, checkDefinition, checkParams, definitionHash, type FleetAction, type PackageType } from '@/lib/fleet/library'
 import type { MaintenanceWindow } from '@/lib/jobs/types'
 
@@ -25,6 +25,7 @@ export type SignAnswer = { ok: true; command_id: string; envelope_sha256: string
 export const FINAL_REFUSALS = new Set([
   'job_not_found', 'rollout_not_running', 'expired', 'payload_changed', 'target_changed', 'superseded', 'endpoint_not_eligible',
   'artifact_not_approved', 'rejected', 'approvals_missing', 'plan_hash', 'subject', 'definition_hash', 'parameters', 'window_closed',
+  'policy_changed', 'authorship_unclaimed',
 ])
 
 /** When the maintenance window that is open at `now` closes (Infinity without a window; `now` when it is closed). */
@@ -70,6 +71,8 @@ export class FleetSigner {
     const r = p.rollout
     const j = p.job
     const plan: Plan = r.plan
+    // Review M-1: the separate authority also refuses a plan made under an older policy (the engine re-validates too).
+    if (Number(p.policy_version) !== plan.policy_version) return this.refuse('policy_changed', req.job_id)
     // What only code can re-compute: the plan hash, the subject, the definition hash, the parameters, the window.
     let planHash: string
     try {
@@ -128,12 +131,19 @@ export class FleetSigner {
     return { ok: true, already: d?.already === true, published: Number(d?.published ?? 0) }
   }
 
-  /** Rotation in every organisation where this (old) key is active: it signs the introduction of the next key; the old key stays accepted until oldNotAfterMs (at most 30 days). */
-  async rotateTo(next: SigningKey, oldNotAfterMs: number): Promise<{ ok: boolean; rotated: number; error?: string }> {
-    const orgs = await this.activeOrgs()
+  /**
+   * Rotation in every organisation where this (old) key is active: it signs the introduction of the next key (the next generation of
+   * that organisation); the old key stays accepted until oldNotAfterMs (at most 30 days), or, for a compromise rotation (revokeOld),
+   * is revoked by the same signed message.
+   */
+  async rotateTo(next: SigningKey, oldNotAfterMs: number, o: { revokeOld?: boolean } = {}): Promise<{ ok: boolean; rotated: number; error?: string }> {
+    const rows = (await this.keyRows()).filter((k) => k.status === 'active')
     let rotated = 0
-    for (const org of orgs) {
-      const m = rotationMessage({ keyId: this.o.key.keyId, privateKey: this.o.key.privateKey }, next, oldNotAfterMs, this.now())
+    for (const row of rows) {
+      const org = row.org_id
+      const m = rotationMessage({ keyId: this.o.key.keyId, privateKey: this.o.key.privateKey, generation: Number(row.generation ?? 1) }, next, oldNotAfterMs, this.now(), o)
+      // Review M-5: never hand the database a message this key's public point does not verify.
+      if (!verifyText(KEY_DOMAIN, m.envelope, m.signature, this.o.key)) return { ok: false, rotated, error: 'the rotation message does not verify' }
       const r = await this.o.db().rpc('fleet_signer_key_publish', {
         p_org: org, p_key_id: next.keyId, p_x: next.x, p_y: next.y, p_rotation: { envelope: m.envelope, signature: m.signature, signed_by: m.signed_by },
         p_old_not_after: new Date(oldNotAfterMs).toISOString(),
@@ -156,14 +166,12 @@ export class FleetSigner {
     return { ok: true, revoked }
   }
 
-  private async keyRows(): Promise<{ org_id: string; status: string }[]> {
+  private async keyRows(): Promise<{ org_id: string; status: string; generation?: number }[]> {
     const r = await this.o.db().rpc('fleet_signer_keys', { p_key_id: this.o.key.keyId })
-    return r.error ? [] : ((r.data as { org_id: string; status: string }[] | null) ?? [])
+    return r.error ? [] : ((r.data as { org_id: string; status: string; generation?: number }[] | null) ?? [])
   }
-  private async activeOrgs(): Promise<string[]> {
-    return (await this.keyRows()).filter((k) => k.status === 'active').map((k) => k.org_id)
-  }
+  /** Review I-1: only the ACTIVE key revokes (a retiring key never acts); the database and the agents also require an older target. */
   private async trustedOrgs(): Promise<string[]> {
-    return (await this.keyRows()).filter((k) => k.status === 'active' || k.status === 'retiring').map((k) => k.org_id)
+    return (await this.keyRows()).filter((k) => k.status === 'active').map((k) => k.org_id)
   }
 }

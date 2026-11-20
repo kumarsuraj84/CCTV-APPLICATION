@@ -1285,6 +1285,32 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"fleet_rollout_claims": {
+                  Row: {
+                    "aal2": boolean,"at": string,"author": string,"ns": string,"org_id": string,"rollout_id": string,"subject": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "aal2": boolean,"at"?: string,"author": string,"ns": string,"org_id": string,"rollout_id": string,"subject": string
+                  }
+                  Update: {
+                    "aal2"?: boolean,"at"?: string,"author"?: string,"ns"?: string,"org_id"?: string,"rollout_id"?: string,"subject"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "fleet_rollout_claims_ns_fkey"
+      columns: ["ns"]
+isOneToOne: false
+      referencedRelation: "fleet_store_ns"
+      referencedColumns: ["ns"]
+    },{
+      foreignKeyName: "fleet_rollout_claims_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"fleet_rollouts": {
                   Row: {
                     "created_at": string,"id": string,"ns": string,"org_id": string,"payload_hash": string,"record": NonNullable<Json>,"seq": number,"state": string,"updated_at": string,"version": number
@@ -1333,14 +1359,14 @@ isOneToOne: true
                   ]
                 },"fleet_signing_keys": {
                   Row: {
-                    "created_at": string,"key_id": string,"not_after": string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message": Json | null,"revoked_at": string | null,"rotation_message": Json | null,"status": string
+                    "created_at": string,"generation": number,"key_id": string,"not_after": string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message": Json | null,"revoked_at": string | null,"rotation_message": Json | null,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"key_id": string,"not_after"?: string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status": string
+                    "created_at"?: string,"generation": number,"key_id": string,"not_after"?: string | null,"org_id": string,"public_x": string,"public_y": string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status": string
                   }
                   Update: {
-                    "created_at"?: string,"key_id"?: string,"not_after"?: string | null,"org_id"?: string,"public_x"?: string,"public_y"?: string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status"?: string
+                    "created_at"?: string,"generation"?: number,"key_id"?: string,"not_after"?: string | null,"org_id"?: string,"public_x"?: string,"public_y"?: string,"revocation_message"?: Json | null,"revoked_at"?: string | null,"rotation_message"?: Json | null,"status"?: string
                   }
                   Relationships: [
                     {
@@ -1385,6 +1411,26 @@ isOneToOne: false
                   Relationships: [
                     {
       foreignKeyName: "fleet_store_ns_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"fleet_upload_tickets": {
+                  Row: {
+                    "aal2": boolean,"action": string,"author": string,"created_at": string,"expires_at": string,"id": string,"org_id": string,"sha256": string,"used_at": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "aal2": boolean,"action": string,"author": string,"created_at"?: string,"expires_at": string,"id"?: string,"org_id": string,"sha256": string,"used_at"?: string | null
+                  }
+                  Update: {
+                    "aal2"?: boolean,"action"?: string,"author"?: string,"created_at"?: string,"expires_at"?: string,"id"?: string,"org_id"?: string,"sha256"?: string,"used_at"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "fleet_upload_tickets_org_id_fkey"
       columns: ["org_id"]
 isOneToOne: false
       referencedRelation: "organizations"
@@ -2480,7 +2526,7 @@ isOneToOne: false
 { Args: { "p_actor": string,"p_artifact": string,"p_org": string }; Returns: boolean
                            },
 "fleet_artifact_create":
-{ Args: { "p_action": string,"p_actor": string,"p_data_b64": string,"p_definition": Json,"p_definition_sha256": string,"p_description": string,"p_family": string,"p_file_name": string,"p_name": string,"p_org": string,"p_package_type": string,"p_risk": string,"p_rollback_family"?: string,"p_sha256": string }; Returns: Json
+{ Args: { "p_action": string,"p_data_b64": string,"p_definition": Json,"p_definition_sha256": string,"p_description": string,"p_family": string,"p_file_name": string,"p_name": string,"p_org": string,"p_package_type": string,"p_risk": string,"p_rollback_family"?: string,"p_sha256": string,"p_ticket": string }; Returns: Json
                            },
 "fleet_artifact_review":
 { Args: { "p_artifact": string,"p_decision": string,"p_note"?: string }; Returns: boolean
@@ -2499,6 +2545,9 @@ isOneToOne: false
                            },
 "fleet_check_author":
 { Args: { "p_action": string,"p_actor": string,"p_org": string }; Returns: undefined
+                           },
+"fleet_check_author_aal":
+{ Args: { "p_aal2": boolean,"p_action": string,"p_actor": string,"p_org": string }; Returns: undefined
                            },
 "fleet_fail":
 { Args: { "p_code": string,"p_details"?: Json,"p_message": string }; Returns: Json
@@ -2530,6 +2579,9 @@ isOneToOne: false
                            },
 "fleet_risk_rank":
 { Args: { "p_risk": string }; Returns: number
+                           },
+"fleet_rollout_claim":
+{ Args: { "p_rollout": string,"p_subject": string }; Returns: boolean
                            },
 "fleet_signer_key_publish":
 { Args: { "p_key_id": string,"p_old_not_after"?: string,"p_org": string,"p_rotation"?: Json,"p_x": string,"p_y": string }; Returns: Json
@@ -2571,6 +2623,9 @@ isOneToOne: false
                            },
 "fleet_token_hash":
 { Args: { "p_token": string }; Returns: string
+                           },
+"fleet_upload_ticket":
+{ Args: { "p_action": string,"p_sha256": string }; Returns: string
                            },
 "fleet_visible_targets":
 { Args: Record<PropertyKey, never>; Returns: string[]

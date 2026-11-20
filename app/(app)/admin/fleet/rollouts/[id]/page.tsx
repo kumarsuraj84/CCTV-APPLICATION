@@ -29,6 +29,15 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
   if (!z.uuid().safeParse(id).success) notFound()
   const rls = await createClient()
   const d = await rolloutDetail(rls, profile.org_id, id)
+  if (d === 'error') {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Rollout" />
+        <p role="alert" className="text-sm text-destructive">This rollout could not be read just now. Reload the page in a moment; nothing was changed.</p>
+        <Link className={LINK} href="/admin/fleet">Back to fleet changes</Link>
+      </div>
+    )
+  }
   if (!d) notFound()
   const { rollout: r, jobs, events, approvals, summary, names, people } = d
   const manage = isAdminRole(profile.role)

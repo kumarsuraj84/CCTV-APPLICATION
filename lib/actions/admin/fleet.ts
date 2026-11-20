@@ -3,8 +3,10 @@
 import { revalidatePath } from 'next/cache'
 import { requireFreshFleet } from '@/lib/auth/fresh'
 import {
-  archiveArtifact, createRollout, decideRollout, operateRollout, prepareRollout, resolveJob, reviewArtifact, uploadArtifact, type RolloutInput,
+  archiveArtifact, createRollout, decideRollout, operateRollout, prepareRollout, previewDigest, resolveJob, reviewArtifact, uploadArtifact, type RolloutInput,
 } from '@/lib/fleet/admin'
+import type { JsonObject } from '@/lib/jobs/canonical'
+import { redactDetails } from '@/lib/jobs/redact'
 import { MAX_PACKAGE_BYTES } from '@/lib/fleet/library'
 import { refusalFor } from '@/lib/rate-limit-shared'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -34,8 +36,9 @@ export async function uploadFleetArtifactAction(_prev: FleetFormState, formData:
   const hasFile = file instanceof File && file.size > 0
   // Size before buffering: the bytes are read only when the declared size is within the limit.
   if (hasFile && (file as File).size > MAX_PACKAGE_BYTES) return { error: `The file is ${((file as File).size / 1048576).toFixed(1)} MB: at most 10 MB.` }
-  const res = await uploadArtifact(createAdminClient(), actorOf(g.profile), {
-    family: str(formData, 'family_id') || null, name: str(formData, 'name'), description: str(formData, 'description') || null,
+  // The person asks for the upload ticket as themselves (their own client); the web app's role only stores the bytes against it.
+  const res = await uploadArtifact(createAdminClient(), await createClient(), {
+    orgId: g.profile.org_id, family: str(formData, 'family_id') || null, name: str(formData, 'name'), description: str(formData, 'description') || null,
     action: str(formData, 'action'), risk: str(formData, 'risk'),
     file: hasFile ? { name: (file as File).name, bytes: Buffer.from(await (file as File).arrayBuffer()) } : null,
     definitionJson: String(formData.get('definition') ?? ''), rollbackFamily: str(formData, 'rollback_family_id') || null,
@@ -102,6 +105,8 @@ function rolloutInputOf(f: FormData): RolloutInput {
 
 export type PreviewState = FleetFormState & {
   plan?: unknown
+  /** The hash of what was shown (review M-6): Create sends it back and is refused when the result would differ. */
+  digest?: string
   included?: { id: string; name: string; location: string }[]
   excluded?: { id: string; name: string; reasons: string[] }[]
   impact?: string[]
@@ -118,7 +123,9 @@ export async function previewFleetRolloutAction(_prev: PreviewState, formData: F
   if (!p.ok) return { error: p.error, issues: p.issues }
   const included = p.candidates.filter((c) => c.compatible).map((c) => ({ id: c.target_id, name: String(c.effective_inputs?.computer ?? c.target_id.slice(0, 8)), location: c.location_id }))
   const excluded = p.candidates.filter((c) => !c.compatible).map((c) => ({ id: c.target_id, name: String(c.effective_inputs?.computer ?? c.target_id.slice(0, 8)), reasons: c.incompatibility_reasons }))
-  return { issues: p.issues, plan: p.plan, included, excluded, impact: p.candidates[0]?.impact?.notes ?? [], effectiveRisk: p.plan.risk }
+  // Review M-6: the parameters are shown redacted (a value named like a secret never reaches the browser).
+  const plan = { ...p.plan, params: redactDetails(p.plan.params as JsonObject) }
+  return { issues: p.issues, plan, digest: previewDigest(p), included, excluded, impact: p.candidates[0]?.impact?.notes ?? [], effectiveRisk: p.plan.risk }
 }
 
 export async function createFleetRolloutAction(_prev: FleetFormState, formData: FormData): Promise<FleetFormState> {
@@ -126,7 +133,9 @@ export async function createFleetRolloutAction(_prev: FleetFormState, formData: 
   if (!g.ok) return { error: g.error }
   const slow = await refusalFor('admin_action', g.profile.id)
   if (slow) return { error: slow }
-  const res = await createRollout(createAdminClient(), await createClient(), actorOf(g.profile), rolloutInputOf(formData))
+  const digest = str(formData, 'preview_digest')
+  if (!/^[0-9a-f]{64}$/.test(digest)) return { error: 'Preview first: you create exactly what you saw.' }
+  const res = await createRollout(createAdminClient(), await createClient(), actorOf(g.profile), rolloutInputOf(formData), digest)
   revalidatePath('/admin/fleet')
   if (!res.ok) return { error: res.error, issues: res.issues }
   return { done: res.state === 'pending_approval' ? 'Created. It now waits for approval by another administrator.' : `Created (${res.state}).`, id: res.rolloutId }

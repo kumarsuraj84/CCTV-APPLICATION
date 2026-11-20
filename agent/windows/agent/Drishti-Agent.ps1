@@ -376,6 +376,19 @@ catch {
     exit 1
 }
 
+# F-1 fix round (review I-4): a health check-in made NOW while a fleet command runs, carrying the fleet reports given ($Upload). It
+# sends the acknowledgement before the run and keeps the computer visible (and its job's run lease alive) during it. Returns the
+# accepted answer or $null.
+$fleetHeartbeat = {
+    param($Upload)
+    $hdoc = $null
+    try { $hdoc = Invoke-DrishtiCollect -Kind 'health' } catch { $hdoc = $null }
+    Add-DrishtiCheckin -Journal $journal -Kind 'health' -Document $hdoc -BrandingReport $null -Fleet $Upload
+    $hsent = Send-DrishtiOutbox -Config $config -Credential $credential -Journal $journal
+    if ($hsent.Ok) { return $hsent.Response }
+    return $null
+}
+
 $failures = 0
 $unauthorised = 0
 while ($true) {
@@ -411,7 +424,7 @@ while ($true) {
             try { Update-DrishtiBranding -Answer $sent.Response -Config $config -Credential $credential }
             catch { Write-DrishtiLog -Path $paths.Log -Message ('branding failed: ' + $_.Exception.GetType().Name) }
             # F-1: signed commands and read-only requests (Drishti.Agent.Fleet.ps1). A failure is logged; the journal makes it safe to retry.
-            try { Invoke-DrishtiFleetAnswer -Answer $sent.Response -Paths $fp -DeviceId $credential.EndpointId -BaseUrl $config.server_url -Bearer ($credential.EndpointId + '.' + $credential.Secret) -LogPath $paths.Log }
+            try { Invoke-DrishtiFleetAnswer -Answer $sent.Response -Paths $fp -DeviceId $credential.EndpointId -BaseUrl $config.server_url -Bearer ($credential.EndpointId + '.' + $credential.Secret) -LogPath $paths.Log -Heartbeat $fleetHeartbeat }
             catch { Write-DrishtiLog -Path $paths.Log -Message ('fleet failed: ' + $_.Exception.GetType().Name) }
             $delay = Get-DrishtiNextDelaySeconds -ServerSec $journal.next_checkin_sec
             if ($journal.inventory_due -and (Get-DrishtiNowSec) -ge [double]$journal.inventory_hold_until) { $delay = 60 }

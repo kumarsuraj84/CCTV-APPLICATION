@@ -13,12 +13,13 @@ import { randomUUID } from 'node:crypto'
 import { createHash } from 'node:crypto'
 import type { CheckinResponse } from '@/lib/agent/protocol'
 import type { AgentSimulator } from '@/lib/agent/simulator'
-import { applyKeyMessage, checkEnvelope, pruneReplay, type CommandEnvelope, type ReplayState, type SignedCommand, type TrustedKey } from '@/lib/fleet/envelope'
+import { applyKeyMessage, checkEnvelope, pruneReplay, trustedFromList, type CommandEnvelope, type ReplayState, type SignedCommand, type TrustedKey } from '@/lib/fleet/envelope'
 import type { FleetReport, FleetReportKind } from '@/lib/fleet/agent-protocol'
 import { checkParams } from '@/lib/fleet/library'
 import type { JsonObject } from '@/lib/jobs/canonical'
 
-export type ExecOutcome = { outcome: 'applied' | 'failed' | 'partial'; exit_code: number; message?: string; output?: string; reboot_pending?: boolean }
+/** 'unknown': the run timed out and was ended (or the executor failed mid-run): something may have changed. */
+export type ExecOutcome = { outcome: 'applied' | 'failed' | 'partial' | 'unknown'; exit_code: number; message?: string; output?: string; reboot_pending?: boolean }
 
 /** What the simulated computer does when it executes; default: applies and the detection then matches. */
 export type Behaviour = (env: CommandEnvelope, pc: FleetPC) => ExecOutcome | Promise<ExecOutcome>
@@ -28,6 +29,28 @@ export type JournalEntry = {
   /** intent: written before acting; done: outcome recorded; not_applied: a crash left an intent and the detection rule showed nothing happened
    *  (answered to the server's reconcile request; only a LATER attempt of the same job may then run). */
   state: 'intent' | 'done' | 'not_applied'; outcome: ExecOutcome | null; at: number
+  /** The action was launched (the program started): from here on something may have changed even without an outcome. */
+  launched?: boolean
+}
+
+/**
+ * The answer to the server's reconcile request, from the journal and the detection rule (never by running again). F-1 fix round
+ * (review I-3): a run that STARTED is never reported as not applied: its detection decides (match: applied; a recorded partial stays
+ * partial; otherwise unknown, so a person decides). Only an intent that never launched, with a mismatching detection, is not applied.
+ * The PowerShell agent's Get-DrishtiReconcileAnswer is the twin (parity test).
+ */
+export function reconcileAnswer(entry: Pick<JournalEntry, 'state' | 'launched'> & { outcome: { outcome: string } | null } | null, detection: 'match' | 'mismatch' | 'inconclusive' | 'unsupported'): 'applied' | 'not_applied' | 'partial' | 'unknown' {
+  if (!entry) return 'not_applied'
+  if (entry.state === 'not_applied') return 'not_applied'
+  if (entry.state === 'done') {
+    const o = entry.outcome?.outcome
+    if (o === 'applied' || detection === 'match') return 'applied'
+    if (o === 'partial') return 'partial'
+    return 'unknown'
+  }
+  if (detection === 'match') return 'applied'
+  if (detection === 'mismatch') return entry.launched ? 'unknown' : 'not_applied'
+  return 'unknown'
 }
 
 export type FleetDisk = {
@@ -48,6 +71,8 @@ export class FleetPC {
   readonly executions = new Map<string, number>()
   /** Set to make the next execution stop right after the intent record (a power loss mid-action). */
   crashAfterIntent = false
+  /** Set to make the next execution stop after the program started (the action may have changed something). */
+  crashAfterLaunch = false
   /** Detection answers this instead of the machine state (e.g. 'inconclusive'). */
   detectionOverride: 'match' | 'mismatch' | 'inconclusive' | null = null
   lastAnswer: CheckinResponse | null = null
@@ -66,11 +91,9 @@ export class FleetPC {
   }
 
   /** The keys received at enrolment (EnrolResponse.signing_keys). */
-  trustKeys(keys: { key_id: string; x: string; y: string; not_after?: string | null }[]): void {
-    for (const k of keys) {
-      if (!this.disk.keys.some((x) => x.key_id === k.key_id)) {
-        this.disk.keys.push({ key_id: k.key_id, x: k.x, y: k.y, not_after_ms: k.not_after ? Date.parse(k.not_after) : null, revoked: false })
-      }
+  trustKeys(keys: { key_id: string; x: string; y: string; not_after?: string | null; generation?: number }[]): void {
+    for (const k of trustedFromList(keys)) {
+      if (!this.disk.keys.some((x) => x.key_id === k.key_id)) this.disk.keys.push(k)
     }
   }
 
@@ -133,7 +156,12 @@ export class FleetPC {
     // Idempotency: a key already journalled is never run again; its record is reported.
     const prior = this.disk.journal.find((j) => j.idempotency_key === env.idempotency_key)
     if (prior && !(prior.state === 'not_applied' && env.attempt > prior.attempt)) {
-      if (prior.state === 'done' && prior.outcome) this.reportOutcome(env, prior.outcome)
+      // F-1 fix round (review I-3): the recorded outcome is reported against THIS command (a later attempt has a new command and
+      // lease; the old command's report would be refused as stale and the job would loop to "attempts exhausted").
+      if (prior.state === 'done' && prior.outcome) {
+        this.report('ack', env.job_id, env.command_id, {})
+        this.reportOutcome(env, { ...prior.outcome, message: `from the journal: this change already ran (attempt ${prior.attempt})` })
+      }
       return
     }
     if (prior) this.disk.journal = this.disk.journal.filter((j) => j !== prior)
@@ -166,7 +194,13 @@ export class FleetPC {
       this.disk.pending = this.disk.pending.filter((p) => p.command_id !== cmd.command_id)
       throw new Error('simulated crash after the intent record')
     }
+    entry.launched = true
     this.executions.set(env.idempotency_key, (this.executions.get(env.idempotency_key) ?? 0) + 1)
+    if (this.crashAfterLaunch) {
+      this.crashAfterLaunch = false
+      this.disk.pending = this.disk.pending.filter((p) => p.command_id !== cmd.command_id)
+      throw new Error('simulated crash while the action ran')
+    }
     const out = await (this.o.behaviour ?? FleetPC.applies)(env, this)
     entry.state = 'done'
     entry.outcome = out
@@ -208,14 +242,9 @@ export class FleetPC {
       const env = this.envOf(q.job_id)
       if (q.kind === 'reconcile') {
         // From the journal; an intent without an outcome (crash) is decided by the detection rule, never by running again.
-        let state: 'applied' | 'not_applied' | 'partial' | 'unknown' = 'not_applied'
-        if (journal?.state === 'done') state = journal.outcome?.outcome === 'applied' ? 'applied' : journal.outcome?.outcome === 'partial' ? 'partial' : 'not_applied'
-        else if (journal?.state === 'not_applied') state = 'not_applied'
-        else if (journal?.state === 'intent') {
-          const d = env ? this.detect(env).outcome : 'unsupported'
-          state = d === 'match' ? 'applied' : d === 'mismatch' ? 'not_applied' : 'unknown'
-          if (state === 'not_applied') journal.state = 'not_applied'
-        }
+        const det = journal && (journal.state === 'intent' || (journal.state === 'done' && journal.outcome?.outcome !== 'applied')) && env ? this.detect(env).outcome : 'unsupported'
+        const state = reconcileAnswer(journal ?? null, det)
+        if (journal?.state === 'intent' && state === 'not_applied') journal.state = 'not_applied'
         this.report('reconcile', q.job_id, journal?.command_id, { state, evidence: journal ? `journal:${journal.state}` : 'no journal entry' })
       } else if (q.kind === 'verify' && env) {
         const v = this.detect(env)
