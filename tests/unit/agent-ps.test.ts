@@ -14,7 +14,8 @@ import { describe, expect, it } from 'vitest'
 const ROOT = path.resolve(__dirname, '../..')
 const DIR = path.join(ROOT, 'agent', 'windows', 'agent')
 // W-1: plus the branding library and the per-user helper (every rule below holds for them too).
-const FILES = ['Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Install-DrishtiAgent.ps1', 'Uninstall-DrishtiAgent.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti-UserHelper.ps1']
+// F-1: plus the fleet executor (every rule below holds for it too).
+const FILES = ['Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Install-DrishtiAgent.ps1', 'Uninstall-DrishtiAgent.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti-UserHelper.ps1', 'Drishti.Agent.Fleet.ps1']
 const src = (f: string) => readFileSync(path.join(DIR, f), 'utf8')
 /** The code without comments (help blocks and # lines), so the rules judge what runs, not what is explained. */
 const code = (f: string) => src(f).replace(/<#[\s\S]*?#>/g, '').split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n')
@@ -62,7 +63,9 @@ describe('Windows agent scripts: static rules (E-1)', () => {
     expect(lib).toMatch(/SecurityProtocolType\]::Tls12/)
     // W-1: the image download goes to the configured server's /api/agent/asset only, with certificate checks on, no redirect.
     const br = code('Drishti.Agent.Branding.ps1')
-    expect(br).toMatch(/\$uri = \$BaseUrl\.TrimEnd\('\/'\) \+ '\/api\/agent\/asset'/)
+    // F-1: the same function fetches a signed command's package; its path is one of exactly two.
+    expect(br).toMatch(/\[ValidateSet\('\/api\/agent\/asset', '\/api\/agent\/artifact'\)\]\[string\]\$Path = '\/api\/agent\/asset'/)
+    expect(br).toMatch(/\$uri = \$BaseUrl\.TrimEnd\('\/'\) \+ \$Path/)
     expect(br).toMatch(/Invoke-WebRequest -Uri \$uri -Method Post .*-MaximumRedirection 0/)
     expect(br).toMatch(/SecurityProtocolType\]::Tls12/)
     expect(code('Drishti-Agent.ps1')).toMatch(/Invoke-DrishtiStageBranding -BaseUrl \$Config\.server_url/)
@@ -175,7 +178,7 @@ describe.skipIf(!windows)('Windows agent scripts: parser and pure functions (E-1
 describe('Windows agent scripts: review fix round 1 (static rules)', () => {
   it('I-2: the installer refuses an unsafe existing folder and locks the Drishti parents; the agent checks its folders before it starts', () => {
     const install = code('Install-DrishtiAgent.ps1')
-    expect(install).toMatch(/foreach \(\$d in @\(\$dataParent, \$DataRoot, \$paths\.Outbox, \$paths\.Work, \$paths\.Logs, \$paths\.Dead, \$bp\.Assets, \$bp\.Slideshow, \$bp\.Branding, \$installParent, \$InstallDir\)\) \{\s+\$p = Get-DrishtiFolderProblem/)
+    expect(install).toMatch(/foreach \(\$d in @\(\$dataParent, \$DataRoot, \$paths\.Outbox, \$paths\.Work, \$paths\.Logs, \$paths\.Dead, \$bp\.Assets, \$bp\.Slideshow, \$bp\.Branding, \$fp\.Root, \$fp\.Staging, \$fp\.Journal, \$fp\.Work, \$installParent, \$InstallDir\)\) \{\s+\$p = Get-DrishtiFolderProblem/)
     expect(install).toMatch(/Get-DrishtiFolderProblem -Path \$bp\.Results -AllowUsersCreate/)
     expect(install.indexOf('Get-DrishtiFolderProblem')).toBeLessThan(install.indexOf('New-DrishtiPrivateFolder -Path $dataParent'))
     expect(install).toMatch(/New-DrishtiPrivateFolder -Path \$dataParent\r?\n/)

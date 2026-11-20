@@ -943,6 +943,52 @@ describe('capability access model (P2-1)', () => {
       branding_immutable: [],
       branding_scope_rank: [],
       branding_utc: [],
+      // F-1 (20261021000058): the two fleet agent functions for agent_service alone; the signer's five for fleet_signer alone; the person's
+      // decisions for signed-in people (auth.uid()); the store and library for the web app; the worker's fenced functions; the rest internal.
+      agent_fleet_exchange: ['agent_service'],
+      agent_fleet_artifact: ['agent_service'],
+      fleet_signer_prepare: ['fleet_signer'],
+      fleet_signer_store: ['fleet_signer'],
+      fleet_signer_key_publish: ['fleet_signer'],
+      fleet_signer_key_revoke: ['fleet_signer'],
+      fleet_signer_keys: ['fleet_signer'],
+      fleet_approval_record: ['authenticated'],
+      fleet_artifact_review: ['authenticated'],
+      fleet_target_preview: ['authenticated'],
+      fleet_may_operate: ['authenticated'],
+      fleet_may_view: ['authenticated'],
+      fleet_visible_targets: ['authenticated'],
+      fleet_store_read: web,
+      fleet_store_commit: web,
+      fleet_store_next_seq: web,
+      fleet_artifact_create: web,
+      fleet_artifact_archive: web,
+      fleet_audit: web,
+      fleet_store_lease: server,
+      fleet_worker_store: ['monitor_worker'],
+      fleet_worker_orgs: ['monitor_worker'],
+      fleet_worker_snapshot: ['monitor_worker'],
+      fleet_worker_inbox: ['monitor_worker'],
+      fleet_worker_reports_done: ['monitor_worker'],
+      fleet_worker_request_open: ['monitor_worker'],
+      fleet_worker_request_close: ['monitor_worker'],
+      fleet_worker_open_requests: ['monitor_worker'],
+      fleet_worker_prune: ['monitor_worker'],
+      fleet_store_apply: [],
+      fleet_store_lease_core: [],
+      fleet_ns_lock: [],
+      fleet_check_author: [],
+      fleet_caller_admin: [],
+      fleet_caller_signed_in_at: [],
+      fleet_token_hash: [],
+      fleet_fail: [],
+      fleet_required_approvals: [],
+      fleet_risk_rank: [],
+      fleet_now_ms: [],
+      fleet_action_capability: [],
+      fleet_capabilities: [],
+      fleet_immutable: [],
+      fleet_rollout_guard: [],
     }
     for (const [name, grantees] of Object.entries(expected)) {
       const f = byName.get(name)
@@ -996,6 +1042,8 @@ describe('capability access model (P2-1)', () => {
       'status_rollups',
       // W-1: the branding states of the caller's IT view, and the metadata check of the row-level security (tests/integration/branding-db.test.ts).
       'branding_status_endpoints', 'branding_status_sessions', 'branding_may_view',
+      // F-1: fleet decisions as the person (approval ledger, library review, target preview, may operate) and the row-level security checks.
+      'fleet_approval_record', 'fleet_artifact_review', 'fleet_target_preview', 'fleet_may_operate', 'fleet_may_view', 'fleet_visible_targets',
     ])
     for (const f of data ?? []) {
       expect(f.grantees.filter((g) => g === 'anon' || g.startsWith('PUBLIC')), `${f.name}(${f.args})`).toEqual([])

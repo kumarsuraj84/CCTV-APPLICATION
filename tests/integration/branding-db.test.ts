@@ -104,7 +104,7 @@ describe('W-1: wallpaper and screensaver as desired state (database)', () => {
     it('agent_service may execute exactly the seven agent functions; no other role may call the three branding ones; no agent path writes a policy', async () => {
       const rows = ((await call(adminClient(), 'function_privileges')).data ?? []) as { name: string; grantees: string[] }[]
       expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(
-        ['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_rotate'])
+        ['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_fleet_artifact', 'agent_fleet_exchange', 'agent_rotate'])
       for (const f of rows.filter((x) => x.name.startsWith('agent_branding'))) expect(f.grantees, f.name).toEqual(['agent_service'])
       for (const f of rows.filter((x) => ['branding_policy_publish', 'branding_policy_withdraw', 'branding_asset_create', 'branding_asset_archive', 'branding_settings_set', 'branding_effective_preview'].includes(x.name))) {
         expect(f.grantees.sort(), f.name).toEqual(['app_web', 'service_role'])

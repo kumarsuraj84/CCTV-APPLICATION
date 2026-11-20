@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { InMemoryJobStore } from '@/lib/jobs/store'
 import type { Job, NewJobEvent, Rollout } from '@/lib/jobs/types'
-import { makePlan } from '@/lib/jobs/testing'
+// F-1: newTestStore() is the in-memory store here; tests/integration/fleet-store-contract.test.ts runs the same cases on the database store.
+import { makePlan, newTestStore } from '@/lib/jobs/testing'
 
 function rollout(id: string): Rollout {
   return {
@@ -28,7 +28,7 @@ const ev = (at: number, reason = 'x'): NewJobEvent => ({
 
 describe('InMemoryJobStore', () => {
   it('creates records at version 1 and returns copies', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     const r = await s.commit({ rollouts: [{ record: rollout('r1'), expected_version: null }] })
     expect(r.ok && r.value.rollouts[0].version).toBe(1)
     const a = await s.getRollout('r1')
@@ -37,7 +37,7 @@ describe('InMemoryJobStore', () => {
   })
 
   it('compare-and-set: a write with a stale version is refused and nothing in the changeset is written', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ rollouts: [{ record: rollout('r1'), expected_version: null }], jobs: [{ record: job('j1', 't1'), expected_version: null }] })
     const j = (await s.getJob('j1'))!
     const first = await s.commit({ jobs: [{ record: { ...j, state: 'offered' }, expected_version: j.version }] })
@@ -56,21 +56,21 @@ describe('InMemoryJobStore', () => {
   })
 
   it('refuses to create a record that exists, and to update one that does not', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: null }] })
     expect((await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: null }] })).ok).toBe(false)
     expect((await s.commit({ jobs: [{ record: job('j2', 't1'), expected_version: 1 }] })).ok).toBe(false)
   })
 
   it('refuses the same record twice in one changeset', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: null }] })
     const r = await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: 1 }, { record: job('j1', 't1'), expected_version: 1 }] })
     expect(r.ok).toBe(false)
   })
 
   it('events get consecutive sequence numbers in commit order; the sequence, not the wall time, is the order', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ events: [ev(5), ev(5)] })
     await s.commit({ events: [ev(7)] })
     expect((await s.commit({ events: [ev(6)] })).ok).toBe(true)
@@ -78,7 +78,7 @@ describe('InMemoryJobStore', () => {
   })
 
   it('a guard on a record or slot read earlier refuses the commit when it changed (write skew)', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: null }, { record: job('j2', 't2'), expected_version: null }] })
     const slots = await s.readSlots(['location:L'])
     // Writer A offers j1 and bumps the location slot.
@@ -93,7 +93,7 @@ describe('InMemoryJobStore', () => {
   })
 
   it('leases: another holder only after expiry and with a higher fencing token; a stale fence is refused', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     const a = await s.acquireLease('offering', 'A', 0, 1000)
     expect(a.ok && a.value.token).toBe(1)
     expect((await s.acquireLease('offering', 'B', 500, 1000)).ok).toBe(false)
@@ -108,7 +108,7 @@ describe('InMemoryJobStore', () => {
   })
 
   it('lists jobs by rollout, by target and by state', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ jobs: [{ record: job('j1', 't1'), expected_version: null }, { record: job('j2', 't2', 'offered'), expected_version: null }, { record: { ...job('j3', 't1'), rollout_id: 'r2' }, expected_version: null }] })
     expect((await s.listJobsByRollout('r1')).map((j) => j.id)).toEqual(['j1', 'j2'])
     expect((await s.listJobsByTarget('t1')).map((j) => j.id)).toEqual(['j1', 'j3'])
@@ -116,20 +116,20 @@ describe('InMemoryJobStore', () => {
   })
 
   it('filters events by rollout and job', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ events: [ev(1), { ...ev(2), rollout_id: 'r2' }, { ...ev(3), job_id: 'j1', entity: 'job' }] })
     expect(await s.listEvents({ rollout_id: 'r2' })).toHaveLength(1)
     expect(await s.listEvents({ job_id: 'j1' })).toHaveLength(1)
   })
 
   it('hands out increasing rollout sequence numbers', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     expect(await s.nextRolloutSeq()).toBe(1)
     expect(await s.nextRolloutSeq()).toBe(2)
   })
 
   it('events are frozen copies: changing a returned event changes nothing', async () => {
-    const s = new InMemoryJobStore()
+    const s = newTestStore()
     await s.commit({ events: [ev(1, 'original')] })
     const [e] = await s.listEvents()
     try { (e as { reason: string }).reason = 'edited' } catch { /* frozen */ }

@@ -78,7 +78,7 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       const { data, error } = await call(adminClient(), 'function_privileges')
       expect(error).toBeNull()
       const rows = (data ?? []) as { name: string; grantees: string[] }[]
-      expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_rotate'])
+      expect(rows.filter((f) => f.grantees.includes('agent_service')).map((f) => f.name).sort()).toEqual(['agent_authenticate', 'agent_branding_asset', 'agent_branding_desired', 'agent_branding_report', 'agent_checkin', 'agent_enrol', 'agent_fleet_artifact', 'agent_fleet_exchange', 'agent_rotate'])
       for (const f of rows.filter((x) => x.name.startsWith('agent_'))) {
         expect(f.grantees.filter((g) => g !== 'agent_service'), f.name).toEqual([])
       }
@@ -90,8 +90,13 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       const description = await rest(process.env.SUPABASE_SERVICE_ROLE_KEY!, '/')
       const relations = Object.keys((description.body as { definitions?: Record<string, unknown> }).definitions ?? {})
       expect(relations.length).toBeGreaterThan(40)
-      // No approval, command or job table exists yet (E-2 adds them; it must keep agent_service away from them).
-      expect(relations.filter((r) => /approval|command|job/i.test(r))).toEqual([])
+      // F-1 added the approval, command and job tables; agent_service reaches none of them (the loop below reads every relation, these
+      // included, and the fleet write attempts follow).
+      expect(relations.filter((r) => /approval|command|job/i.test(r)).sort()).toEqual(['fleet_approvals', 'fleet_commands', 'fleet_jobs'])
+      for (const r of ['fleet_rollouts', 'fleet_jobs', 'fleet_approvals', 'fleet_commands', 'fleet_artifacts', 'fleet_agent_reports']) {
+        const write = await rest(key, `/${r}`, { method: 'POST', body: { org_id: orgId } })
+        expect(write.status, `write ${r}`).toBeGreaterThanOrEqual(400)
+      }
       for (const r of relations) {
         const read = await rest(key, `/${r}?select=*&limit=1`)
         expect(read.status, `read ${r}`).toBeGreaterThanOrEqual(400)
@@ -103,7 +108,7 @@ describe('E-1: endpoint enrolment and check-in (database)', () => {
       // Its API description lists nothing it could use but its own functions.
       const own = await rest(key, '/')
       const paths = Object.keys((own.body as { paths?: Record<string, unknown> }).paths ?? {}).filter((p) => p !== '/')
-      expect(paths.sort()).toEqual(['/rpc/agent_authenticate', '/rpc/agent_branding_asset', '/rpc/agent_branding_desired', '/rpc/agent_branding_report', '/rpc/agent_checkin', '/rpc/agent_enrol', '/rpc/agent_rotate'])
+      expect(paths.sort()).toEqual(['/rpc/agent_authenticate', '/rpc/agent_branding_asset', '/rpc/agent_branding_desired', '/rpc/agent_branding_report', '/rpc/agent_checkin', '/rpc/agent_enrol', '/rpc/agent_fleet_artifact', '/rpc/agent_fleet_exchange', '/rpc/agent_rotate'])
     })
 
     it('calls no other function: limiter, administration, credentials, video, diagnostics are all refused', async () => {

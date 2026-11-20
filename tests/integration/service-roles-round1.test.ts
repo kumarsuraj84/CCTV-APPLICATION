@@ -69,7 +69,8 @@ function expectedGrants(): string[] {
   // columns UPDATE) are revoked on purpose: every worker write is now a fenced function that checks the lease token in the same
   // transaction. The worker holds no table or column write at all.
   // E-1 (20261021000053): agent_service holds the schema and nothing else (no table, no column: its four functions only).
-  for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service']) add(role, 'USAGE', ['schema:public'])
+  // F-1 (20261021000058): fleet_signer likewise (the signer service: its five functions only, no table).
+  for (const role of ['app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service', 'fleet_signer']) add(role, 'USAGE', ['schema:public'])
   return lines.sort()
 }
 
@@ -93,6 +94,7 @@ describe('P2-6 review round 1: grants and database fixes', () => {
     expect(lines).toEqual(expectedGrants())
     expect(lines.filter((l) => l.startsWith('video_gateway'))).toEqual(['video_gateway USAGE schema:public'])
     expect(lines.filter((l) => l.startsWith('agent_service'))).toEqual(['agent_service USAGE schema:public'])
+    expect(lines.filter((l) => l.startsWith('fleet_signer'))).toEqual(['fleet_signer USAGE schema:public'])
   })
 
   it('M-1: app_web updates the recorder clock and the profile columns the web code writes, and nothing else of those two tables', async () => {

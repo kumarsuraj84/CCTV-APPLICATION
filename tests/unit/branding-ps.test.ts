@@ -325,11 +325,13 @@ describe('W-1 fix round 1: static rules', () => {
     // Fix round 2: forget-and-pause only when the server took the check-in WITHOUT the report (see the round-2 rules below).
     expect(agent).toMatch(/report_paused_until = \(Get-DrishtiNowSec\) \+ 86400/)
     // M-8: the document is fitted to what the report leaves.
-    expect(agent).toMatch(/Get-DrishtiSendableDocument -Document \$Document -MaxBytes \(240000 - \(Get-DrishtiReportBytes \$BrandingReport\)\)/)
+    // F-1: minus the fleet part too.
+    expect(agent).toMatch(/Get-DrishtiSendableDocument -Document \$Document -MaxBytes \(240000 - \(Get-DrishtiReportBytes \$BrandingReport\) - \$fleetBytes\)/)
   })
   it('I-5 / M-9: the agent declares the branding feature; a helper task that cannot start is logged', () => {
     // Fix round 2 (re-review N-1): as a request header, never a body field.
-    expect(code('Drishti.Agent.Common.ps1')).toMatch(/'X-Drishti-Features' = 'branding'/)
+    // F-1: 'branding,fleet' (the fleet agent declares both).
+    expect(code('Drishti.Agent.Common.ps1')).toMatch(/'X-Drishti-Features' = 'branding,fleet'/)
     expect(agent).toMatch(/\$why = Start-DrishtiUserHelpers/)
     expect(code('Drishti.Agent.Branding.ps1')).toMatch(/is not registered \(reinstall the agent\)/)
   })
@@ -388,7 +390,7 @@ const e1CheckinRequest = z.strictObject({
 describe('W-1 fix round 2: an older (E-1) server still takes a W-1 agent\'s check-ins (static rules)', () => {
   it('N-1: the capability is a request header, never a body field; a 400 with a report is retried once without the report', () => {
     const common = code('Drishti.Agent.Common.ps1')
-    expect(common).toMatch(/\$headers = @\{ 'X-Drishti-Features' = 'branding' \}/)
+    expect(common).toMatch(/\$headers = @\{ 'X-Drishti-Features' = 'branding,fleet' \}/)
     expect(common).not.toMatch(/\$body\['features'\]/)
     const send = code('Drishti-Agent.ps1').slice(code('Drishti-Agent.ps1').indexOf('function Send-DrishtiOutbox'))
     expect(send).toMatch(/if \(\$r\.Status -eq 400\) \{\s+\$bare = Remove-DrishtiBrandingReport -Json \$json/)

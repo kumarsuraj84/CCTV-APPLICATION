@@ -52,7 +52,7 @@ describe('the proxy and the agent routes', () => {
     const res = await post('/api/agent/anything')
     expect(m.sessionLookups).toBe(1)
     expect([302, 303, 307, 401]).toContain(res.status)
-    expect([...AGENT_PATHS].sort()).toEqual(['/api/agent/asset', '/api/agent/checkin', '/api/agent/enrol'])
+    expect([...AGENT_PATHS].sort()).toEqual(['/api/agent/artifact', '/api/agent/asset', '/api/agent/checkin', '/api/agent/enrol'])
   })
 
   it('the agent body limit is 256 KB by the declared length; a body without a length is refused', () => {

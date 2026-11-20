@@ -28,7 +28,8 @@ function walk(dir: string, out: string[] = []): string[] {
   return out
 }
 
-const GUARDS = new Set(['requireFreshAdministration', 'requireFreshProfile', 'requireFreshFor'])
+// F-1: requireFreshFleet (administrative role + a fleet capability + fresh sign-in) is one of the guards of lib/auth/fresh.ts too.
+const GUARDS = new Set(['requireFreshAdministration', 'requireFreshProfile', 'requireFreshFor', 'requireFreshFleet'])
 const scriptKind = (file: string) =>
   /\.(tsx)$/.test(file) ? ts.ScriptKind.TSX : /\.(jsx)$/.test(file) ? ts.ScriptKind.JSX : /\.(m?js|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS
 const parse = (src: string, file: string) => ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, scriptKind(file))
@@ -195,6 +196,8 @@ const ALLOWED: Record<string, string> = {
   'app/api/agent/asset/route.ts#POST': 'machine download of an image of the device\'s own desired state, with the device credential (no person, no session; reads only)',
   'app/api/branding/assets/[id]/route.ts#GET': 'reads only: the preview of a branding picture, decided as the person by row-level security',
   'lib/actions/admin/branding.ts#previewBrandingScopeAction': 'reads only: which computers a policy at this scope would reach (the publish is guarded)',
+  // F-1: the package of one of the device's own live signed commands (the device credential; no person, no session; reads only).
+  'app/api/agent/artifact/route.ts#POST': 'machine download of an approved package named by one of the device\'s own live signed commands, with the device credential (no person, no session; reads only)',
 }
 
 /** Must be guarded (the review's list and the controller's: access, people, credentials, merge, archive, moves, monitoring, devices,
@@ -221,6 +224,10 @@ const MUST_BE_GUARDED = [
   'lib/actions/admin/branding.ts#publishBrandingPolicyAction', 'lib/actions/admin/branding.ts#withdrawBrandingPolicyAction',
   'lib/actions/admin/branding.ts#uploadBrandingAssetAction', 'lib/actions/admin/branding.ts#archiveBrandingAssetAction',
   'lib/actions/admin/branding.ts#setBrandingTargetAction',
+  // F-1: the library, rollouts, approvals and their operation (the database decides again as the person).
+  'lib/actions/admin/fleet.ts#uploadFleetArtifactAction', 'lib/actions/admin/fleet.ts#reviewFleetArtifactAction', 'lib/actions/admin/fleet.ts#archiveFleetArtifactAction',
+  'lib/actions/admin/fleet.ts#previewFleetRolloutAction', 'lib/actions/admin/fleet.ts#createFleetRolloutAction', 'lib/actions/admin/fleet.ts#decideFleetRolloutAction',
+  'lib/actions/admin/fleet.ts#operateFleetRolloutAction', 'lib/actions/admin/fleet.ts#resolveFleetJobAction',
 ]
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])

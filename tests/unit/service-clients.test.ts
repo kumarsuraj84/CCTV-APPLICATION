@@ -17,6 +17,8 @@ describe('serviceKeyFor', () => {
       app_web: 'SUPABASE_APP_WEB_KEY', media_service: 'SUPABASE_MEDIA_SERVICE_KEY', monitor_worker: 'SUPABASE_MONITOR_WORKER_KEY', video_gateway: 'SUPABASE_VIDEO_GATEWAY_KEY',
       // E-1: the agent routes of the web process.
       agent_service: 'SUPABASE_AGENT_SERVICE_KEY',
+      // F-1: the signer service.
+      fleet_signer: 'SUPABASE_FLEET_SIGNER_KEY',
     })
     expect(SCRIPT_ENV).toEqual(SERVICE_KEY_ENV)
   })
