@@ -39,6 +39,7 @@ const E1 = 'supabase/migrations/20261021000053_e1_endpoint_enrolment.sql'
 const W1 = 'supabase/migrations/20261021000055_w1_branding.sql'
 const F1 = 'supabase/migrations/20261021000058_f1_fleet_changes.sql'
 const F1R2 = 'supabase/migrations/20261021000060_f1_review_fixes_2.sql'
+const M1 = 'supabase/migrations/20261021000061_m1_central_monitoring.sql'
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   // Access rights: grants and revocations (the access editor; the super administrator's automatic grants in the database).
@@ -150,6 +151,12 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('discover_all_started', 'monitoring', 'Find cameras for all locations started', 'lib/inventory/discover-all.ts'),
   A('discover_all_finished', 'monitoring', 'Find cameras for all locations finished', 'lib/inventory/discover-all.ts'),
   A('discover_all_stopped', 'monitoring', 'Find cameras for all locations stopped', 'lib/inventory/discover-all.ts'),
+  // M-1: central monitoring changes (as the person, in the database).
+  A('mon_check_saved', 'monitoring', 'Monitoring check saved (enabled, interval, thresholds)', M1),
+  A('mon_dependency_set', 'monitoring', 'Device network parent set', M1),
+  A('mon_dependency_cleared', 'monitoring', 'Device network parent removed', M1),
+  A('mon_window_created', 'monitoring', 'Maintenance window created', M1),
+  A('mon_window_cancelled', 'monitoring', 'Maintenance window ended early', M1),
   // Camera groups.
   A('group_created', 'groups', 'Group created', GROUPS),
   A('group_renamed', 'groups', 'Group renamed', GROUPS),

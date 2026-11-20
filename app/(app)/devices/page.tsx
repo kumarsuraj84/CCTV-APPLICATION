@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { CentralPanel } from '@/components/central/CentralPanel'
 import { MonitoringBanner } from '@/components/monitor/MonitoringBanner'
 import { StatusBadge } from '@/components/monitor/StatusBadge'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -11,11 +12,14 @@ import { formatUptime, getStates, isStale } from '@/lib/queries/status'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { formatDateTime } from '@/lib/time'
+import { DASHBOARD_STATES, getCentralDashboard, listIncidents, type CentralDashboard, type DashboardFilter, type Incident } from '@/lib/central/queries'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export const metadata = { title: 'Device Dashboard' }
 
-export default async function DevicesPage({ searchParams }: { searchParams: Promise<{ type?: string }> }) {
-  const { type } = await searchParams
+export default async function DevicesPage({ searchParams }: { searchParams: Promise<{ type?: string; state?: string; location?: string }> }) {
+  const { type, state: stateParam, location: locationParam } = await searchParams
   // P2-2 (AC-4): IT devices need it.inventory.view or it.monitoring.view; row security then shows only the granted locations and assets.
   const profile = await requireCapability(IT_VIEW)
   const active = (DEVICE_TYPES as readonly string[]).includes(type ?? '') ? type : undefined
@@ -27,6 +31,21 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   const monitoring = await getMonitoringState(admin)
   const [states, uptime] = await Promise.all([getStates(supabase, 'device', ids), uptimeForPage(admin, profile.org_id, 'device', ids, '24h', monitoring)])
   const now = new Date()
+  // M-1: the central monitoring section (states with reasons and ages, root causes), read as the person (row-level security).
+  const centralState = (DASHBOARD_STATES as readonly string[]).includes(stateParam ?? '') ? (stateParam as DashboardFilter) : undefined
+  const centralLocation = UUID.test(locationParam ?? '') ? locationParam : undefined
+  let central: CentralDashboard | null = null
+  let centralError: string | null = null
+  let openIncidents: Incident[] = []
+  try {
+    ;[central, { open: openIncidents }] = await Promise.all([
+      getCentralDashboard(supabase, { state: centralState, locationId: centralLocation }),
+      listIncidents(supabase, { locationId: centralLocation }),
+    ])
+  } catch (e) {
+    centralError = e instanceof Error ? e.message : 'Could not read the monitoring states.'
+  }
+  const { data: locationRows } = await supabase.from('locations').select('id, code, name').eq('is_active', true).order('code').limit(1000)
   // The summary: OK (answers its check), NOT OK (does not), and the rest (never checked, or not checked lately).
   let ok = 0
   let notOk = 0
@@ -45,6 +64,8 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
     <div className="space-y-4">
       <PageHeader title="Device Dashboard" description="Servers, attendance machines, footfall counters and other devices you can see. Each device is pinged about every minute." />
       <MonitoringBanner monitoring={monitoring} />
+      <CentralPanel data={central} error={centralError} state={centralState} locationId={centralLocation} locations={locationRows ?? []} incidents={openIncidents} now={now} />
+      <h2 className="pt-2 text-base font-semibold">Reachability (ping) and uptime</h2>
       <dl className="grid grid-cols-3 gap-3" aria-label="Device summary">
         {tiles.map((t) => (
           <div key={t.label} className="rounded-xl border bg-card px-4 py-3">

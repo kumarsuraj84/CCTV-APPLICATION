@@ -15,6 +15,10 @@ import { startFleetLoop } from '@/lib/fleet/loop'
 import { FLEET_LEASE_NAME } from '@/lib/fleet/worker'
 import { httpSignerClient, SIGNER_DEFAULT_PORT } from '@/lib/fleet/signer-http'
 import { getSecret } from '@/lib/secrets'
+import { startCentralLoop } from '@/lib/central/loop'
+import { realCentralProbes } from '@/lib/central/probes'
+import { CENTRAL_LEASE_NAME } from '@/lib/central/worker'
+import { registerEndpoints } from '@/lib/security/targets'
 
 /** How long a stop request waits for the checks in progress before the process exits anyway. */
 const SHUTDOWN_WAIT_MS = 15_000
@@ -31,7 +35,7 @@ async function main() {
     process.exit(1)
   })
 
-  const started: { supervisor?: WorkerSupervisor; fleet?: { stop(): Promise<void> } } = {}
+  const started: { supervisor?: WorkerSupervisor; fleet?: { stop(): Promise<void> }; central?: { stop(): Promise<void> } } = {}
   let stopping = false
   // SIGBREAK is what Ctrl+Break and closing the console send on Windows.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) {
@@ -43,7 +47,7 @@ async function main() {
       stopping = true
       // P2-7: the checks in progress finish (their writes still fenced with a valid token), then the lease is handed back so that
       // another worker can take it at once.
-      void Promise.all([started.fleet?.stop().catch(() => undefined), started.supervisor ? started.supervisor.stop(SHUTDOWN_WAIT_MS) : Promise.resolve(true)]).then(([, drained]) => {
+      void Promise.all([started.fleet?.stop().catch(() => undefined), started.central?.stop().catch(() => undefined), started.supervisor ? started.supervisor.stop(SHUTDOWN_WAIT_MS) : Promise.resolve(true)]).then(([, , drained]) => {
         logger.info({ event: 'worker_stopped', signal, finishedCurrentChecks: drained })
         process.exit(0)
       })
@@ -115,6 +119,24 @@ async function main() {
         ? httpSignerClient(process.env.SIGNER_URL ?? `http://127.0.0.1:${SIGNER_DEFAULT_PORT}`, signerToken)
         : { health: async () => ({ ok: false }), sign: async () => ({ ok: false, reason: 'signer_not_configured', retry: true }) },
       holder: fleetLease.holder,
+      log: (e) => logger.info(e),
+    },
+    log: (e) => (String(e.event).endsWith('failed') ? logger.warn(e) : logger.info(e)),
+  })
+  // M-1 (docs/drishti/central-monitoring.md): central IT monitoring under its OWN worker lease 'central' (independent of 'monitor' and
+  // 'fleet'). It contacts only devices whose checks an administrator enabled (their endpoints are registered with the target guard by the
+  // tick itself); agent checks read E-1 evidence; every write is fenced.
+  const centralLease = new WorkerLease({
+    rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
+    name: CENTRAL_LEASE_NAME,
+    holderInfo: { host: hostname(), pid: process.pid, role: 'central' },
+  })
+  started.central = startCentralLoop({
+    lease: centralLease,
+    deps: {
+      rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
+      probes: realCentralProbes,
+      register: (list) => registerEndpoints(list),
       log: (e) => logger.info(e),
     },
     log: (e) => (String(e.event).endsWith('failed') ? logger.warn(e) : logger.info(e)),

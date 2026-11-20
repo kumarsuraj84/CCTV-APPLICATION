@@ -1593,6 +1593,234 @@ isOneToOne: true
                   Relationships: [
                     
                   ]
+                },"mon_check_state": {
+                  Row: {
+                    "asset_id": string,"backoff": number,"check_id": string,"consecutive_fail": number,"consecutive_ok": number,"evidence_at": string | null,"last_detail": string | null,"last_outcome": string | null,"last_run_at": string | null,"next_due_at": string,"org_id": string,"reason": string,"state": string,"state_since": string | null,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"backoff"?: number,"check_id": string,"consecutive_fail"?: number,"consecutive_ok"?: number,"evidence_at"?: string | null,"last_detail"?: string | null,"last_outcome"?: string | null,"last_run_at"?: string | null,"next_due_at"?: string,"org_id": string,"reason"?: string,"state"?: string,"state_since"?: string | null,"updated_at"?: string
+                  }
+                  Update: {
+                    "asset_id"?: string,"backoff"?: number,"check_id"?: string,"consecutive_fail"?: number,"consecutive_ok"?: number,"evidence_at"?: string | null,"last_detail"?: string | null,"last_outcome"?: string | null,"last_run_at"?: string | null,"next_due_at"?: string,"org_id"?: string,"reason"?: string,"state"?: string,"state_since"?: string | null,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_check_state_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_check_state_check_id_fkey"
+      columns: ["check_id"]
+isOneToOne: true
+      referencedRelation: "mon_checks"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "mon_check_state_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_checks": {
+                  Row: {
+                    "asset_id": string,"close_after": number,"created_at": string,"created_by": string | null,"enabled": boolean,"freshness_sec": number,"id": string,"interval_sec": number,"kind": string,"open_after": number,"org_id": string,"params": NonNullable<Json>,"timeout_ms": number,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"close_after": number,"created_at"?: string,"created_by"?: string | null,"enabled"?: boolean,"freshness_sec": number,"id"?: string,"interval_sec": number,"kind": string,"open_after": number,"org_id": string,"params"?: NonNullable<Json>,"timeout_ms": number,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "asset_id"?: string,"close_after"?: number,"created_at"?: string,"created_by"?: string | null,"enabled"?: boolean,"freshness_sec"?: number,"id"?: string,"interval_sec"?: number,"kind"?: string,"open_after"?: number,"org_id"?: string,"params"?: NonNullable<Json>,"timeout_ms"?: number,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_checks_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_checks_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_device_state": {
+                  Row: {
+                    "asset_id": string,"cause": string,"checks": NonNullable<Json>,"display": string,"evaluated_at": string,"evidence_at": string | null,"fresh_until": string | null,"location_id": string | null,"maintenance_window_id": string | null,"org_id": string,"reason": string,"state": string,"state_since": string,"suppressed_by": string | null,"suppressed_via": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"cause": string,"checks"?: NonNullable<Json>,"display": string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id": string,"reason": string,"state": string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
+                  }
+                  Update: {
+                    "asset_id"?: string,"cause"?: string,"checks"?: NonNullable<Json>,"display"?: string,"evaluated_at"?: string,"evidence_at"?: string | null,"fresh_until"?: string | null,"location_id"?: string | null,"maintenance_window_id"?: string | null,"org_id"?: string,"reason"?: string,"state"?: string,"state_since"?: string,"suppressed_by"?: string | null,"suppressed_via"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_device_state_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_device_state_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_eval": {
+                  Row: {
+                    "counts": NonNullable<Json>,"fencing_token": number | null,"last_evaluated_at": string,"lease_name": string | null,"org_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "counts"?: NonNullable<Json>,"fencing_token"?: number | null,"last_evaluated_at": string,"lease_name"?: string | null,"org_id": string
+                  }
+                  Update: {
+                    "counts"?: NonNullable<Json>,"fencing_token"?: number | null,"last_evaluated_at"?: string,"lease_name"?: string | null,"org_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_eval_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: true
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_eval_gaps": {
+                  Row: {
+                    "gap_from": string,"gap_to": string,"id": string,"org_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "gap_from": string,"gap_to": string,"id"?: string,"org_id": string
+                  }
+                  Update: {
+                    "gap_from"?: string,"gap_to"?: string,"id"?: string,"org_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_eval_gaps_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_incidents": {
+                  Row: {
+                    "affected_count": number,"affected_sample": NonNullable<Json>,"alert": string,"alerted_at": string | null,"camera_count": number,"cause": string,"close_reason": string | null,"closed_at": string | null,"held_window_id": string | null,"id": string,"location_id": string | null,"merged_into": string | null,"opened_at": string,"org_id": string,"released_at": string | null,"root_asset_id": string,"status": string,"title": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "affected_count"?: number,"affected_sample"?: NonNullable<Json>,"alert": string,"alerted_at"?: string | null,"camera_count"?: number,"cause": string,"close_reason"?: string | null,"closed_at"?: string | null,"held_window_id"?: string | null,"id"?: string,"location_id"?: string | null,"merged_into"?: string | null,"opened_at"?: string,"org_id": string,"released_at"?: string | null,"root_asset_id": string,"status"?: string,"title": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "affected_count"?: number,"affected_sample"?: NonNullable<Json>,"alert"?: string,"alerted_at"?: string | null,"camera_count"?: number,"cause"?: string,"close_reason"?: string | null,"closed_at"?: string | null,"held_window_id"?: string | null,"id"?: string,"location_id"?: string | null,"merged_into"?: string | null,"opened_at"?: string,"org_id"?: string,"released_at"?: string | null,"root_asset_id"?: string,"status"?: string,"title"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_incidents_asset_fk"
+      columns: ["root_asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_incidents_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_periods": {
+                  Row: {
+                    "asset_id": string,"ended_at": string | null,"id": string,"location_id": string | null,"org_id": string,"started_at": string,"state": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"ended_at"?: string | null,"id"?: string,"location_id"?: string | null,"org_id": string,"started_at": string,"state": string
+                  }
+                  Update: {
+                    "asset_id"?: string,"ended_at"?: string | null,"id"?: string,"location_id"?: string | null,"org_id"?: string,"started_at"?: string,"state"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_periods_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_periods_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_results": {
+                  Row: {
+                    "asset_id": string,"at": string,"check_id": string,"detail": string,"duration_ms": number,"id": string,"org_id": string,"outcome": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"at": string,"check_id": string,"detail": string,"duration_ms"?: number,"id"?: string,"org_id": string,"outcome": string
+                  }
+                  Update: {
+                    "asset_id"?: string,"at"?: string,"check_id"?: string,"detail"?: string,"duration_ms"?: number,"id"?: string,"org_id"?: string,"outcome"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_results_asset_fk"
+      columns: ["asset_id","org_id"]
+isOneToOne: false
+      referencedRelation: "assets"
+      referencedColumns: ["id","org_id"]
+    },{
+      foreignKeyName: "mon_results_check_id_fkey"
+      columns: ["check_id"]
+isOneToOne: false
+      referencedRelation: "mon_checks"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "mon_results_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"mon_windows": {
+                  Row: {
+                    "cancelled_at": string | null,"cancelled_by": string | null,"created_at": string,"created_by": string,"duration_minutes": number | null,"ends_at": string | null,"expires_at": string,"id": string,"include_dependants": boolean,"kind": string,"org_id": string,"reason": string,"scope_id": string,"scope_kind": string,"start_time": string | null,"starts_at": string | null,"timezone": string,"valid_from": string | null,"valid_until": string | null,"weekdays": (number)[] | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "cancelled_at"?: string | null,"cancelled_by"?: string | null,"created_at"?: string,"created_by": string,"duration_minutes"?: number | null,"ends_at"?: string | null,"expires_at": string,"id"?: string,"include_dependants"?: boolean,"kind": string,"org_id": string,"reason": string,"scope_id": string,"scope_kind": string,"start_time"?: string | null,"starts_at"?: string | null,"timezone": string,"valid_from"?: string | null,"valid_until"?: string | null,"weekdays"?: (number)[] | null
+                  }
+                  Update: {
+                    "cancelled_at"?: string | null,"cancelled_by"?: string | null,"created_at"?: string,"created_by"?: string,"duration_minutes"?: number | null,"ends_at"?: string | null,"expires_at"?: string,"id"?: string,"include_dependants"?: boolean,"kind"?: string,"org_id"?: string,"reason"?: string,"scope_id"?: string,"scope_kind"?: string,"start_time"?: string | null,"starts_at"?: string | null,"timezone"?: string,"valid_from"?: string | null,"valid_until"?: string | null,"weekdays"?: (number)[] | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "mon_windows_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"monitor_gaps": {
                   Row: {
                     "ended_at": string,"id": string,"started_at": string
@@ -2896,6 +3124,62 @@ isOneToOne: false
 { Args: { "p_org": string }; Returns: {
               "factors": number,"user_id": string
             }[]
+                           },
+"mon_age_test":
+{ Args: { "p_org": string,"p_seconds": number }; Returns: undefined
+                           },
+"mon_caller_admin":
+{ Args: Record<PropertyKey, never>; Returns: string
+                           },
+"mon_check_save":
+{ Args: { "p_asset": string,"p_close_after": number,"p_enabled": boolean,"p_freshness_sec": number,"p_interval_sec": number,"p_kind": string,"p_open_after": number,"p_params": Json,"p_timeout_ms": number }; Returns: string
+                           },
+"mon_dashboard":
+{ Args: { "p_limit"?: number,"p_location"?: string,"p_offset"?: number,"p_state"?: string }; Returns: Json
+                           },
+"mon_dependency_set":
+{ Args: { "p_child": string,"p_parent": string }; Returns: boolean
+                           },
+"mon_location_uplink":
+{ Args: { "p_location": string }; Returns: string
+                           },
+"mon_may_manage":
+{ Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"mon_require_manage":
+{ Args: { "p_id": string,"p_kind": string }; Returns: undefined
+                           },
+"mon_scope_assets":
+{ Args: { "p_id": string,"p_kind": string,"p_org": string }; Returns: string[]
+                           },
+"mon_window_active":
+{ Args: { "p_at": string,"p_ends": string,"p_from": string,"p_kind": string,"p_minutes": number,"p_start": string,"p_starts": string,"p_tz": string,"p_until": string,"p_weekdays": (number)[] }; Returns: boolean
+                           },
+"mon_window_cancel":
+{ Args: { "p_id": string,"p_note"?: string }; Returns: boolean
+                           },
+"mon_window_create":
+{ Args: { "p_duration_minutes": number,"p_ends_at": string,"p_include_dependants": boolean,"p_kind": string,"p_reason": string,"p_scope_id": string,"p_scope_kind": string,"p_start_time": string,"p_starts_at": string,"p_timezone": string,"p_valid_from": string,"p_valid_until": string,"p_weekdays": (number)[] }; Returns: string
+                           },
+"mon_window_visible":
+{ Args: { "p_id": string,"p_kind": string }; Returns: boolean
+                           },
+"mon_windows_list":
+{ Args: { "p_include_ended"?: boolean }; Returns: {
+              "active_now": boolean,"cancelled_at": string,"created_at": string,"created_by": string,"duration_minutes": number,"ends_at": string,"expires_at": string,"id": string,"include_dependants": boolean,"kind": string,"reason": string,"scope_id": string,"scope_kind": string,"start_time": string,"starts_at": string,"timezone": string,"valid_from": string,"valid_until": string,"weekdays": (number)[]
+            }[]
+                           },
+"mon_worker_apply":
+{ Args: { "p_fencing_token": number,"p_lease_name": string,"p_org": string,"p_payload": Json }; Returns: Json
+                           },
+"mon_worker_orgs":
+{ Args: { "p_fencing_token": number,"p_lease_name": string }; Returns: (string)[]
+                           },
+"mon_worker_prune":
+{ Args: { "p_fencing_token": number,"p_lease_name": string,"p_org"?: string }; Returns: Json
+                           },
+"mon_worker_snapshot":
+{ Args: { "p_fencing_token": number,"p_lease_name": string,"p_org": string }; Returns: Json
                            },
 "monitor_apply_results":
 { Args: { "p_fencing_token": number,"p_lease": string,"p_org": string,"p_results": Json,"p_threshold": number }; Returns: undefined

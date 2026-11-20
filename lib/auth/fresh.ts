@@ -47,3 +47,15 @@ export async function requireFreshFleet(cap?: (typeof FLEET_CAPABILITIES)[number
   const stale = freshAuthRefusal(profile)
   return stale ? { ok: false, error: stale } : { ok: true, profile }
 }
+
+/**
+ * M-1: central monitoring changes (checks, dependencies, maintenance windows). Administrative role AND admin.inventory (the database then
+ * checks it at the scope of each device or window, as the person, and a sign-in within the hour), then a fresh sign-in. Camera access
+ * and the IT view alone never pass.
+ */
+export async function requireFreshMonitoring(): Promise<Fresh<CurrentProfile>> {
+  const profile = await requireProfile()
+  if (!isAdminRole(profile.role) || !holdsAny(profile.capabilities, ['admin.inventory'])) redirect('/home')
+  const stale = freshAuthRefusal(profile)
+  return stale ? { ok: false, error: stale } : { ok: true, profile }
+}

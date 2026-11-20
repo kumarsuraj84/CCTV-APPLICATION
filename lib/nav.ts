@@ -34,6 +34,12 @@ export const NAV: NavItem[] = [
   { href: '/home', label: 'Home', icon: 'home', group: 'Overview', mobile: true },
   { href: '/locations', label: 'Locations', icon: 'location', group: 'Overview', needs: { anyLocationGrant: true }, mobile: true },
   { href: '/devices', label: 'Device Dashboard', mobileLabel: 'Devices', icon: 'server', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] }, mobile: true },
+  // M-1: central monitoring's views (open root causes, availability over known time, maintenance windows) with the same IT view as the
+  // Device Dashboard; the database shows each person only what their grants cover. Creating or cancelling a window on the page needs an
+  // administrative role and admin.inventory (checked again by the action and the database).
+  { href: '/devices/incidents', label: 'Incidents', icon: 'activity', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
+  { href: '/devices/availability', label: 'Availability', icon: 'activity', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
+  { href: '/devices/maintenance', label: 'Maintenance windows', icon: 'history', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
   // E-1: the enrolled Windows PCs (agent check-ins and telemetry), with the same IT view as the Device Dashboard; enrolment, rotation
   // and revocation on the page itself need an administrative role and admin.inventory.
   { href: '/admin/endpoints', label: 'Endpoints', icon: 'server', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
@@ -61,6 +67,8 @@ export const NAV: NavItem[] = [
   { href: '/admin/regions', label: 'Regions and clusters', icon: 'network', group: 'Admin', needs: { admin: 'admin.inventory' } },
   { href: '/admin/assets', label: 'Assets', icon: 'boxes', group: 'Admin', needs: { admin: 'admin.inventory' } },
   { href: '/admin/devices', label: 'Add Device', icon: 'server', group: 'Device Monitoring', needs: { admin: 'admin.inventory' } },
+  // M-1: which checks run on each device and its network parent (dependency editor): administration.
+  { href: '/devices/setup', label: 'Checks and dependencies', icon: 'network', group: 'Device Monitoring', needs: { admin: 'admin.inventory' } },
   { href: '/admin/import', label: 'Import', icon: 'upload', group: 'Admin', needs: { admin: 'admin.inventory' } },
   // P5.4 brief item 5: the audit log (admin_audit_log and sign-in events) with filters and search.
   { href: '/admin/audit', label: 'Audit log', icon: 'history', group: 'Admin', needs: { admin: 'admin.audit.read' } },
