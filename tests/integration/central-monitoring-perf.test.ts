@@ -105,8 +105,8 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     expect((await listIncidents(admin.client)).open).toHaveLength(1)
     const incidentsMs = performance.now() - t2
 
-    // Power comes back (review N-1): the uplink first, then the devices behind it over the next ~4 minutes (40 more every tick), as
-    // NVRs and PCs boot. Nothing new opens: the late ones are counted under the uplink's incident while they come back.
+    // Power comes back (review N-1): the uplink first, then the devices behind it 30-90 s later (none in the first two ticks, then 40 more
+    // every 15 s tick), as NVRs and PCs boot. Longer returns (0..600 s) are covered by the seeded unit simulations. Nothing new opens: the late ones are counted under the uplink's incident while they come back.
     const routerIp = (await adminClient().from('assets').select('ip').eq('id', routers[0]).single()).data!.ip!
     net.down.delete(routerIp)
     const late = [...net.down]

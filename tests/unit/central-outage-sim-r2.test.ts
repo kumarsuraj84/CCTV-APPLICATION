@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import type { CheckConfig, CheckKind, Outcome } from '@/lib/central/types'
 import { CentralSim } from '../helpers/central-sim'
 
@@ -7,6 +7,10 @@ import { CentralSim } from '../helpers/central-sim'
 // cannot be checked, N-4 settle latency, N-5 a down parent leaving, N-6 a device's own check across a WAN outage, N-7 first evidence.
 
 // The default policy (lib/central/correlate.ts DEFAULT_POLICY), written out so this file also runs against an engine without it.
+// Hundreds of synchronous simulations in a row: yield to the event loop between tests so the worker can report progress
+// (otherwise vitest's worker RPC times out: "Timeout calling onTaskUpdate").
+beforeEach(() => new Promise<void>((resolve) => setImmediate(resolve)))
+
 const DEFAULT_POLICY = { recoveryGraceMs: 900_000, holdLimitMs: 600_000 }
 const SEEDS = Array.from({ length: 40 }, (_, i) => 101 + i * 7919)
 const prng = (s: number) => () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648 }

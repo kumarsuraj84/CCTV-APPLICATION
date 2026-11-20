@@ -275,6 +275,29 @@ describe('M-1 central monitoring (database)', () => {
     expect(closed.window_ended_at).not.toBeNull()
   })
 
+  it('fix round 3 (P-1, P-3): a device that does not come back after a window on its uplink is alerted, with a machine-readable marker', async () => {
+    const net = new FakeNetwork()
+    const w = await centralWorker(orgA, net)
+    const ipOf = async (id: string) => (await adminClient().from('assets').select('ip').eq('id', id).single()).data!.ip!
+    const now = Date.now()
+    const win = await createWindow(admin.client, { scopeKind: 'asset', scopeId: router, includeDependants: true, timezone: 'UTC', reason: 'power work', kind: 'once', startsAt: new Date(now - 60_000).toISOString(), endsAt: new Date(now + 8_000).toISOString() })
+    expect(win.ok).toBe(true)
+    for (const id of [router, ...devices]) net.down.add(await ipOf(id))
+    for (let i = 0; i < 4; i++) await w.tick()
+    expect(await openFor(orgA, router)).toEqual([expect.objectContaining({ alert: 'held' })])
+    net.down.clear()
+    net.down.add(await ipOf(devices[2])) // this one never comes back
+    await sleep(Math.max(0, now + 8_500 - Date.now()))
+    await tickUntil(w, async () => (await openFor(orgA, router))[0]?.alert === 'alerting', 30)
+    const i = (await openFor(orgA, router))[0]
+    expect(i).toMatchObject({ alert: 'alerting', not_back_count: 1 })
+    expect(i.not_back_since).not.toBeNull()
+    expect(Number(i.update_seq)).toBeGreaterThan(1)
+    // Repaired: it comes back, the incident closes; nothing else ever opened.
+    net.down.clear()
+    await tickUntil(w, async () => (await openFor(orgA, router)).length === 0, 12)
+    expect((await incidents(orgA)).filter((x) => x.opened_at >= i.opened_at).map((x) => x.root_asset_id)).toEqual([router])
+  })
   it('fix round 1 (review finding 4): weekly windows across real daylight-saving changes (Europe/London, 2027), as the person', async () => {
     const active = async (at: string, start = '10:00', minutes = 60, from = '2027-10-01', until = '2027-11-30') =>
       (await rpcOf(admin.client)('mon_window_active', { p_kind: 'weekly', p_tz: 'Europe/London', p_starts: null, p_ends: null, p_weekdays: [7], p_start: start, p_minutes: minutes, p_from: from, p_until: until, p_at: at })).data

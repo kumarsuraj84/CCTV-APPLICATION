@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { deviceAvailability, formatPct, mergeIntervals, sumAvailability, type Period } from '@/lib/central/availability'
 import { notProvidedRecordingHealth, runCheck, safeDetail, type CentralProbes, type CheckTarget } from '@/lib/central/checks'
-import { buildTopology, centralPolicy, DEFAULT_POLICY, deviceOwnState, evaluate, sameDevice, wouldCycle, type DeviceInfo, type OpenIncident } from '@/lib/central/correlate'
+import { buildTopology, centralPolicy, centralPolicyReport, DEFAULT_POLICY, deviceOwnState, evaluate, sameDevice, wouldCycle, type DeviceInfo, type OpenIncident } from '@/lib/central/correlate'
 import { applyRun, effectiveState, formatAge, schedule } from '@/lib/central/state-machine'
 import { configProblem, DEFAULTS, freshState, type CheckConfig, type CheckKind, type CheckStateRow, type Outcome } from '@/lib/central/types'
 import { selectDue, DEFAULT_LIMITS } from '@/lib/central/worker'
@@ -431,6 +431,10 @@ describe('M-1 fix round 1: correlation rules from the review', () => {
     expect(centralPolicy({})).toEqual(DEFAULT_POLICY)
     expect(centralPolicy({ CENTRAL_RECOVERY_GRACE_SEC: '5', CENTRAL_HOLD_LIMIT_SEC: '999999' })).toEqual({ recoveryGraceMs: 60_000, holdLimitMs: 3_600_000 })
     expect(centralPolicy({ CENTRAL_RECOVERY_GRACE_SEC: 'x', CENTRAL_HOLD_LIMIT_SEC: '300' })).toEqual({ recoveryGraceMs: 900_000, holdLimitMs: 300_000 })
+    // Round 3 (P-4): every clamped or ignored value is reported (the worker logs it once at start); accepted values are not.
+    expect(centralPolicyReport({ CENTRAL_RECOVERY_GRACE_SEC: '5', CENTRAL_HOLD_LIMIT_SEC: 'abc' }).warnings).toEqual([
+      'CENTRAL_RECOVERY_GRACE_SEC=5 is outside 60..3600 s: 60 s is used.', 'CENTRAL_HOLD_LIMIT_SEC="abc" is not a number: the default 600 s is used.'])
+    expect(centralPolicyReport({ CENTRAL_RECOVERY_GRACE_SEC: '600' }).warnings).toEqual([])
   })
   it('finding 1: a NOT OK whose last result is a pass (recovering) opens nothing new', () => {
     const e = ev([row('a', { ...failing(), lastOutcome: 'pass', consecutiveOk: 1 })], [device({ id: 'a' })])

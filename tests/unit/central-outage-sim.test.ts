@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { evaluate, type DeviceEval, type OpenIncident } from '@/lib/central/correlate'
 import { applyRun, schedule } from '@/lib/central/state-machine'
 import { DEFAULTS, freshState, type CheckConfig, type CheckStateRow } from '@/lib/central/types'
@@ -9,6 +9,10 @@ import { CentralSim, location } from '../helpers/central-sim'
 // check settings) over the real engine. Before the fix the reviewer measured 121-183 alerting incidents at the onset of a 200-device
 // location outage and up to 191 at its recovery; 9 incidents for one continuous recording failure; and an alert for a device repaired
 // at the end of its maintenance window.
+
+// Hundreds of synchronous simulations in a row: yield to the event loop between tests so the worker can report progress
+// (otherwise vitest's worker RPC times out: "Timeout calling onTaskUpdate").
+beforeEach(() => new Promise<void>((resolve) => setImmediate(resolve)))
 
 const SEEDS = Array.from({ length: 40 }, (_, i) => 1 + i * 7919)
 
@@ -112,11 +116,12 @@ describe('review finding 2: absence of evidence never closes an incident; back-o
     sim.run(300)
     mode = 'fail' // the uplink's check cannot run (no answer from the probe host), the devices behind it fail
     sim.run(450)
-    expect(sim.incidents).toEqual([]) // inside the hold limit: held, waiting
+    // Round 3 (P-2): most devices behind it fail together: one common-cause incident on the uplink at once (no waiting for the hold limit).
+    expect(sim.incidents.map((i) => i.rootAssetId)).toEqual([ids[0]])
     sim.run(1800)
     expect(sim.prev.get(ids[0])!.state).toBe('stale')
     expect(sim.incidents.map((i) => i.rootAssetId)).toEqual([ids[0]])
-    expect(sim.incidents[0]).toMatchObject({ affectedCount: 49, everAlerted: true, title: expect.stringContaining('cannot be verified') })
+    expect(sim.incidents[0]).toMatchObject({ affectedCount: 49, everAlerted: true, title: expect.stringContaining('failing together (common cause; it cannot be verified)') })
     expect([...sim.prev.values()].filter((d) => d.cause === 'parent')).toHaveLength(49)
   })
 })
@@ -188,7 +193,7 @@ function reviewerSim(kind: 'reachability' | 'recording_health', seed0: number, r
       rows.set(c.cfg.id, { ...after, nextDueAt: s.nextDueAt, backoff: s.backoff })
     }
     // Carries what the worker carries between ticks (mon_device_state): root-candidate time, attachment, grace end, hold start.
-    const ev = evaluate({ now: t, devices: devices.map((x) => { const p = prev.get(x.id); return { ...x, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null } }), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
+    const ev = evaluate({ now: t, devices: devices.map((x) => { const p = prev.get(x.id); return { ...x, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null } }), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
     prev = ev.devices
     for (const o of ev.incidents.open) { opened++; open.push({ id: `i${opened}`, rootAssetId: o.rootAssetId, alert: 'alerting', affectedCount: o.affectedCount, cameraCount: 0, title: o.title, cause: o.cause }) }
     for (const c of ev.incidents.close) open = open.filter((i) => i.id !== c.id)

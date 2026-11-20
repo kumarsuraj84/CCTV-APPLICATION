@@ -54,7 +54,7 @@ export class CentralSim {
     }
     const devices = this.devices.map((d) => {
       const p = this.prev.get(d.id)
-      return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null }
+      return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null }
     })
     const ids = new Set(this.devices.map((d) => d.id))
     const ev = evaluate({ now: t, devices, checks: this.cfgs.filter((c) => ids.has(c.assetId)).map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open(), policy: this.policy })
@@ -62,9 +62,9 @@ export class CentralSim {
     // As mon_worker_apply: opens, updates, releases, window ends, closes, then the re-checks.
     for (const o of ev.incidents.open) {
       this.incidents.push({ id: `i${++this.n}`, rootAssetId: o.rootAssetId, alert: o.held ? 'held' : 'alerting', affectedCount: o.affectedCount, cameraCount: 0, title: o.title, cause: o.cause,
-        openedAt: t, alertedAt: o.held ? null : t, closedAt: null, closeReason: null, everAlerted: !o.held, windowEndedAt: null })
+        openedAt: t, alertedAt: o.held ? null : t, closedAt: null, closeReason: null, everAlerted: !o.held, windowEndedAt: null, notBackCount: o.notBackCount })
     }
-    for (const u of ev.incidents.update) Object.assign(this.incidents.find((i) => i.id === u.id)!, { affectedCount: u.affectedCount, title: u.title, cause: u.cause })
+    for (const u of ev.incidents.update) Object.assign(this.incidents.find((i) => i.id === u.id)!, { affectedCount: u.affectedCount, title: u.title, cause: u.cause, notBackCount: u.notBackCount })
     for (const r of ev.incidents.release) Object.assign(this.incidents.find((i) => i.id === r.id)!, { alert: 'alerting', alertedAt: t, everAlerted: true })
     for (const w of ev.incidents.windowEnded) Object.assign(this.incidents.find((i) => i.id === w.id)!, { windowEndedAt: new Date(t).toISOString() })
     for (const c of ev.incidents.close) Object.assign(this.incidents.find((i) => i.id === c.id)!, { closedAt: t, closeReason: c.reason })
