@@ -5,7 +5,9 @@ import { AgentSimulator, type Transport } from '@/lib/agent/simulator'
 import { publishPolicy, uploadAsset } from '@/lib/branding/admin'
 import { percentile, type DesiredBranding } from '@/lib/branding/protocol'
 import { statusEndpoints } from '@/lib/branding/queries'
-import { png } from '../helpers/images'
+import { randomBytes } from 'node:crypto'
+import { deflateSync } from 'node:zlib'
+import { png, pngChunk } from '../helpers/images'
 import { cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
 import { serviceClient } from '../setup/service-keys'
 
@@ -16,7 +18,8 @@ import { serviceClient } from '../setup/service-keys'
 const N = 500
 const PARALLEL = 25
 const allow = { hit: async () => ({ allowed: true as const }) }
-const deps = (): AgentDeps => ({ db: () => asAgentDb(serviceClient('agent_service')), limiter: allow, env: {} })
+// The image downloads are measured at 25 at a time (the production default is ASSET_CONCURRENCY: more wait for a later check-in).
+const deps = (): AgentDeps => ({ db: () => asAgentDb(serviceClient('agent_service')), limiter: allow, env: {}, assetConcurrency: 25 })
 const transport: Transport = async (path, init) => {
   const req = new Request(`http://drishti.test${path}`, init)
   return path === '/api/agent/enrol' ? handleEnrol(req, deps()) : path === '/api/agent/asset' ? handleAsset(req, deps()) : handleCheckin(req, deps())
@@ -31,6 +34,8 @@ describe('W-1: 500 PCs check in and receive the desired state (bounded performan
   let orgId: string
   let admin: TestUser
   const pcs: AgentSimulator[] = []
+  let actorRef: { id: string; orgId: string }
+  let policyId: string
 
   beforeAll(async () => {
     orgId = await createOrg()
@@ -48,8 +53,10 @@ describe('W-1: 500 PCs check in and receive the desired state (bounded performan
     })
     const a = await uploadAsset(serviceClient('app_web'), actor, { name: 'perf', family: null, fileName: 'perf.png', bytes: png(1280, 720, { seed: 42 }) })
     if (!a.ok) throw new Error(a.error)
+    actorRef = actor
     const p = await publishPolicy(serviceClient('app_web'), actor, { policyId: null, name: 'Perf', scopeKind: 'organization', scopeId: null, mode: 'default', wallpaperAssetId: a.id, style: 'fill', saver: null, timeoutSec: null, secure: null, slideshow: [], note: null })
     if (!p.ok) throw new Error(p.error)
+    policyId = p.policyId
   }, 600_000)
   afterAll(async () => {
     await cleanupOrg(orgId)
@@ -94,4 +101,39 @@ describe('W-1: 500 PCs check in and receive the desired state (bounded performan
     expect(board.every((b) => b.state === 'waiting_for_login')).toBe(true)
     expect(boardMs).toBeLessThan(5000)
   }, 300_000)
+
+  // Fix round 1 (review M-6): the image path at a real size. A picture of random pixels (it does not compress) just under 10 MB goes
+  // base64 through the database and PostgREST and is decoded in Node for each download.
+  it('a ~9.7 MB picture: 100 PCs download it, 25 at a time; the time and the web process memory are recorded', async () => {
+    const w = 1700
+    const h = 1900
+    const raw = randomBytes(h * (1 + w * 3))
+    for (let y = 0; y < h; y++) raw[y * (1 + w * 3)] = 0
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(w, 0)
+    ihdr.writeUInt32BE(h, 4)
+    ihdr[8] = 8
+    ihdr[9] = 2
+    const big = Buffer.concat([png(320, 240).subarray(0, 8), pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw, { level: 1 })), pngChunk('IEND')])
+    expect(big.length).toBeLessThan(10 * 1024 * 1024)
+    const a = await uploadAsset(serviceClient('app_web'), actorRef, { name: 'big', family: null, fileName: 'big.png', bytes: big })
+    if (!a.ok) throw new Error(a.error)
+    const v = await publishPolicy(serviceClient('app_web'), actorRef, { policyId, name: 'Perf', scopeKind: 'organization', scopeId: null, mode: 'default', wallpaperAssetId: a.id, style: 'fill', saver: null, timeoutSec: null, secure: null, slideshow: [], note: null })
+    if (!v.ok) throw new Error(v.error)
+    const sha = ((await pcs[0].checkin()).at(-1)!.body as { branding: DesiredBranding }).branding.wallpaper!.sha256
+    const rss0 = process.memoryUsage().rss
+    let peak = rss0
+    const started = Date.now()
+    const timings: number[] = []
+    await inBatches(pcs.slice(0, 100), async (s) => {
+      const t0 = Date.now()
+      const d = await s.fetchAsset(sha)
+      timings.push(Date.now() - t0)
+      peak = Math.max(peak, process.memoryUsage().rss)
+      expect(d.status).toBe(200)
+      expect(d.bytes!.length).toBe(big.length)
+    })
+    console.log(`W-1 perf: ${(big.length / 1048576).toFixed(1)} MB picture, 100 downloads (25 at a time) in ${Date.now() - started} ms; p50 ${percentile(timings, 50)} ms, p95 ${percentile(timings, 95)} ms; RSS +${Math.round((peak - rss0) / 1048576)} MB at peak`)
+    expect(percentile(timings, 95)!).toBeLessThan(30_000)
+  }, 600_000)
 })

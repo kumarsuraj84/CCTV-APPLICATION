@@ -251,7 +251,9 @@ describe('W-1: wallpaper and screensaver as desired state (database)', () => {
       expect(after.every((r) => r.state === 'configuration_verified')).toBe(true)
       expect(after.map((r) => r.user_sid)).toContain(sid(7))
       // Only SIDs are stored: no account name anywhere in the rows.
-      expect(JSON.stringify((await adminClient().from('branding_session_state').select('*').eq('endpoint_id', id)).data)).not.toMatch(/cashier|user_name|username/i)
+      expect(JSON.stringify((await adminClient().from('branding_session_state').select('*').eq('endpoint_id', id)).data)).not.toMatch(/cashier|user_name|username|priya|Users\\\\|family|holiday/i)
+      // Review I-4: a read-back path is stored only as the staged file name or 'other' (the simulated PCs start on C:\Users\priya.sharma\...).
+      for (const r of (await adminClient().from('branding_session_state').select('readback').eq('endpoint_id', id)).data!) expect(['other', `${assets.ep.sha}.png`]).toContain((r.readback as { wallpaper_path: string }).wallpaper_path)
       // The helper ran only in sessions that could take it (the locked one was started again at its unlock).
       expect(pc.helperRuns.get(AAD)).toBe(2)
     })
@@ -304,8 +306,11 @@ describe('W-1: wallpaper and screensaver as desired state (database)', () => {
       pd.userChangesWallpaper(sid(1))
       pd.runHelper(sid(1))
       await pd.cycle()
-      expect(pd.users.get(sid(1))!.reg.wallpaper_path).toBe('C:\\Users\\Public\\Pictures\\holiday.jpg') // not fought
-      expect((await adminClient().from('branding_session_state').select('state, drift').eq('endpoint_id', d.disk.endpointId!).single()).data).toEqual({ state: 'configuration_verified', drift: true })
+      expect(pd.users.get(sid(1))!.reg.wallpaper_path).toBe('C:\\Users\\priya.sharma\\Pictures\\holiday.jpg') // not fought
+      // Review I-1: drift is reported with the CURRENT read-back and is NOT "verified" (the counts never call it verified).
+      expect((await adminClient().from('branding_session_state').select('state, drift, readback').eq('endpoint_id', d.disk.endpointId!).single()).data)
+        .toMatchObject({ state: 'applied_awaiting_verification', drift: true, readback: { wallpaper_path: 'other' } })
+      expect((await adminClient().from('branding_endpoint_state').select('state').eq('endpoint_id', d.disk.endpointId!).single()).data!.state).toBe('applied_awaiting_verification')
       // enforced, against something that keeps resetting it
       const f = await enrol(loc2)
       await publish({ scopeKind: 'endpoint', scopeId: f.disk.endpointId!, wallpaperAssetId: assets.ep.id, mode: 'enforced' })
@@ -448,6 +453,105 @@ describe('W-1: wallpaper and screensaver as desired state (database)', () => {
       expect(stats.count).toBe(1)
       expect(stats.received.p95!).toBeLessThan(60)
       expect(await setDeliveryTarget(web(), actor, 30)).toEqual({ ok: false, error: 'The target is 60 to 3600 seconds.' })
+    })
+  })
+
+  describe('review fix round 1', () => {
+    it('C-1: a poison entry written by a user on the PC is dropped, the check-in that carried it is accepted, and the next check-in succeeds', async () => {
+      const e = await enrol(loc2)
+      await publish({ scopeKind: 'endpoint', scopeId: e.disk.endpointId!, wallpaperAssetId: assets.ep.id })
+      const pc = new BrandingPC(e)
+      pc.logon(sid(1), 1)
+      await pc.cycle()
+      const good = pc.report()!
+      // What a cashier could put into results\: a session id that is not a number, an extra read-back field, a 600-character path.
+      const poison = { ...good, sessions: [...good.sessions!, { sid: sid(2), session_id: 'x', state: 'staged', observed_at: good.observed_at },
+        { sid: sid(3), state: 'configuration_verified', observed_at: good.observed_at, readback: { wallpaper_path: `C:\\Users\\cashier\\${'x'.repeat(600)}.jpg`, extra: 1 } }] }
+      const first = await e.checkin({ brandingReport: poison })
+      expect(first.map((r) => r.status)).toEqual([200])
+      const rows = (await adminClient().from('branding_session_state').select('user_sid').eq('endpoint_id', e.disk.endpointId!)).data!
+      expect(rows.map((r) => r.user_sid)).toEqual([sid(1)])
+      // An envelope that is not valid at all: still accepted (the report is ignored), and the PC goes on checking in.
+      expect((await e.checkin({ brandingReport: { version_id: 'nonsense' } })).map((r) => r.status)).toEqual([200])
+      expect((await pc.cycle()).map((r) => r.status)).toEqual([200])
+      expect(e.disk.outbox).toEqual([])
+    })
+
+    it('I-2: enforced mode re-applies a user\'s change again and again when each one verifies; only 5 applies within 24 hours stop it', async () => {
+      let clock = Date.now()
+      const e = await enrol(loc2)
+      await publish({ scopeKind: 'endpoint', scopeId: e.disk.endpointId!, wallpaperAssetId: assets.ep.id, mode: 'enforced' })
+      const pc = new BrandingPC(e, { now: () => clock })
+      pc.logon(sid(1), 1)
+      await pc.cycle()
+      for (let i = 0; i < 8; i++) {
+        clock += 25 * 3600_000 // a change every 25 hours
+        pc.userChangesWallpaper(sid(1))
+        pc.runHelper(sid(1))
+        expect(pc.users.get(sid(1))!.result, `change ${i + 1}`).toMatchObject({ state: 'configuration_verified', attempts: 0 })
+      }
+      for (let i = 0; i < 5; i++) {
+        clock += 3600_000 // now every hour
+        pc.userChangesWallpaper(sid(1))
+        pc.runHelper(sid(1))
+      }
+      expect(pc.users.get(sid(1))!.result).toMatchObject({ state: 'policy_conflict' })
+    })
+
+    it('I-3: a withdrawal elsewhere never shifts the measurement; the withdrawal of a more specific policy over THIS computer does', async () => {
+      const orgPolicy = (await adminClient().from('branding_policies').select('current_version_id').eq('org_id', orgId).eq('scope_kind', 'organization').eq('status', 'active').single()).data!
+      const orgVersion = (await adminClient().from('branding_policy_versions').select('id, published_at').eq('id', orgPolicy.current_version_id!).single()).data!
+      const unrelated = await enrol(loc1)
+      const pu = await publish({ scopeKind: 'endpoint', scopeId: unrelated.disk.endpointId!, wallpaperAssetId: assets.ep.id })
+      await withdrawPolicy(web(), actor, pu.policyId, 'unrelated')
+      const e = await enrol(loc3)
+      await desiredOf(e)
+      const d1 = (await adminClient().from('branding_deliveries').select('effective_at').eq('endpoint_id', e.disk.endpointId!).eq('version_id', orgVersion.id).single()).data!
+      expect(Date.parse(d1.effective_at)).toBe(Date.parse(orgVersion.published_at))
+      const g = await enrol(loc3)
+      const pg = await publish({ scopeKind: 'endpoint', scopeId: g.disk.endpointId!, wallpaperAssetId: assets.ep.id })
+      await withdrawPolicy(web(), actor, pg.policyId, 'related')
+      const withdrawnAt = (await adminClient().from('branding_policies').select('withdrawn_at').eq('id', pg.policyId).single()).data!.withdrawn_at!
+      await desiredOf(g)
+      const d2 = (await adminClient().from('branding_deliveries').select('effective_at').eq('endpoint_id', g.disk.endpointId!).eq('version_id', orgVersion.id).single()).data!
+      expect(Date.parse(d2.effective_at)).toBe(Date.parse(withdrawnAt))
+    })
+
+    it('I-5: an E-1 agent (no branding feature) gets no desired state, no state row and no hint; a signed-out account ages out to waiting_for_login', async () => {
+      const t = await createEnrolmentToken(web(), actor, { locationId: loc3, validHours: 1, label: 'e1' })
+      if (!t.ok) throw new Error(t.error)
+      const old = new AgentSimulator({ transport, computerName: 'W1-E1-AGENT', agentVersion: '0.2.0', features: [] })
+      expect((await old.enrol(t.token)).status).toBe(200)
+      const r = await old.checkin()
+      expect(r[0].status).toBe(200)
+      expect('branding' in (r[0].body as object)).toBe(false)
+      expect((r[0].body as { next_checkin_sec: number }).next_checkin_sec).toBe(300)
+      expect((await adminClient().from('branding_endpoint_state').select('state').eq('endpoint_id', old.disk.endpointId!)).data).toEqual([])
+      // Ageing out (the same rule as the PowerShell agent): a shift user who left in back-off no longer holds the PC "awaiting".
+      let clock = Date.now()
+      const e = await enrol(loc2)
+      await publish({ scopeKind: 'endpoint', scopeId: e.disk.endpointId!, wallpaperAssetId: assets.ep.id, mode: 'enforced' })
+      const pc = new BrandingPC(e, { now: () => clock })
+      pc.brokenWrites.add(sid(4))
+      pc.logon(sid(4), 1)
+      await pc.cycle()
+      pc.signOut(sid(4))
+      await pc.cycle()
+      expect((await adminClient().from('branding_endpoint_state').select('state').eq('endpoint_id', e.disk.endpointId!).single()).data!.state).toBe('applied_awaiting_verification')
+      clock += 13 * 3600_000
+      await pc.cycle()
+      expect((await adminClient().from('branding_session_state').select('state').eq('endpoint_id', e.disk.endpointId!).single()).data!.state).toBe('waiting_for_login')
+      expect((await adminClient().from('branding_endpoint_state').select('state').eq('endpoint_id', e.disk.endpointId!).single()).data!.state).toBe('waiting_for_login')
+    })
+
+    it('M-3, M-12: an archived picture uploaded again is named as archived; a withdrawal audit carries the slideshow hashes', async () => {
+      const again = await uploadAsset(web(), actor, { name: 'again', family: null, fileName: 'show.png', bytes: png(640, 480, { seed: 8 }) })
+      expect(again).toEqual({ ok: false, error: expect.stringMatching(/already in the library as "W1 show", but archived/) })
+      const e = await enrol(loc2)
+      const p = await publish({ scopeKind: 'endpoint', scopeId: e.disk.endpointId!, wallpaperAssetId: null, style: null, saver: 'photos', timeoutSec: 600, secure: true, slideshow: [assets.v2.id, assets.v3.id] })
+      await withdrawPolicy(web(), actor, p.policyId, 'audit check')
+      const row = (await adminClient().from('admin_audit_log').select('detail').eq('org_id', orgId).eq('action', 'branding_policy_withdrawn').eq('entity_id', p.policyId).single()).data!
+      expect((row.detail as { slideshow_sha256: string[] }).slideshow_sha256.sort()).toEqual([assets.v2.sha, assets.v3.sha].sort())
     })
   })
 

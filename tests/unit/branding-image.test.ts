@@ -111,6 +111,26 @@ describe('branding pictures: refused, with the reason in plain words', () => {
     await refused(bmp(640, 480, { compression: 1 }), 'rle.bmp', /Only uncompressed BMP/)
   })
 
+  it('fix round 1 (review M-1, M-2): only what Windows shows; no hidden gap in a BMP', async () => {
+    const j = jpeg(640, 480)
+    const at = j.indexOf(Buffer.from([0xff, 0xc0]))
+    const lossless = Buffer.from(j)
+    lossless[at + 1] = 0xc3
+    await refused(lossless, 'l.jpg', /lossless, hierarchical or arithmetic-coded/)
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(640, 0)
+    ihdr.writeUInt32BE(480, 4)
+    ihdr[8] = 8
+    ihdr[9] = 3
+    const noPalette = Buffer.concat([png(640, 480).subarray(0, 8), pngChunk('IHDR', ihdr), pngChunk('IDAT', Buffer.from([0x78, 0x9c, 3, 0, 0, 0, 0, 1])), pngChunk('IEND')])
+    await refused(noPalette, 'p.png', /uses a palette but has none/)
+    const b = bmp(640, 480)
+    const gap = Buffer.concat([b.subarray(0, 54), Buffer.from('PK\x05\x06hidden-record...'.padEnd(32, '.'), 'latin1'), b.subarray(54)])
+    gap.writeUInt32LE(gap.length, 2)
+    gap.writeUInt32LE(54 + 32, 10)
+    await refused(gap, 'g.bmp', /extra data between its header and its picture/)
+  })
+
   it('sniffs by content, not by name', () => {
     expect(sniff(png(320, 240))).toBe('png')
     expect(sniff(jpeg(320, 240))).toBe('jpg')

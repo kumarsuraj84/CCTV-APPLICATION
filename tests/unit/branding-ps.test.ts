@@ -144,7 +144,7 @@ describe('W-1 Windows side: static rules', () => {
 
 describe.skipIf(!windows)('W-1 Windows side: pure functions, the same cases as the TypeScript rules (nothing installed, nothing changed)', () => {
   it('apply decisions: wait, conflict, apply, verified, drift, back-off, stopped, gave up (Get-DrishtiApplyDecision = applyDecision)', () => {
-    const base: DecisionInput = { mode: 'enforced', sameVersion: true, verifiedOnce: false, attempts: 1, lastAttemptMs: 1_000_000, nowMs: 1_000_000 + 400_000, maxAttempts: 5, backoffSec: 300, conflict: false, locked: false, matches: false }
+    const base: DecisionInput = { mode: 'enforced', sameVersion: true, verifiedOnce: false, attempts: 1, recentApplies: 1, lastAttemptMs: 1_000_000, nowMs: 1_000_000 + 400_000, maxAttempts: 5, backoffSec: 300, conflict: false, locked: false, matches: false }
     const cases: DecisionInput[] = [
       { ...base, locked: true, conflict: true },
       { ...base, conflict: true },
@@ -157,11 +157,14 @@ describe.skipIf(!windows)('W-1 Windows side: pure functions, the same cases as t
       { ...base, attempts: 5 },
       { ...base, mode: 'default', attempts: 5 },
       { ...base, lastAttemptMs: null, attempts: 0 },
+      // Fix round 1 (review I-2): a verified read-back reset the consecutive count (0), but 5 applies in 24 h still stop it; 4 do not.
+      { ...base, verifiedOnce: true, attempts: 0, recentApplies: 5, lastAttemptMs: null },
+      { ...base, verifiedOnce: true, attempts: 0, recentApplies: 4, lastAttemptMs: null },
     ]
     const sec = (ms: number | null) => (ms === null ? -1 : ms / 1000)
-    const out = lines(ps(cases.map((c) => `Get-DrishtiApplyDecision -Mode '${c.mode}' -SameVersion $${c.sameVersion} -VerifiedOnce $${c.verifiedOnce} -Attempts ${c.attempts} -LastAttemptSec ${sec(c.lastAttemptMs)} -NowSec ${c.nowMs / 1000} -MaxAttempts ${c.maxAttempts} -BackoffSec ${c.backoffSec} -Conflict $${c.conflict} -Locked $${c.locked} -Matches $${c.matches}`)))
+    const out = lines(ps(cases.map((c) => `Get-DrishtiApplyDecision -Mode '${c.mode}' -SameVersion $${c.sameVersion} -VerifiedOnce $${c.verifiedOnce} -Attempts ${c.attempts} -RecentApplies ${c.recentApplies} -LastAttemptSec ${sec(c.lastAttemptMs)} -NowSec ${c.nowMs / 1000} -MaxAttempts ${c.maxAttempts} -BackoffSec ${c.backoffSec} -Conflict $${c.conflict} -Locked $${c.locked} -Matches $${c.matches}`)))
     const expected = cases.map(applyDecision)
-    expect(expected).toEqual(['wait', 'conflict', 'apply', 'verified', 'drift', 'apply', 'backoff', 'apply', 'stopped', 'gave_up', 'apply'])
+    expect(expected).toEqual(['wait', 'conflict', 'apply', 'verified', 'drift', 'apply', 'backoff', 'apply', 'stopped', 'gave_up', 'apply', 'stopped', 'apply'])
     expect(out).toEqual(expected)
   })
 
@@ -295,5 +298,77 @@ describe.skipIf(!windows)('W-1 Windows side: pure functions, the same cases as t
     expect(parsed.success, JSON.stringify(parsed.error?.issues ?? [])).toBe(true)
     expect(body.branding_report.sessions).toHaveLength(2)
     expect(body.branding_report.sessions[0].readback).toEqual(goodReadback)
+  })
+})
+
+describe('W-1 fix round 1: static rules', () => {
+  const helper = code('Drishti-UserHelper.ps1')
+  const agent = code('Drishti-Agent.ps1')
+  it('I-1: drift is never reported as verified, and with the CURRENT read-back (no stored read-back is ever sent)', () => {
+    expect(helper).toMatch(/'drift' \{ \$result\.State = 'applied_awaiting_verification'; \$result\.Drift = \$true/)
+    expect(helper).not.toMatch(/verified_readback/)
+  })
+  it('I-2 / M-11: a verified read-back resets the count; a try is remembered before the write', () => {
+    expect(helper).toMatch(/'verified' \{[^}]*\$memory\.attempts = 0/)
+    expect(helper).toMatch(/if \(\$null -eq \$why\) \{ \$memory\.verified_once = \$true; \$memory\.attempts = 0/)
+    const apply = helper.slice(helper.indexOf("'apply' {"))
+    expect(apply.indexOf('Write-DrishtiFileAtomic -Path $statePath')).toBeLessThan(apply.indexOf('Invoke-DrishtiApply -Policy $policy'))
+    expect(helper).toMatch(/-RecentApplies \(@\(\$memory\.applies\)\.Count\)/)
+  })
+  it('I-4: only a staged file name or "other" leaves the session as a path', () => {
+    expect(helper).toMatch(/wallpaper_path = \(ConvertTo-DrishtiSafePath \$path\)/)
+  })
+  it('C-1: every report entry is rebuilt and checked before it is sent; one that fails is forgotten; a refused report pauses reports', () => {
+    expect(agent).toMatch(/\$item = ConvertTo-DrishtiSessionItem -Item \$b\.sessions\[\$sid\] -Sid \$sid/)
+    expect(agent).toMatch(/if \(\$null -eq \$item\) \{\s+\$b\.sessions\.Remove\(\$sid\)/)
+    expect(agent).toMatch(/\$r\.Status -eq 400 -and \[System\.IO\.File\]::ReadAllText\(\$e\.Path\)\.Contains\('"branding_report"'\)\) \{\s+\$script:brand\.sessions = @\{\}/)
+    expect(agent).toMatch(/report_paused_until = \(Get-DrishtiNowSec\) \+ 86400/)
+    // M-8: the document is fitted to what the report leaves.
+    expect(agent).toMatch(/Get-DrishtiSendableDocument -Document \$Document -MaxBytes \(240000 - \(Get-DrishtiReportBytes \$BrandingReport\)\)/)
+  })
+  it('I-5 / M-9: the agent declares the branding feature; a helper task that cannot start is logged', () => {
+    expect(code('Drishti.Agent.Common.ps1')).toMatch(/\$body\['features'\] = @\('branding'\)/)
+    expect(agent).toMatch(/\$why = Start-DrishtiUserHelpers/)
+    expect(code('Drishti.Agent.Branding.ps1')).toMatch(/is not registered \(reinstall the agent\)/)
+  })
+})
+
+describe.skipIf(!windows)('W-1 fix round 1: report entries on the PowerShell side (pure functions)', () => {
+  const sid = 'S-1-5-21-1111111111-2222222222-3333333333-1001'
+  const nowSec = Math.floor(Date.parse('2026-11-20T12:00:00Z') / 1000)
+  const item = (o: Record<string, unknown>) => json({ state: 'configuration_verified', session_id: 2, session_kind: 'console', observed_at: '2026-11-20T11:59:00Z', attempts: 1, ...o })
+  const run = (o: Record<string, unknown>, extra = '') => `$x = ConvertTo-DrishtiSessionItem -Item ${item(o)} -Sid '${sid}' -NowSec ${nowSec}${extra}; if ($null -eq $x) { 'null' } else { 'b64=' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($x | ConvertTo-Json -Compress -Depth 5))) }`
+  const decode = (l: string) => (l === 'null' ? null : JSON.parse(Buffer.from(l.slice(4), 'base64').toString('utf8')))
+
+  it('C-1: a poison entry (session id "x", unknown state, unreal time, future time) is null; a good one is rebuilt to the schema, extra fields gone', () => {
+    const out = lines(ps([
+      run({ session_id: 'x' }), run({ state: 'owned' }), run({ observed_at: '2026-02-30T10:00:00Z' }), run({ observed_at: '2030-01-01T00:00:00Z' }),
+      `$x = ConvertTo-DrishtiSessionItem -Item ${item({})} -Sid 'cashier1' -NowSec ${nowSec}; if ($null -eq $x) { 'null' } else { 'kept' }`,
+      run({ readback: { wallpaper_path: `C:\\Users\\priya.sharma\\Pictures\\${'x'.repeat(600)}.jpg`, style: 'fill', saver: 'evil', timeout_sec: 'ten', secure: true, active: 'maybe', extra: 1 }, reason: 'r'.repeat(900), user_name: 'priya' }),
+    ]))
+    expect(out.slice(0, 5)).toEqual(['null', 'null', 'null', 'null', 'null'])
+    const good = decode(out[5])
+    expect(good.readback).toEqual({ wallpaper_path: 'other', style: 'fill', saver: null, timeout_sec: null, secure: true, active: null })
+    expect(good.reason).toHaveLength(500)
+    expect('user_name' in good).toBe(false)
+    expect(JSON.stringify(good)).not.toMatch(/priya/)
+  })
+
+  it('I-4: a staged path leaves as <sha256>.<ext> only; any other path as "other"', () => {
+    const out = lines(ps([
+      `ConvertTo-DrishtiSafePath 'C:\\ProgramData\\Drishti\\Agent\\assets\\${SHA_A}.png'`, "ConvertTo-DrishtiSafePath 'C:\\Users\\priya.sharma\\Pictures\\me.jpg'",
+      "if ($null -eq (ConvertTo-DrishtiSafePath $null)) { 'null' }",
+    ]))
+    expect(out).toEqual([`${SHA_A}.png`, 'other', 'null'])
+  })
+
+  it('I-5: an account not signed in now whose last result is over 12 hours old is reported as waiting for its next sign-in', () => {
+    const out = lines(ps([
+      run({ state: 'applied_awaiting_verification', observed_at: '2026-11-19T20:00:00Z' }, ' -Present $false'),
+      run({ state: 'applied_awaiting_verification', observed_at: '2026-11-20T11:00:00Z' }, ' -Present $false'),
+      run({ state: 'applied_awaiting_verification', observed_at: '2026-11-19T20:00:00Z' }, ' -Present $true'),
+    ])).map(decode)
+    expect(out.map((x) => x.state)).toEqual(['waiting_for_login', 'applied_awaiting_verification', 'applied_awaiting_verification'])
+    expect(out[0].readback).toBeUndefined()
   })
 })
