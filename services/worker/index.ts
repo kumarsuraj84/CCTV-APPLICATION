@@ -18,7 +18,7 @@ import { getSecret } from '@/lib/secrets'
 import { startCentralLoop } from '@/lib/central/loop'
 import { realCentralProbes } from '@/lib/central/probes'
 import { CENTRAL_LEASE_NAME } from '@/lib/central/worker'
-import { centralPolicy } from '@/lib/central/correlate'
+import { centralPolicyReport } from '@/lib/central/correlate'
 import { registerEndpoints } from '@/lib/security/targets'
 
 /** How long a stop request waits for the checks in progress before the process exits anyway. */
@@ -127,6 +127,10 @@ async function main() {
   // M-1 (docs/drishti/central-monitoring.md): central IT monitoring under its OWN worker lease 'central' (independent of 'monitor' and
   // 'fleet'). It contacts only devices whose checks an administrator enabled (their endpoints are registered with the target guard by the
   // tick itself); agent checks read E-1 evidence; every write is fenced.
+  // Round 3 (P-4): the effective correlation policy is logged once, with a warning for every value clamped or ignored.
+  const centralPolicy = centralPolicyReport(process.env)
+  logger.info({ event: 'central_policy', recoveryGraceSec: centralPolicy.policy.recoveryGraceMs / 1000, holdLimitSec: centralPolicy.policy.holdLimitMs / 1000 })
+  for (const message of centralPolicy.warnings) logger.warn({ event: 'central_policy_adjusted', message })
   const centralLease = new WorkerLease({
     rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
     name: CENTRAL_LEASE_NAME,
@@ -138,7 +142,7 @@ async function main() {
       rpc: (fn, args) => admin.rpc(fn as never, args as never) as unknown as PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>,
       probes: realCentralProbes,
       // Correlation time limits from CENTRAL_RECOVERY_GRACE_SEC / CENTRAL_HOLD_LIMIT_SEC, clamped to their bounds (central-monitoring.md section 4).
-      policy: centralPolicy(process.env),
+      policy: centralPolicy.policy,
       register: (list) => registerEndpoints(list),
       log: (e) => logger.info(e),
     },
