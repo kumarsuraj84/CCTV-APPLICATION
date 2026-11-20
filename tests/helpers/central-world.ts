@@ -131,3 +131,10 @@ export async function incidents(orgId: string) {
   if (error) throw new Error(error.message)
   return data ?? []
 }
+
+/** Review N-8: one bounded batch of a test organisation's monitoring rows (mon_purge_test); returns how many are left. */
+export async function purgeMonitoring(orgId: string): Promise<number> {
+  const { data, error } = await rpcOf(adminClient())('mon_purge_test', { p_org: orgId, p_limit: 20000 })
+  if (error) throw new Error(`mon_purge_test failed: ${error.message}`)
+  return Number(data)
+}

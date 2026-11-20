@@ -2,7 +2,7 @@
 // engine (applyRun, schedule with production jitter, selectDue with DEFAULT_LIMITS, evaluate) at real 15 s ticks, applying the incident
 // operations and the re-checks the way mon_worker_apply does. No database, no network. Every incident ever opened and ever alerted is
 // counted, so a test can assert "one cause, one alert" for the onset AND the recovery of an outage.
-import { evaluate, type DeviceEval, type DeviceInfo, type MaintenanceHit, type OpenIncident } from '@/lib/central/correlate'
+import { evaluate, type CorrelationPolicy, type DeviceEval, type DeviceInfo, type MaintenanceHit, type OpenIncident } from '@/lib/central/correlate'
 import { applyRun, schedule } from '@/lib/central/state-machine'
 import { DEFAULTS, freshState, type CheckConfig, type CheckKind, type CheckStateRow, type Outcome } from '@/lib/central/types'
 import { DEFAULT_LIMITS, selectDue } from '@/lib/central/worker'
@@ -18,8 +18,10 @@ export class CentralSim {
   prev = new Map<string, DeviceEval>()
   incidents: SimIncident[] = []
   maintenance: MaintenanceHit[] = []
-  /** What each check answers now (by asset id and kind). */
-  answer: (assetId: string, kind: CheckKind) => Outcome = () => 'pass'
+  /** What each check answers now (asset id, kind, time in ms). */
+  answer: (assetId: string, kind: CheckKind, t: number) => Outcome = () => 'pass'
+  policy: Partial<CorrelationPolicy> | undefined = undefined
+  readonly T0 = Date.parse('2026-11-20T00:00:00Z')
   private seed: number
   private n = 0
 
@@ -45,13 +47,17 @@ export class CentralSim {
     const loc = new Map(this.devices.map((d) => [d.id, d.locationId]))
     const due = selectDue(this.cfgs.map((cfg) => ({ cfg, row: this.rows.get(cfg.id)!, location: loc.get(cfg.assetId) ?? null })), t, DEFAULT_LIMITS)
     for (const c of due) {
-      const outcome = this.answer(c.cfg.assetId, c.cfg.kind)
+      const outcome = this.answer(c.cfg.assetId, c.cfg.kind, t)
       const after = applyRun(c.row, c.cfg, { checkId: c.cfg.id, at: new Date(t).toISOString(), outcome, detail: outcome, durationMs: 1 })
       const s = schedule(c.cfg, after, outcome, t, this.rand)
       this.rows.set(c.cfg.id, { ...after, nextDueAt: s.nextDueAt, backoff: s.backoff })
     }
-    const devices = this.devices.map((d) => ({ ...d, rootSince: this.prev.get(d.id)?.rootSince ?? null }))
-    const ev = evaluate({ now: t, devices, checks: this.cfgs.map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open() })
+    const devices = this.devices.map((d) => {
+      const p = this.prev.get(d.id)
+      return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null }
+    })
+    const ids = new Set(this.devices.map((d) => d.id))
+    const ev = evaluate({ now: t, devices, checks: this.cfgs.filter((c) => ids.has(c.assetId)).map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open(), policy: this.policy })
     this.prev = ev.devices
     // As mon_worker_apply: opens, updates, releases, window ends, closes, then the re-checks.
     for (const o of ev.incidents.open) {

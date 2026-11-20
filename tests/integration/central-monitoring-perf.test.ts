@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getCentralDashboard, listIncidents } from '@/lib/central/queries'
 import { adminClient, atLocation, cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
-import { addressPrefix, centralWorker, createDevices, deviceStates, enableChecks, FakeNetwork, incidents, setUplink } from '../helpers/central-world'
+import { addressPrefix, centralWorker, createDevices, deviceStates, enableChecks, FakeNetwork, incidents, purgeMonitoring, setUplink } from '../helpers/central-world'
 
 // M-1 brief, decision 7: 5,000 simulated devices over 200 locations (each location: its uplink router and the devices behind it; one
 // location of 200 devices). Fake probes only. Measured and asserted against the budgets stated in docs/drishti/central-monitoring.md
@@ -44,6 +44,8 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     await enableChecks(admin.client, [...routers, ...behind.flat()], 'reachability', { concurrency: 32 })
   })
   afterAll(async () => {
+    // Review N-8: the monitoring history of 5,000 devices goes in bounded batches before the inventory purge (statement timeout).
+    if (org) for (let i = 0; i < 200 && (await purgeMonitoring(org)) > 0; i++);
     await cleanupOrg(org)
   })
 
@@ -103,9 +105,13 @@ describe('M-1 performance: 5,000 devices over 200 locations', () => {
     expect((await listIncidents(admin.client)).open).toHaveLength(1)
     const incidentsMs = performance.now() - t2
 
-    // The WAN comes back: the uplink recovers, the devices behind it are re-checked at once, nothing new opens.
-    net.down.clear()
+    // Power comes back (review N-1): the uplink first, then the devices behind it over the next ~4 minutes (40 more every tick), as
+    // NVRs and PCs boot. Nothing new opens: the late ones are counted under the uplink's incident while they come back.
+    const routerIp = (await adminClient().from('assets').select('ip').eq('id', routers[0]).single()).data!.ip!
+    net.down.delete(routerIp)
+    const late = [...net.down]
     for (let i = 0; i < 60; i++) {
+      for (const ip of late.splice(0, i >= 2 ? 40 : 0)) net.down.delete(ip)
       await timed()
       st = await deviceStates(org)
       if ([...st.values()].every((d) => d.display === 'ok')) break

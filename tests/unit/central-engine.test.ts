@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { deviceAvailability, formatPct, mergeIntervals, sumAvailability, type Period } from '@/lib/central/availability'
 import { notProvidedRecordingHealth, runCheck, safeDetail, type CentralProbes, type CheckTarget } from '@/lib/central/checks'
-import { buildTopology, deviceOwnState, evaluate, sameDevice, wouldCycle, type DeviceInfo, type OpenIncident } from '@/lib/central/correlate'
+import { buildTopology, centralPolicy, DEFAULT_POLICY, deviceOwnState, evaluate, sameDevice, wouldCycle, type DeviceInfo, type OpenIncident } from '@/lib/central/correlate'
 import { applyRun, effectiveState, formatAge, schedule } from '@/lib/central/state-machine'
 import { configProblem, DEFAULTS, freshState, type CheckConfig, type CheckKind, type CheckStateRow, type Outcome } from '@/lib/central/types'
 import { selectDue, DEFAULT_LIMITS } from '@/lib/central/worker'
@@ -180,7 +180,7 @@ describe('M-1 check runners (fakes only; nothing real is contacted)', () => {
 // ── Correlation ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 type Dev = { id: string; loc?: string; parents?: string[]; uplink?: string | null; cams?: number }
 // rootSince an hour ago: these static pictures are SETTLED states (the settle time itself is tested on its own below).
-const device = (d: Dev & { rootSince?: string | null }): DeviceInfo => ({ id: d.id, locationId: d.loc ?? 'L1', parents: d.parents ?? [], uplink: d.uplink ?? null, name: d.id.toUpperCase(), locationCode: 'L001', cameraCount: d.cams ?? 0, rootSince: d.rootSince === undefined ? at(-3600) : d.rootSince })
+const device = (d: Dev & { rootSince?: string | null; attachedRoot?: string | null }): DeviceInfo => ({ id: d.id, locationId: d.loc ?? 'L1', parents: d.parents ?? [], uplink: d.uplink ?? null, name: d.id.toUpperCase(), locationCode: 'L001', cameraCount: d.cams ?? 0, rootSince: d.rootSince === undefined ? at(-3600) : d.rootSince, attachedRoot: d.attachedRoot ?? null })
 const reachRow = (id: string, state: 'ok' | 'not_ok' | 'unknown', evSec = 0): { cfg: CheckConfig; row: CheckStateRow } => {
   const c = cfg('reachability', { id: `r-${id}`, assetId: id })
   // The last result agrees with the state (a NOT OK is being seen failing now); the state was reached an hour ago.
@@ -409,13 +409,28 @@ describe('M-1 fix round 1: correlation rules from the review', () => {
     expect(later.incidents.open.map((o) => o.rootAssetId)).toEqual(['c'])
     expect(ev([row('lone', failing())], [device({ id: 'lone', rootSince: null })]).incidents.open).toHaveLength(1)
   })
-  it('finding 1: after a parent recovers, a child whose last result predates the recovery is held and re-checked at once', () => {
+  it('finding 1 / round 2 N-1: after its DOWN root recovers, an attached child is held under the root (grace), re-checked once, never a root', () => {
+    const p = row('p', { ...fine(), stateSince: at(0) })
+    const c = row('c', { ...failing(-30), nextDueAt: at(200) })
+    const e = ev([p, c], [device({ id: 'p' }), device({ id: 'c', parents: ['p'], attachedRoot: 'p' })], [{ id: 'i1', rootAssetId: 'p', alert: 'alerting', affectedCount: 1, cameraCount: 0, title: 'x', cause: 'host' }])
+    expect(e.devices.get('c')).toMatchObject({ state: 'unknown', cause: 'parent', suppressedBy: 'p', attachedRoot: 'p', reason: expect.stringContaining('Not back yet') })
+    expect(e.recheck).toEqual(['r-c'])
+    expect(e.roots).toEqual([])
+    // The root's incident stays open (recovered, 1 device not back yet), it is not closed while a device behind it is out.
+    expect(e.incidents.close).toEqual([])
+    expect(e.incidents.update[0]).toMatchObject({ affectedCount: 1, title: expect.stringContaining('recovered; 1 device behind it not back yet') })
+  })
+  it('round 2 N-7: a parent whose check turned OK for the first time (never down) holds nothing', () => {
     const p = row('p', { ...fine(), stateSince: at(0) })
     const c = row('c', { ...failing(-30), nextDueAt: at(200) })
     const e = ev([p, c], [device({ id: 'p' }), device({ id: 'c', parents: ['p'] })])
-    expect(e.devices.get('c')).toMatchObject({ state: 'unknown', cause: 'parent', reason: expect.stringContaining('Re-checking') })
-    expect(e.recheck).toEqual(['r-c'])
-    expect(e.roots).toEqual([])
+    expect(e.devices.get('c')).toMatchObject({ state: 'not_ok', cause: 'host', suppressedBy: null })
+    expect(e.devices.get('c')!.reason).not.toMatch(/Re-checking|was down/)
+  })
+  it('round 2 policy: bounded, from the environment', () => {
+    expect(centralPolicy({})).toEqual(DEFAULT_POLICY)
+    expect(centralPolicy({ CENTRAL_RECOVERY_GRACE_SEC: '5', CENTRAL_HOLD_LIMIT_SEC: '999999' })).toEqual({ recoveryGraceMs: 60_000, holdLimitMs: 3_600_000 })
+    expect(centralPolicy({ CENTRAL_RECOVERY_GRACE_SEC: 'x', CENTRAL_HOLD_LIMIT_SEC: '300' })).toEqual({ recoveryGraceMs: 900_000, holdLimitMs: 300_000 })
   })
   it('finding 1: a NOT OK whose last result is a pass (recovering) opens nothing new', () => {
     const e = ev([row('a', { ...failing(), lastOutcome: 'pass', consecutiveOk: 1 })], [device({ id: 'a' })])

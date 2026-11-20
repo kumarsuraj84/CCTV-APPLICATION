@@ -105,15 +105,18 @@ describe('review finding 2: absence of evidence never closes an incident; back-o
     expect(sim.incidents).toHaveLength(1)
     expect(sim.incidents[0].closeReason).toBe('recovered')
   })
-  it('a stale uplink does not release the devices behind it as roots', () => {
+  it('a stale uplink does not release the devices behind it as roots at once; after the hold limit (round 2, N-2) it is ONE incident on the uplink', () => {
     const { sim, ids } = location(11, 50)
     let mode: 'pass' | 'fail' | 'error' = 'pass'
     sim.answer = (id) => (id === ids[0] ? (mode === 'fail' ? 'error' : mode) : mode)
     sim.run(300)
     mode = 'fail' // the uplink's check cannot run (no answer from the probe host), the devices behind it fail
+    sim.run(450)
+    expect(sim.incidents).toEqual([]) // inside the hold limit: held, waiting
     sim.run(1800)
     expect(sim.prev.get(ids[0])!.state).toBe('stale')
-    expect(sim.incidents).toEqual([])
+    expect(sim.incidents.map((i) => i.rootAssetId)).toEqual([ids[0]])
+    expect(sim.incidents[0]).toMatchObject({ affectedCount: 49, everAlerted: true, title: expect.stringContaining('cannot be verified') })
     expect([...sim.prev.values()].filter((d) => d.cause === 'parent')).toHaveLength(49)
   })
 })
@@ -184,7 +187,8 @@ function reviewerSim(kind: 'reachability' | 'recording_health', seed0: number, r
       const s = schedule(c.cfg, after, outcome, t, rand)
       rows.set(c.cfg.id, { ...after, nextDueAt: s.nextDueAt, backoff: s.backoff })
     }
-    const ev = evaluate({ now: t, devices: devices.map((x) => ({ ...x, rootSince: prev.get(x.id)?.rootSince ?? null })), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
+    // Carries what the worker carries between ticks (mon_device_state): root-candidate time, attachment, grace end, hold start.
+    const ev = evaluate({ now: t, devices: devices.map((x) => { const p = prev.get(x.id); return { ...x, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null } }), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
     prev = ev.devices
     for (const o of ev.incidents.open) { opened++; open.push({ id: `i${opened}`, rootAssetId: o.rootAssetId, alert: 'alerting', affectedCount: o.affectedCount, cameraCount: 0, title: o.title, cause: o.cause }) }
     for (const c of ev.incidents.close) open = open.filter((i) => i.id !== c.id)

@@ -5,7 +5,7 @@ import { runCentralOrg } from '@/lib/central/worker'
 import { adminClient, atLocation, cleanupOrg, createLocation, createOrg, createUser, grant, ORG_SCOPE, type TestUser } from '../setup/fixtures'
 import { serviceClient } from '../setup/service-keys'
 import { rpcOf as leaseRpc, takeTestLease, testLeaseName } from '../setup/lease'
-import { addressPrefix, centralWorker, createDevices, deviceStates, enableChecks, FakeNetwork, incidents, personClient, rpcOf, setUplink } from '../helpers/central-world'
+import { addressPrefix, centralWorker, createDevices, deviceStates, enableChecks, FakeNetwork, incidents, personClient, purgeMonitoring, rpcOf, setUplink } from '../helpers/central-world'
 
 // M-1 (docs/drishti/central-monitoring.md): central monitoring end to end against the local database, with FAKE probes only (no real
 // device, PC or NVR is contacted) and test organisations only: evaluation, correlation and incidents, permissions as the person (camera
@@ -60,6 +60,7 @@ describe('M-1 central monitoring (database)', () => {
     await enableChecks(admin.client, [router, ...devices, other], 'reachability', { openAfter: 3, closeAfter: 2 })
   })
   afterAll(async () => {
+    if (orgA) while ((await purgeMonitoring(orgA)) > 0);
     await cleanupOrg(orgA)
     await cleanupOrg(orgB)
   })
@@ -373,5 +374,7 @@ describe('M-1 central monitoring (database)', () => {
     // The test helper refuses a real organisation.
     const real = await rpcOf(adminClient())('mon_age_test', { p_org: '00000000-0000-0000-0000-000000000000', p_seconds: 1 })
     expect(real.error).not.toBeNull()
+    // Round 2 (N-8): the bounded clean-up refuses a real organisation too, and empties a test one batch by batch.
+    expect((await rpcOf(adminClient())('mon_purge_test', { p_org: '00000000-0000-0000-0000-000000000000', p_limit: 10 })).error).not.toBeNull()
   })
 })

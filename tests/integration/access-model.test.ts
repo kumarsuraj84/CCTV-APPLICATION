@@ -1013,6 +1013,8 @@ describe('capability access model (P2-1)', () => {
       mon_worker_apply: ['monitor_worker'],
       mon_worker_prune: ['monitor_worker'],
       mon_age_test: server,
+      // M-1 round 2 (20261021000063): the test organisations' bounded clean-up.
+      mon_purge_test: server,
       mon_caller_admin: [],
       mon_require_manage: [],
       mon_scope_assets: [],
