@@ -28,6 +28,7 @@ export type LimitName =
   | 'forgot_password' | 'change_password' | 'admin_action' | 'users_change' | 'access_preview' | 'access_apply' | 'access_keep'
   | 'hierarchy_preview' | 'camera_search' | 'check_now' | 'import_check' | 'import_apply' | 'discovery' | 'discover_all'
   | 'connection_test' | 'merge_preview' | 'live_open' | 'playback_open' | 'playback_lookup' | 'vod_open' | 'agent_enrol' | 'agent_checkin' | 'agent_address' | 'agent_auth_failed'
+  | 'agent_asset'
   | 'fast_stream'
 
 /**
@@ -69,8 +70,12 @@ export const LIMITS: Record<LimitName, { limit: number; windowSec: number; failC
   // (no TRUSTED_PROXY_HOPS) only the per-device count applies (fix round 1, review I-4: no global enrolment count anybody could use up).
   agent_enrol: { limit: 60, windowSec: 3600, failClosed: true },
   agent_checkin: { limit: 360, windowSec: 3600, failClosed: true },
-  agent_address: { limit: 3000, windowSec: 3600, failClosed: true },
+  // W-1: while a branding rollout is open the PCs check in every delivery_target_sec (default 60 s): 6,000 an hour per address lets 100
+  // PCs behind one address (NAT) check in every minute.
+  agent_address: { limit: 6000, windowSec: 3600, failClosed: true },
   agent_auth_failed: { limit: 60, windowSec: 600, failClosed: true },
+  // W-1: image downloads per device (a version has at most 11 images; a PC downloads each once and keeps it).
+  agent_asset: { limit: 60, windowSec: 3600, failClosed: true },
 }
 
 export const MSG_SLOW_DOWN = 'Too many requests in a short time. Wait a minute and try again.'

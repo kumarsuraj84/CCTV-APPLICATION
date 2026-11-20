@@ -15,7 +15,7 @@
   PowerShell 5.1, plain ASCII.
 #>
 
-$script:DrishtiAgentVersion = '0.2.0'
+$script:DrishtiAgentVersion = '0.3.0'
 $script:DrishtiEntropy = [System.Text.Encoding]::ASCII.GetBytes('CityKart-Drishti-Agent-Credential-v1')
 $script:SidSystem = 'S-1-5-18'
 $script:SidAdministrators = 'S-1-5-32-544'
@@ -129,6 +129,8 @@ function Set-DrishtiPrivateAcl {
     param([string]$Path, [switch]$UsersRead)
     if (-not $PSCmdlet.ShouldProcess($Path, 'Restrict access to SYSTEM and Administrators')) { return }
     $item = Get-Item -LiteralPath $Path -Force
+    # W-1 (E-1 re-review N-1): never through a junction, symbolic link or mount point (it would re-ACL the folder it points to).
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw ($Path + ' is a junction or link: refused') }
     $isDir = $item.PSIsContainer
     if ($isDir) { $acl = New-Object System.Security.AccessControl.DirectorySecurity }
     else { $acl = New-Object System.Security.AccessControl.FileSecurity }
@@ -149,13 +151,47 @@ function Set-DrishtiPrivateAcl {
 }
 
 function New-DrishtiPrivateFolder {
+    # W-1 (E-1 re-review N-1): create-then-verify, never check-then-create. A folder that does not exist yet is created WITHOUT -Force,
+    # so creation fails when somebody made it (or a junction) in the meantime; the ACL is then set (refused on a reparse point) and the
+    # result is checked again before anything is written into it. -UsersCreate: the results folder (Set-DrishtiResultsAcl).
     [CmdletBinding(SupportsShouldProcess = $true)]
-    param([string]$Path, [switch]$UsersRead)
+    param([string]$Path, [switch]$UsersRead, [switch]$UsersCreate)
     if (-not (Test-Path -LiteralPath $Path)) {
-        if ($PSCmdlet.ShouldProcess($Path, 'Create folder')) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
+        if ($PSCmdlet.ShouldProcess($Path, 'Create folder')) {
+            try { New-Item -ItemType Directory -Path $Path | Out-Null }
+            catch { throw ($Path + ' appeared while it was being created (another account may have made it): refused') }
+        }
         else { return }
     }
-    Set-DrishtiPrivateAcl -Path $Path -UsersRead:$UsersRead
+    if ($UsersCreate) { Set-DrishtiResultsAcl -Path $Path } else { Set-DrishtiPrivateAcl -Path $Path -UsersRead:$UsersRead }
+    $problem = Get-DrishtiFolderProblem -Path $Path -AllowUsersCreate:$UsersCreate
+    if ($problem) { throw ('refused: ' + $problem) }
+}
+
+function Set-DrishtiResultsAcl {
+    # W-1: the results folder. SYSTEM and the Administrators: full control. The Users group: create files in this folder only (no
+    # listing, no reading, no deleting: nobody sees or changes another user's results). CREATOR OWNER: full control of the files that
+    # account created itself. Refused on a reparse point.
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$Path)
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Let each user create (only) their own result files')) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) { throw ($Path + ' is not a plain folder: refused') }
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $both = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $none = [System.Security.AccessControl.InheritanceFlags]::None
+    $prop = [System.Security.AccessControl.PropagationFlags]::None
+    foreach ($sid in @($script:SidSystem, $script:SidAdministrators)) {
+        $who = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($who, 'FullControl', $both, $prop, 'Allow')))
+    }
+    $users = New-Object System.Security.Principal.SecurityIdentifier($script:SidUsers)
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, [System.Security.AccessControl.FileSystemRights]'CreateFiles, Traverse, ReadAttributes, Synchronize', $none, $prop, 'Allow')))
+    $creator = New-Object System.Security.Principal.SecurityIdentifier('S-1-3-0')
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($creator, 'FullControl', [System.Security.AccessControl.InheritanceFlags]::ObjectInherit, [System.Security.AccessControl.PropagationFlags]::InheritOnly, 'Allow')))
+    $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($script:SidAdministrators)))
+    Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
 function Write-DrishtiFileAtomic {
@@ -194,9 +230,20 @@ function Test-DrishtiFolderFacts {
     return $null
 }
 
+function Test-DrishtiUsersCreateRule {
+    # Pure: on the results folder (W-1) the Users group may hold exactly "create files" on the folder itself (no write, delete or
+    # permission right, nothing inherited to the files) and CREATOR OWNER its inherit-only rule; any other right is still a writer.
+    param([string]$Sid, [int64]$Rights, [string]$Inheritance)
+    $createOnly = [int64][System.Security.AccessControl.FileSystemRights]'CreateFiles, Traverse, ReadAttributes, Synchronize'
+    if ($Sid -eq 'S-1-3-0') { return $true }
+    if ($Sid -eq 'S-1-5-32-545' -and (($Rights -band (-bnot $createOnly)) -eq 0) -and ($Inheritance -eq 'None')) { return $true }
+    return $false
+}
+
 function Get-DrishtiFolderProblem {
     # The facts of an existing folder (Get-Item, Get-Acl) judged by Test-DrishtiFolderFacts; $null when it does not exist or is safe.
-    param([string]$Path)
+    # -AllowUsersCreate: the results folder, where the Users group may create files (Test-DrishtiUsersCreateRule) and nothing more.
+    param([string]$Path, [switch]$AllowUsersCreate)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     $item = Get-Item -LiteralPath $Path -Force
     $reparse = (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
@@ -209,6 +256,7 @@ function Get-DrishtiFolderProblem {
     $writers = @()
     foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
         if ($r.AccessControlType -ne 'Allow') { continue }
+        if ($AllowUsersCreate -and (Test-DrishtiUsersCreateRule -Sid $r.IdentityReference.Value -Rights ([int64]$r.FileSystemRights) -Inheritance ([string]$r.InheritanceFlags))) { continue }
         if (($r.FileSystemRights -band $writeMask) -ne 0) { $writers += $r.IdentityReference.Value }
     }
     $p = Test-DrishtiFolderFacts -IsReparse $false -OwnerSid $owner -WriterSids $writers
@@ -221,7 +269,7 @@ function Get-DrishtiFolderProblem {
 # sequence 1 is safe: the server accepts a check-in once per journal id AND sequence number).
 # ---------------------------------------------------------------------------------------------------------------
 function New-DrishtiJournal {
-    return @{ journal_id = [guid]::NewGuid().ToString(); next_seq = [int64]1; inventory_due = $true; last_inventory_utc = ''; next_checkin_sec = 300; head_seq = [int64]0; head_fails = 0 }
+    return @{ journal_id = [guid]::NewGuid().ToString(); next_seq = [int64]1; inventory_due = $true; last_inventory_utc = ''; next_checkin_sec = 300; head_seq = [int64]0; head_fails = 0; inventory_hold_until = [int64]0 }
 }
 
 function Read-DrishtiJournal {
@@ -242,8 +290,14 @@ function Read-DrishtiJournal {
             if ($j.PSObject.Properties['head_fails']) { [void][int]::TryParse([string]$j.head_fails, [ref]$headFails) }
             $interval = 300
             if ($j.PSObject.Properties['next_checkin_sec']) { [void][int]::TryParse([string]$j.next_checkin_sec, [ref]$interval) }
-            return @{ journal_id = $g.ToString(); next_seq = $seq; inventory_due = [bool]$j.inventory_due; last_inventory_utc = [string]$j.last_inventory_utc
-                next_checkin_sec = $interval; head_seq = $headSeq; head_fails = $headFails }
+            $hold = [int64]0
+            if ($j.PSObject.Properties['inventory_hold_until']) { [void][int64]::TryParse([string]$j.inventory_hold_until, [ref]$hold) }
+            $lastInv = ''
+            if ($j.PSObject.Properties['last_inventory_utc']) { $lastInv = [string]$j.last_inventory_utc }
+            $due = $true
+            if ($j.PSObject.Properties['inventory_due']) { $due = [bool]$j.inventory_due }
+            return @{ journal_id = $g.ToString(); next_seq = $seq; inventory_due = $due; last_inventory_utc = $lastInv
+                next_checkin_sec = $interval; head_seq = $headSeq; head_fails = $headFails; inventory_hold_until = $hold }
         }
     }
     catch { $why = 'not readable' }
@@ -262,10 +316,12 @@ $script:MaxBodyBytes = 240000
 
 function New-DrishtiCheckinBody {
     # The exact check-in body (JSON text). Pure.
-    param([string]$JournalId, [int64]$Seq, [string]$Kind, [string]$Document, [string]$SentAt)
+    param([string]$JournalId, [int64]$Seq, [string]$Kind, [string]$Document, [string]$SentAt, $BrandingReport = $null)
     $body = [ordered]@{ protocol = 1; journal_id = $JournalId; seq = $Seq; agent_version = $script:DrishtiAgentVersion; sent_at = $SentAt }
     if ($Document) { $body['telemetry'] = [ordered]@{ kind = $Kind; sha256 = (ConvertTo-DrishtiSha256Hex $Document); document = $Document } }
-    return ($body | ConvertTo-Json -Compress -Depth 4)
+    # W-1: the wallpaper / screensaver results of the version this PC holds (New-DrishtiBrandingReport).
+    if ($null -ne $BrandingReport) { $body['branding_report'] = $BrandingReport }
+    return ($body | ConvertTo-Json -Compress -Depth 8)
 }
 
 function Get-DrishtiBodyBytes {
@@ -307,11 +363,32 @@ function Get-DrishtiOutboxDecision {
     # (no answer, 401, 429: try again later, never counted against the entry), 'dead' (any other answer, the same entry for the
     # MaxFails-th time: moved to dead\ so the queue behind it moves), 'retry' (any other answer, fewer times).
     param([int]$Status, [int]$Fails, [int]$MaxFails = 30)
+    # W-1 (E-1 re-review N-3): 502, 503 and 504 are the server being away (a restart, the database down, the proxy without its
+    # upstream): like no answer, they are retried with back-off for as long as it takes and never counted against the entry.
     if ($Status -eq 200) { return 'sent' }
     if (@(400, 413, 415) -contains $Status) { return 'drop' }
-    if (@(0, 401, 429) -contains $Status) { return 'stop' }
+    if (@(0, 401, 429, 502, 503, 504) -contains $Status) { return 'stop' }
     if ($Fails + 1 -ge $MaxFails) { return 'dead' }
     return 'retry'
+}
+
+function Get-DrishtiInventoryKind {
+    # Pure (W-1, E-1 re-review N-2): what to collect this cycle. A full inventory when the server asks or once a day, EXCEPT inside the
+    # hold after an inventory the server could not take (dropped, or fitted down to no document): then health only, so a collector /
+    # schema mismatch never makes the agent collect the full software list every minute.
+    param([bool]$InventoryDue, [double]$LastInventorySec = -1, [double]$HoldUntilSec = 0, [double]$NowSec, [int]$EverySec = 86400)
+    if ($NowSec -lt $HoldUntilSec) { return 'health' }
+    if ($InventoryDue -or $LastInventorySec -lt 0 -or ($NowSec - $LastInventorySec) -gt $EverySec) { return 'inventory' }
+    return 'health'
+}
+
+function Get-DrishtiUnauthorisedDelaySeconds {
+    # Pure (W-1, E-1 re-review N-4): after the Nth refused credential in a row (a revoked PC left installed) the agent waits 1, 2, 4,
+    # 8 ... hours, at most a day, so a forgotten PC asks (and is audited) about once a day, not every hour.
+    param([int]$Count)
+    if ($Count -lt 1) { $Count = 1 }
+    if ($Count -gt 6) { return 86400 }
+    return [int][Math]::Min(86400, 3600 * [Math]::Pow(2, $Count - 1))
 }
 
 function Protect-DrishtiSecret {

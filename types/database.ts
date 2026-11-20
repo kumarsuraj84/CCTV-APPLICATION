@@ -353,6 +353,226 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"branding_asset_blobs": {
+                  Row: {
+                    "asset_id": string,"bytes": string,"org_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "asset_id": string,"bytes": string,"org_id": string
+                  }
+                  Update: {
+                    "asset_id"?: string,"bytes"?: string,"org_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_asset_blobs_asset_id_fkey"
+      columns: ["asset_id"]
+isOneToOne: true
+      referencedRelation: "branding_assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_asset_blobs_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_assets": {
+                  Row: {
+                    "archived_at": string | null,"archived_by": string | null,"created_at": string,"created_by": string,"family_id": string,"format": string,"height": number,"id": string,"metadata_removed": (string)[],"name": string,"org_id": string,"sha256": string,"size_bytes": number,"version": number,"width": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "archived_at"?: string | null,"archived_by"?: string | null,"created_at"?: string,"created_by": string,"family_id": string,"format": string,"height": number,"id"?: string,"metadata_removed"?: (string)[],"name": string,"org_id": string,"sha256": string,"size_bytes": number,"version": number,"width": number
+                  }
+                  Update: {
+                    "archived_at"?: string | null,"archived_by"?: string | null,"created_at"?: string,"created_by"?: string,"family_id"?: string,"format"?: string,"height"?: number,"id"?: string,"metadata_removed"?: (string)[],"name"?: string,"org_id"?: string,"sha256"?: string,"size_bytes"?: number,"version"?: number,"width"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_assets_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_deliveries": {
+                  Row: {
+                    "effective_at": string,"endpoint_id": string,"online_at_publish": boolean,"org_id": string,"received_at": string,"staged_at": string | null,"verified_at": string | null,"version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "effective_at": string,"endpoint_id": string,"online_at_publish": boolean,"org_id": string,"received_at": string,"staged_at"?: string | null,"verified_at"?: string | null,"version_id": string
+                  }
+                  Update: {
+                    "effective_at"?: string,"endpoint_id"?: string,"online_at_publish"?: boolean,"org_id"?: string,"received_at"?: string,"staged_at"?: string | null,"verified_at"?: string | null,"version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_deliveries_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: false
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "branding_deliveries_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_deliveries_version_id_fkey"
+      columns: ["version_id"]
+isOneToOne: false
+      referencedRelation: "branding_policy_versions"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_endpoint_state": {
+                  Row: {
+                    "endpoint_id": string,"observed_at": string | null,"org_id": string,"reason": string | null,"received_at": string,"staged_at": string | null,"state": string,"state_at": string,"updated_at": string,"verified_at": string | null,"version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "endpoint_id": string,"observed_at"?: string | null,"org_id": string,"reason"?: string | null,"received_at"?: string,"staged_at"?: string | null,"state": string,"state_at"?: string,"updated_at"?: string,"verified_at"?: string | null,"version_id": string
+                  }
+                  Update: {
+                    "endpoint_id"?: string,"observed_at"?: string | null,"org_id"?: string,"reason"?: string | null,"received_at"?: string,"staged_at"?: string | null,"state"?: string,"state_at"?: string,"updated_at"?: string,"verified_at"?: string | null,"version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_endpoint_state_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: true
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "branding_endpoint_state_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_endpoint_state_version_id_fkey"
+      columns: ["version_id"]
+isOneToOne: false
+      referencedRelation: "branding_policy_versions"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_policies": {
+                  Row: {
+                    "created_at": string,"created_by": string,"current_version_id": string | null,"id": string,"name": string,"org_id": string,"scope_id": string,"scope_kind": string,"status": string,"withdraw_reason": string | null,"withdrawn_at": string | null,"withdrawn_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"created_by": string,"current_version_id"?: string | null,"id"?: string,"name": string,"org_id": string,"scope_id": string,"scope_kind": string,"status"?: string,"withdraw_reason"?: string | null,"withdrawn_at"?: string | null,"withdrawn_by"?: string | null
+                  }
+                  Update: {
+                    "created_at"?: string,"created_by"?: string,"current_version_id"?: string | null,"id"?: string,"name"?: string,"org_id"?: string,"scope_id"?: string,"scope_kind"?: string,"status"?: string,"withdraw_reason"?: string | null,"withdrawn_at"?: string | null,"withdrawn_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_policies_current_fk"
+      columns: ["current_version_id"]
+isOneToOne: false
+      referencedRelation: "branding_policy_versions"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_policies_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_policy_versions": {
+                  Row: {
+                    "id": string,"mode": string,"note": string | null,"org_id": string,"policy_id": string,"published_at": string,"published_by": string,"screensaver_saver": string | null,"screensaver_secure": boolean | null,"screensaver_timeout_sec": number | null,"slideshow": Json | null,"version": number,"wallpaper_asset_id": string | null,"wallpaper_format": string | null,"wallpaper_sha256": string | null,"wallpaper_style": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: string,"mode": string,"note"?: string | null,"org_id": string,"policy_id": string,"published_at"?: string,"published_by": string,"screensaver_saver"?: string | null,"screensaver_secure"?: boolean | null,"screensaver_timeout_sec"?: number | null,"slideshow"?: Json | null,"version": number,"wallpaper_asset_id"?: string | null,"wallpaper_format"?: string | null,"wallpaper_sha256"?: string | null,"wallpaper_style"?: string | null
+                  }
+                  Update: {
+                    "id"?: string,"mode"?: string,"note"?: string | null,"org_id"?: string,"policy_id"?: string,"published_at"?: string,"published_by"?: string,"screensaver_saver"?: string | null,"screensaver_secure"?: boolean | null,"screensaver_timeout_sec"?: number | null,"slideshow"?: Json | null,"version"?: number,"wallpaper_asset_id"?: string | null,"wallpaper_format"?: string | null,"wallpaper_sha256"?: string | null,"wallpaper_style"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_policy_versions_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_policy_versions_policy_id_fkey"
+      columns: ["policy_id"]
+isOneToOne: false
+      referencedRelation: "branding_policies"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_policy_versions_wallpaper_asset_id_fkey"
+      columns: ["wallpaper_asset_id"]
+isOneToOne: false
+      referencedRelation: "branding_assets"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_session_state": {
+                  Row: {
+                    "attempts": number,"drift": boolean,"endpoint_id": string,"id": string,"observed_at": string,"org_id": string,"readback": Json | null,"reason": string | null,"session_id": number | null,"session_kind": string,"state": string,"state_at": string,"updated_at": string,"user_sid": string,"verified_at": string | null,"version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempts"?: number,"drift"?: boolean,"endpoint_id": string,"id"?: string,"observed_at": string,"org_id": string,"readback"?: Json | null,"reason"?: string | null,"session_id"?: number | null,"session_kind"?: string,"state": string,"state_at"?: string,"updated_at"?: string,"user_sid": string,"verified_at"?: string | null,"version_id": string
+                  }
+                  Update: {
+                    "attempts"?: number,"drift"?: boolean,"endpoint_id"?: string,"id"?: string,"observed_at"?: string,"org_id"?: string,"readback"?: Json | null,"reason"?: string | null,"session_id"?: number | null,"session_kind"?: string,"state"?: string,"state_at"?: string,"updated_at"?: string,"user_sid"?: string,"verified_at"?: string | null,"version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_session_state_endpoint_id_fkey"
+      columns: ["endpoint_id"]
+isOneToOne: false
+      referencedRelation: "endpoints"
+      referencedColumns: ["asset_id"]
+    },{
+      foreignKeyName: "branding_session_state_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: false
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "branding_session_state_version_id_fkey"
+      columns: ["version_id"]
+isOneToOne: false
+      referencedRelation: "branding_policy_versions"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"branding_settings": {
+                  Row: {
+                    "delivery_target_sec": number,"org_id": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "delivery_target_sec"?: number,"org_id": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "delivery_target_sec"?: number,"org_id"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "branding_settings_org_id_fkey"
+      columns: ["org_id"]
+isOneToOne: true
+      referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"camera_channel_mappings": {
                   Row: {
                     "camera_id": string,"channel": number,"created_at": string,"created_by": string | null,"id": string,"org_id": string,"recorder_id": string,"valid_from": string,"valid_to": string | null
@@ -647,14 +867,14 @@ isOneToOne: false
                   ]
                 },"endpoint_credentials": {
                   Row: {
-                    "confirmed_at": string | null,"created_at": string,"endpoint_id": string,"generation": number,"grace_until": string | null,"id": string,"org_id": string,"retired_at": string | null,"revoke_reason": string | null,"revoked_at": string | null,"revoked_presented_at": string | null,"secret_hash": string,"status": string
+                    "confirmed_at": string | null,"created_at": string,"endpoint_id": string,"generation": number,"grace_until": string | null,"id": string,"org_id": string,"retired_at": string | null,"revoke_reason": string | null,"revoked_at": string | null,"revoked_presented_at": string | null,"revoked_presented_count": number,"secret_hash": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id": string,"generation": number,"grace_until"?: string | null,"id"?: string,"org_id": string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"secret_hash": string,"status": string
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id": string,"generation": number,"grace_until"?: string | null,"id"?: string,"org_id": string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"revoked_presented_count"?: number,"secret_hash": string,"status": string
                   }
                   Update: {
-                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id"?: string,"generation"?: number,"grace_until"?: string | null,"id"?: string,"org_id"?: string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"secret_hash"?: string,"status"?: string
+                    "confirmed_at"?: string | null,"created_at"?: string,"endpoint_id"?: string,"generation"?: number,"grace_until"?: string | null,"id"?: string,"org_id"?: string,"retired_at"?: string | null,"revoke_reason"?: string | null,"revoked_at"?: string | null,"revoked_presented_at"?: string | null,"revoked_presented_count"?: number,"secret_hash"?: string,"status"?: string
                   }
                   Relationships: [
                     {
@@ -1663,6 +1883,15 @@ isOneToOne: false
 "agent_authenticate":
 { Args: { "p_endpoint": string,"p_secret_hash": string }; Returns: Json
                            },
+"agent_branding_asset":
+{ Args: { "p_endpoint": string,"p_secret_hash": string,"p_sha256": string }; Returns: Json
+                           },
+"agent_branding_desired":
+{ Args: { "p_endpoint": string,"p_secret_hash": string }; Returns: Json
+                           },
+"agent_branding_report":
+{ Args: { "p_endpoint": string,"p_report": Json,"p_secret_hash": string }; Returns: Json
+                           },
 "agent_checkin":
 { Args: { "p_agent_version": string,"p_doc"?: Json,"p_doc_sha256"?: string,"p_doc_size"?: number,"p_endpoint": string,"p_journal": string,"p_kind"?: string,"p_secret_hash": string,"p_seq": number }; Returns: Json
                            },
@@ -1707,6 +1936,62 @@ isOneToOne: false
                            },
 "auth_session_end":
 { Args: { "p_session": string,"p_user": string }; Returns: boolean
+                           },
+"branding_asset_archive":
+{ Args: { "p_actor": string,"p_asset": string,"p_org": string }; Returns: boolean
+                           },
+"branding_asset_create":
+{ Args: { "p_actor": string,"p_data_b64": string,"p_family": string,"p_format": string,"p_height": number,"p_name": string,"p_org": string,"p_removed"?: (string)[],"p_sha256": string,"p_width": number }; Returns: Json
+                           },
+"branding_check_admin":
+{ Args: { "p_actor": string,"p_id": string,"p_kind": string,"p_org": string }; Returns: undefined
+                           },
+"branding_effective_preview":
+{ Args: { "p_actor": string,"p_org": string,"p_scope_id": string,"p_scope_kind": string }; Returns: {
+              "current_policy_id": string,"current_policy_name": string,"current_scope_kind": string,"endpoint_id": string,"endpoint_name": string,"location_code": string,"location_name": string,"wins": boolean
+            }[]
+                           },
+"branding_endpoints_under":
+{ Args: { "p_id": string,"p_kind": string,"p_org": string }; Returns: string[]
+                           },
+"branding_may_view":
+{ Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"branding_policy_publish":
+{ Args: { "p_actor": string,"p_mode": string,"p_name": string,"p_note"?: string,"p_org": string,"p_policy": string,"p_saver": string,"p_scope_id": string,"p_scope_kind": string,"p_secure": boolean,"p_slideshow": (string)[],"p_style": string,"p_timeout_sec": number,"p_wallpaper": string }; Returns: Json
+                           },
+"branding_policy_withdraw":
+{ Args: { "p_actor": string,"p_org": string,"p_policy": string,"p_reason": string }; Returns: boolean
+                           },
+"branding_readback_problem":
+{ Args: { "p_rb": Json,"p_version": string }; Returns: string
+                           },
+"branding_resolve_set":
+{ Args: { "p_endpoint"?: string,"p_org": string }; Returns: {
+              "endpoint_id": string,"policy_id": string,"scope_kind": string,"version_id": string
+            }[]
+                           },
+"branding_scope_ok":
+{ Args: { "p_id": string,"p_kind": string,"p_org": string }; Returns: boolean
+                           },
+"branding_scope_rank":
+{ Args: { "p_kind": string }; Returns: number
+                           },
+"branding_settings_set":
+{ Args: { "p_actor": string,"p_org": string,"p_target_sec": number }; Returns: boolean
+                           },
+"branding_status_endpoints":
+{ Args: { "p_endpoint"?: string,"p_policy"?: string }; Returns: {
+              "endpoint_id": string,"endpoint_name": string,"last_checkin_at": string,"location_code": string,"location_name": string,"mode": string,"next_checkin_sec": number,"policy_id": string,"policy_name": string,"reason": string,"received_at": string,"scope_kind": string,"staged_at": string,"state": string,"state_at": string,"verified_at": string,"version": number,"version_id": string
+            }[]
+                           },
+"branding_status_sessions":
+{ Args: { "p_endpoint"?: string,"p_policy"?: string }; Returns: {
+              "attempts": number,"drift": boolean,"endpoint_id": string,"endpoint_name": string,"location_code": string,"observed_at": string,"policy_id": string,"reason": string,"session_id": number,"session_kind": string,"state": string,"state_at": string,"user_sid": string,"verified_at": string,"version_id": string
+            }[]
+                           },
+"branding_utc":
+{ Args: { "p": string }; Returns: string
                            },
 "camera_group_rule_members":
 { Args: { "p_groups"?: (string)[],"p_org": string }; Returns: {

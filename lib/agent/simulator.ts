@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { AGENT_PROTOCOL, bearerOf, documentHash, fitDocument, type CheckinResponse, type EnrolResponse } from '@/lib/agent/protocol'
 import type { TelemetryDocument } from '@/lib/agent/telemetry-schema'
+import type { BrandingReport } from '@/lib/branding/protocol'
 
 // E-1 brief item 7: a TypeScript stand-in for the Windows agent (agent/windows/agent/Drishti-Agent.ps1) that speaks exactly the same
 // protocol (lib/agent/protocol.ts): enrolment, check-ins with a persistent journal (journal id + sequence number), an offline outbox
 // with a bound, replay after a "crash", credential rotation. Used by the tests; it never touches a real PC and writes no file: its
 // "disk" is a plain object the test can keep across a simulated crash.
 
-export type Transport = (path: '/api/agent/enrol' | '/api/agent/checkin', init: { method: 'POST'; headers: Record<string, string>; body: string }) => Promise<Response>
+export type AgentPath = '/api/agent/enrol' | '/api/agent/checkin' | '/api/agent/asset'
+export type Transport = (path: AgentPath, init: { method: 'POST'; headers: Record<string, string>; body: string }) => Promise<Response>
 
 /** What the agent keeps on disk (C:\ProgramData\Drishti\Agent: config, credential, journal, outbox). */
 export type SimDisk = {
@@ -80,7 +82,7 @@ export class AgentSimulator {
     return structuredClone(this.disk)
   }
 
-  private async post(path: '/api/agent/enrol' | '/api/agent/checkin', body: string, auth?: string): Promise<SendResult> {
+  private async post(path: AgentPath, body: string, auth?: string): Promise<SendResult> {
     if (this.offline) throw new Error('offline')
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (auth) headers.Authorization = auth
@@ -112,13 +114,13 @@ export class AgentSimulator {
   }
 
   /** Journals one check-in (with an optional document) in the outbox, then sends the outbox oldest first. */
-  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean } = {}): Promise<SendResult[]> {
+  async checkin(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport } = {}): Promise<SendResult[]> {
     this.queue(o)
     return this.flush()
   }
 
   /** Journals a check-in without sending (an offline cycle); the outbox keeps at most maxOutbox, dropping the oldest. */
-  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean } = {}): number {
+  queue(o: { doc?: TelemetryDocument; kind?: 'inventory' | 'health'; noFit?: boolean; brandingReport?: BrandingReport } = {}): number {
     const seq = this.disk.nextSeq++
     // As the Windows agent: a document too large to send is trimmed before it is queued (noFit: send it as it is, for the tests).
     const doc = o.doc && !o.noFit ? fitDocument(o.doc as never).doc : o.doc
@@ -126,7 +128,7 @@ export class AgentSimulator {
       const text = JSON.stringify(doc)
       return { kind: o.kind ?? 'health', sha256: documentHash(text), document: text }
     })() : undefined
-    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}) })
+    const body = JSON.stringify({ protocol: AGENT_PROTOCOL, journal_id: this.disk.journalId, seq, agent_version: this.version, sent_at: utc(Date.now()), ...(telemetry ? { telemetry } : {}), ...(o.brandingReport ? { branding_report: o.brandingReport } : {}) })
     this.disk.outbox.push({ seq, body })
     while (this.disk.outbox.length > this.maxOutbox) this.disk.outbox.shift()
     return seq
@@ -149,6 +151,18 @@ export class AgentSimulator {
       else break
     }
     return out
+  }
+
+  /** W-1: downloads one image by its SHA-256 (POST /api/agent/asset with the device credential); the bytes only on 200. */
+  async fetchAsset(sha256: string): Promise<{ status: number; bytes: Buffer | null }> {
+    if (!this.disk.endpointId || !this.disk.secret) throw new Error('not enrolled')
+    if (this.offline) throw new Error('offline')
+    const res = await this.transport('/api/agent/asset', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: bearerOf(this.disk.endpointId, this.disk.secret) },
+      body: JSON.stringify({ protocol: AGENT_PROTOCOL, sha256 }),
+    })
+    const bytes = Buffer.from(await res.arrayBuffer())
+    return { status: res.status, bytes: res.status === 200 ? bytes : null }
   }
 
   /** Sends one exact body again (a replay of a journal entry), outside the outbox. */

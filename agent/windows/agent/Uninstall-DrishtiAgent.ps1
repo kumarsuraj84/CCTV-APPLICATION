@@ -5,9 +5,12 @@
 .DESCRIPTION
   From an elevated PowerShell (Run as administrator):
     powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Uninstall-DrishtiAgent.ps1
-  Stops and removes the scheduled task \Drishti\DrishtiAgent, then deletes C:\Program Files\Drishti\Agent and
-  C:\ProgramData\Drishti\Agent with everything in them: the configuration, the encrypted credential file, the journal,
-  the outbox and the logs. The computer stays listed on the Endpoints page (history is kept): revoke it there so its
+  Stops and removes the scheduled tasks \Drishti\DrishtiAgent and \Drishti\DrishtiUserHelper (W-1: the per-user logon
+  registration), then deletes C:\Program Files\Drishti\Agent and C:\ProgramData\Drishti\Agent with everything in them: the
+  configuration, the encrypted credential file, the journal, the outbox, the logs, and the staged wallpaper / screensaver
+  images, the policy cache and the results. The users' current wallpaper and screensaver settings are left as they are (Drishti
+  never reverts what a user sees; each user's small %LOCALAPPDATA%\Drishti\branding-state.json stays in their own profile: no
+  other user's profile is opened). The computer stays listed on the Endpoints page (history is kept): revoke it there so its
   credential is refused even if a copy of it exists somewhere.
   -WhatIf shows every step and changes nothing.
 
@@ -42,11 +45,13 @@ foreach ($p in @($InstallDir, $DataRoot)) {
     }
 }
 
-$task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($task) {
-    if ($PSCmdlet.ShouldProcess($TaskPath + $TaskName, 'Stop and remove the scheduled task')) {
-        Stop-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false
+foreach ($name in @($TaskName, 'DrishtiUserHelper')) {
+    $task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $name -ErrorAction SilentlyContinue
+    if ($task) {
+        if ($PSCmdlet.ShouldProcess($TaskPath + $name, 'Stop and remove the scheduled task')) {
+            Stop-ScheduledTask -TaskPath $TaskPath -TaskName $name -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $name -Confirm:$false
+        }
     }
 }
 

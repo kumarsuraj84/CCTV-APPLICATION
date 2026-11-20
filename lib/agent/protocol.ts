@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
+import { brandingReport, type DesiredBranding } from '@/lib/branding/protocol'
 import { AGENT_BODY_BYTES } from '@/lib/web/body-limit'
 
 // E-1: the agent protocol (machine to server, docs/drishti/agent-enrolment.md). Plain data and pure functions shared by the routes
@@ -10,6 +11,8 @@ import { AGENT_BODY_BYTES } from '@/lib/web/body-limit'
 //   POST /api/agent/checkin  Authorization: Bearer <endpoint-id>.<secret>
 //                            {protocol, journal_id, seq, agent_version, sent_at?, telemetry?: {kind, sha256, document}}
 //                            → 200 {protocol, accepted, duplicate, telemetry, next_checkin_sec, inventory_due, rotation?, commands: [], server_time}
+//   W-1: the request may carry branding_report (the PC's apply results); the answer carries branding (the desired wallpaper /
+//   screensaver state, lib/branding/protocol.ts) and POST /api/agent/asset serves the images of the PC's own resolved version.
 //
 // The telemetry document travels as JSON TEXT (telemetry.document is a string) so its SHA-256 is the hash of exactly those bytes: the
 // agent computes it once, journals it, and the server checks it before parsing. A replayed check-in (same journal_id and seq) and an
@@ -97,6 +100,8 @@ export const checkinRequest = z.strictObject({
     sha256: z.string().regex(HEX64),
     document: z.string().min(2).max(AGENT_BODY_LIMIT),
   }).optional(),
+  /** W-1: the wallpaper / screensaver apply results of the version the PC holds. */
+  branding_report: brandingReport.optional(),
 })
 export type CheckinRequest = z.infer<typeof checkinRequest>
 
@@ -122,6 +127,8 @@ export type CheckinResponse = {
   /** Reserved for signed commands (E-2). Always empty: a device credential can never create or approve a command. */
   commands: never[]
   server_time: string
+  /** W-1: the desired branding state (null: no policy applies). Absent when it could not be read just now (the PC keeps its cache). */
+  branding?: DesiredBranding | null
 }
 
 export const serverTime = (now: number = Date.now()) => new Date(Math.floor(now / 1000) * 1000).toISOString().replace('.000Z', 'Z')

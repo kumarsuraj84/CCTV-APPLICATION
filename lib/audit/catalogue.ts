@@ -36,6 +36,7 @@ const SESSIONS = 'lib/admin/sessions.ts'
 const GROUPS = 'lib/groups/service.ts'
 const MFA = 'lib/auth/mfa.ts'
 const E1 = 'supabase/migrations/20261021000053_e1_endpoint_enrolment.sql'
+const W1 = 'supabase/migrations/20261021000055_w1_branding.sql'
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   // Access rights: grants and revocations (the access editor; the super administrator's automatic grants in the database).
@@ -116,6 +117,12 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('endpoint_credential_rotated', 'inventory', 'Computer credential rotated', E1),
   // E-1 fix round 1 (review M-2): a revoked or superseded credential presented again (a copy is being used, or a PC was left behind).
   A('endpoint_revoked_credential_presented', 'inventory', 'Revoked computer credential presented again', 'supabase/migrations/20261021000054_e1_review_fixes.sql'),
+  // W-1: wallpaper and screensaver (written by the branding functions, in the same transaction as the change).
+  A('branding_asset_uploaded', 'inventory', 'Branding picture uploaded', W1),
+  A('branding_asset_archived', 'inventory', 'Branding picture archived', W1),
+  A('branding_policy_published', 'inventory', 'Wallpaper / screensaver policy version published', W1),
+  A('branding_policy_withdrawn', 'inventory', 'Wallpaper / screensaver policy withdrawn', W1),
+  A('branding_settings_changed', 'inventory', 'Branding delivery target changed', W1),
   // Monitoring.
   A('check_requested', 'monitoring', 'Check now asked for', 'lib/monitor/check-now.ts'),
   A('cameras_discovered', 'monitoring', 'Cameras found on an NVR', 'supabase/migrations/20261021000026_p25c_admin.sql'),

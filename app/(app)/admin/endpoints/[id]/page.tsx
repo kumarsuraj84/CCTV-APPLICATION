@@ -1,11 +1,14 @@
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
+import Link from 'next/link'
+import { StateBadge } from '@/components/admin/branding/StateBadge'
 import { EndpointActions } from '@/components/admin/endpoints/EndpointActions'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { FORM_FACTOR_LABELS, presenceOf, PRESENCE_LABELS } from '@/lib/agent/status'
 import { allSections, type SectionView } from '@/lib/agent/telemetry-view'
 import { IT_VIEW } from '@/lib/auth/capabilities'
 import { mayAdminister, requireCapability } from '@/lib/auth/profile'
+import { statusEndpoints, statusSessions } from '@/lib/branding/queries'
 import { endpointDetail } from '@/lib/queries/endpoints'
 import { createClient } from '@/lib/supabase/server'
 import { formatDateTime } from '@/lib/time'
@@ -67,6 +70,9 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
   const found = await endpointDetail(rls, id)
   if (!found) notFound()
   const { endpoint: e, checkins } = found
+  // W-1: this computer's wallpaper / screensaver state and its accounts (read as the person, like everything on this page).
+  const [brand, accounts] = await Promise.all([statusEndpoints(rls, { endpoint: id }), statusSessions(rls, { endpoint: id })])
+  const b = brand?.[0] ?? null
   const asset = e.assets as unknown as { name: string; locations: { code: string; name: string } | null } | null
   const name = asset?.name ?? e.computer_name ?? 'Computer'
   const p = presenceOf(e)
@@ -95,6 +101,41 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
           <div key={k} className="flex flex-col py-1 sm:flex-row sm:gap-2"><dt className="shrink-0 text-muted-foreground sm:w-40">{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>
         ))}
       </dl>
+      <section className="rounded-xl border bg-card p-4" aria-labelledby="branding">
+        <h2 id="branding" className="mb-2 font-medium">Wallpaper and screensaver</h2>
+        {brand === null || accounts === null ? (
+          <p role="alert" className="text-sm text-destructive">The branding state could not be read just now.</p>
+        ) : !b ? (
+          <p className="text-sm text-muted-foreground">No branding policy applies to this computer.</p>
+        ) : (
+          <div className="space-y-2 text-sm">
+            <p>
+              <Link className="font-medium text-primary underline-offset-2 hover:underline" href={`/admin/branding/policies/${b.policy_id}`}>{b.policy_name}</Link> v{b.version} ({b.mode === 'enforced' ? 'enforced' : 'default'}):{' '}
+              <StateBadge state={b.state} />{b.reason && <span className="ml-2 text-muted-foreground">{b.reason}</span>}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Received {b.received_at ? formatDateTime(b.received_at) : '—'} · staged {b.staged_at ? formatDateTime(b.staged_at) : '—'} · first verified {b.verified_at ? formatDateTime(b.verified_at) : '—'}
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <caption className="pb-1 text-left text-xs font-semibold uppercase text-muted-foreground">Accounts (by SID) and sessions</caption>
+                <thead className="text-left text-xs uppercase text-muted-foreground"><tr><th scope="col" className="px-2 py-1">Account (SID)</th><th scope="col" className="px-2 py-1">Session</th><th scope="col" className="px-2 py-1">State</th><th scope="col" className="px-2 py-1">Seen</th></tr></thead>
+                <tbody>
+                  {accounts.map((s) => (
+                    <tr key={s.user_sid} className="border-t align-top">
+                      <td className="break-all px-2 py-1 font-mono text-xs">{s.user_sid}</td>
+                      <td className="px-2 py-1">{s.session_id ?? '—'} {s.session_kind === 'rdp' ? '(remote)' : s.session_kind === 'console' ? '(console)' : ''}</td>
+                      <td className="px-2 py-1"><StateBadge state={s.state} />{s.drift && <div className="text-xs text-amber-800 dark:text-amber-300">Changed by the user since</div>}{s.reason && <div className="text-xs text-muted-foreground">{s.reason}</div>}</td>
+                      <td className="whitespace-nowrap px-2 py-1">{formatDateTime(s.observed_at)}</td>
+                    </tr>
+                  ))}
+                  {accounts.length === 0 && <tr><td colSpan={4} className="px-2 py-2 text-muted-foreground">No account has reported yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
       {allSections(e.latest).map((v) => <Section key={v.section} view={v} />)}
       <section className="rounded-xl border bg-card p-4" aria-labelledby="checkins">
         <h2 id="checkins" className="mb-2 font-medium">Recent check-ins</h2>

@@ -13,7 +13,7 @@ import { resilientFetch } from '@/lib/supabase/resilient-fetch'
 //   media_service  the video path and the NVR login reads of the web process (createMediaClient)
 //   monitor_worker the worker
 //   video_gateway  the gateway (three registry functions only)
-//   agent_service  the agent routes of the web process (E-1: /api/agent/*): the four agent functions only, no table
+//   agent_service  the agent routes of the web process (E-1: /api/agent/*): the agent functions only (four of E-1, three of W-1), no table
 //
 // Compatibility: when a role's key is missing, development falls back to SUPABASE_SERVICE_ROLE_KEY with a loud warning (once per role
 // and process) so running processes keep working until the keys are added — only while the database is on this computer (the local
@@ -114,7 +114,7 @@ export function createServiceClient(role: ServiceRole) {
 /** The media path's client (live, playback, fast playback; NVR logins for those and for discovery and the connection test). */
 export const createMediaClient = () => createServiceClient('media_service')
 
-/** E-1: the agent routes' client (machine-to-server enrolment and check-in; agent_enrol / _authenticate / _checkin / _rotate only). */
+/** E-1: the agent routes' client (machine-to-server enrolment and check-in; agent_enrol / _authenticate / _checkin / _rotate; W-1: agent_branding_desired / _asset / _report). */
 export const createAgentClient = () => createServiceClient('agent_service')
 
 /**

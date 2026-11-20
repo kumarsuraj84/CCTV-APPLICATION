@@ -13,6 +13,11 @@
     3. Send the outbox oldest first. The server accepts a check-in once (journal id + sequence number) and a document
        once (its SHA-256), so a replay after a crash or a lost answer never stores anything twice.
     4. Wait for the server's interval (with jitter), or back off with jitter after a failure.
+  W-1: the answer also carries the desired wallpaper / screensaver state. The agent downloads each image of its OWN version
+  once, verifies its SHA-256, stages it (assets\, readable by Users), writes branding\policy.json and starts the per-user
+  helper in the open sessions (Drishti-UserHelper.ps1, through the task \Drishti\DrishtiUserHelper); the helpers' results
+  travel back in the next check-in. It keeps working offline from that cache; an offline PC gets only the latest version.
+  This SYSTEM process never writes a registry value and never opens another user's hive.
   A new credential in an answer is saved (DPAPI, machine scope, private ACL) before anything else. The answer's
   `commands` list is reserved for signed commands (E-2) and is always empty: this agent runs no command at all.
   The agent talks only to the configured server address, over HTTPS with certificate validation on; plain http only
@@ -39,8 +44,10 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Common.ps1')
+. (Join-Path $PSScriptRoot 'Drishti.Agent.Branding.ps1')
 
 $paths = Get-DrishtiAgentPaths -DataRoot $DataRoot
+$bp = Get-DrishtiBrandingPaths -DataRoot $DataRoot
 $collector = Join-Path $PSScriptRoot 'Collect-DrishtiInventory.ps1'
 $HealthSections = 'network,services,security,updates,metrics'
 $InventoryEverySec = 86400
@@ -87,21 +94,25 @@ function Invoke-DrishtiCollect {
     return [System.IO.File]::ReadAllText($out)
 }
 
+function Get-DrishtiNowSec { return [double]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) }
+
 function Add-DrishtiCheckin {
-    param($Journal, [string]$Kind, [string]$Document)
+    param($Journal, [string]$Kind, [string]$Document, $BrandingReport = $null)
     # Fix round 1 (review I-1): never queue a body the server cannot take (it would block the outbox): too large an inventory leaves
     # out its application list (then its hotfixes), reported as unavailable; if it is still too large, the check-in goes without it.
     $fit = Get-DrishtiSendableDocument -Document $Document
     if (@($fit.Trimmed).Count -gt 0) {
         Write-DrishtiLog -Path $paths.Log -Message ('document too large to send: left out ' + (@($fit.Trimmed) -join ', '))
     }
+    # E-1 re-review N-2: an inventory that goes without its document is not collected again for an hour.
+    if ($Kind -eq 'inventory' -and $Document -and -not $fit.Text) { $Journal.inventory_hold_until = [int64](Get-DrishtiNowSec) + 3600 }
     $seq = [int64]$Journal.next_seq
     # The sequence number is used up on disk BEFORE the check-in exists, so a crash can never reuse it.
     $Journal.next_seq = $seq + 1
     Save-DrishtiJournal $Journal
     $sentAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     $file = Join-Path $paths.Outbox ($seq.ToString('D12') + '.json')
-    Write-DrishtiFileAtomic -Path $file -Text (New-DrishtiCheckinBody -JournalId $Journal.journal_id -Seq $seq -Kind $Kind -Document $fit.Text -SentAt $sentAt)
+    Write-DrishtiFileAtomic -Path $file -Text (New-DrishtiCheckinBody -JournalId $Journal.journal_id -Seq $seq -Kind $Kind -Document $fit.Text -SentAt $sentAt -BrandingReport $BrandingReport)
     $drop = Select-DrishtiOutboxTrim -Entries (Get-DrishtiOutboxEntries)
     foreach ($e in (Get-DrishtiOutboxEntries)) {
         if ($drop -contains [int64]$e.Seq) {
@@ -155,6 +166,8 @@ function Send-DrishtiOutbox {
             # This check-in can never be accepted (400 not valid, 413 too large, 415): drop it so it cannot block the rest.
             Write-DrishtiLog -Path $paths.Log -Message ('check-in ' + $e.Seq + ' refused for good (status ' + $r.Status + '): dropped')
             Remove-Item -LiteralPath $e.Path -Force
+            # E-1 re-review N-2: a refused inventory is not collected again for an hour (the server would refuse the next one too).
+            if ($e.Kind -eq 'inventory') { $Journal.inventory_hold_until = [int64](Get-DrishtiNowSec) + 3600; Save-DrishtiJournal $Journal }
             continue
         }
         if ($decision -eq 'dead') {
@@ -177,15 +190,108 @@ function Send-DrishtiOutbox {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
+# W-1: wallpaper and screensaver (desired state)
+# ---------------------------------------------------------------------------------------------------------------
+function Get-DrishtiBrandingMemory {
+    $m = @{ version_id = ''; mode = 'default'; endpoint_state = 'downloading'; endpoint_reason = ''; sessions = @{}; last_helper_start = -1 }
+    if (-not (Test-Path -LiteralPath $bp.State)) { return $m }
+    try {
+        $o = [System.IO.File]::ReadAllText($bp.State) | ConvertFrom-Json
+        $m.version_id = [string](Get-DrishtiProp $o 'version_id')
+        $m.mode = [string](Get-DrishtiProp $o 'mode')
+        $m.endpoint_state = [string](Get-DrishtiProp $o 'endpoint_state')
+        $m.endpoint_reason = [string](Get-DrishtiProp $o 'endpoint_reason')
+        $m.last_helper_start = [double](Get-DrishtiProp $o 'last_helper_start')
+        $s = Get-DrishtiProp $o 'sessions'
+        if ($null -ne $s) { foreach ($p in $s.PSObject.Properties) { $m.sessions[$p.Name] = $p.Value } }
+    }
+    catch { Write-DrishtiLog -Path $paths.Log -Message 'branding-state.json was damaged: a new one starts' }
+    return $m
+}
+
+function Save-DrishtiBrandingMemory {
+    Write-DrishtiFileAtomic -Path $bp.State -Text ($script:brand | ConvertTo-Json -Compress -Depth 8)
+}
+
+function Get-DrishtiBrandingReportNow {
+    # The helpers' new results (only for the version held), then every open session without a result for it: staged when active,
+    # waiting_for_login when disconnected. $null before any version is held.
+    $b = $script:brand
+    if (-not $b.version_id) { return $null }
+    $fresh = Read-DrishtiBrandingResults -Paths $bp -LogPath $paths.Log
+    foreach ($sid in @($fresh.Keys)) {
+        $r = $fresh[$sid]
+        if ([string](Get-DrishtiProp $r 'version_id') -eq $b.version_id) { $b.sessions[$sid] = $r }
+    }
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $list = @()
+    $reported = @{}
+    foreach ($sid in @($b.sessions.Keys)) {
+        $r = $b.sessions[$sid]
+        $item = [ordered]@{ sid = $sid; session_id = (Get-DrishtiProp $r 'session_id'); session_kind = [string](Get-DrishtiProp $r 'session_kind'); state = [string](Get-DrishtiProp $r 'state')
+            drift = [bool](Get-DrishtiProp $r 'drift'); attempts = [int](Get-DrishtiProp $r 'attempts'); observed_at = [string](Get-DrishtiProp $r 'observed_at'); readback = (Get-DrishtiProp $r 'readback') }
+        if (@('console', 'rdp') -notcontains $item.session_kind) { $item.session_kind = 'unknown' }
+        $why = [string](Get-DrishtiProp $r 'reason')
+        if ($why) { $item['reason'] = $why }
+        $list += , $item
+        $reported[$sid] = $true
+    }
+    if ($b.endpoint_state -eq 'staged') {
+        foreach ($s in (Get-DrishtiSessionFacts)) {
+            if ($reported.ContainsKey($s.Sid)) { continue }
+            $st = 'staged'
+            if ($s.State -ne 'Active') { $st = 'waiting_for_login' }
+            $list += , ([ordered]@{ sid = $s.Sid; session_id = $s.SessionId; session_kind = $s.Kind; state = $st; observed_at = $now })
+            $reported[$s.Sid] = $true
+        }
+    }
+    return (New-DrishtiBrandingReport -VersionId $b.version_id -EndpointState $b.endpoint_state -EndpointReason $b.endpoint_reason -Sessions $list -ObservedAt $now)
+}
+
+function Update-DrishtiBranding {
+    # The desired state of the last accepted answer (absent: nothing known now, the local cache keeps working).
+    param($Answer, $Config, $Credential)
+    if ($null -eq $Answer -or -not (Test-DrishtiProp $Answer 'branding')) { return }
+    $d = $Answer.branding
+    $b = $script:brand
+    if ($null -eq $d) {
+        if ($b.version_id) { Write-DrishtiLog -Path $paths.Log -Message 'branding: no policy applies any more (nothing is reverted)' }
+        Remove-DrishtiPolicyCache -Paths $bp
+        $b.version_id = ''
+        $b.sessions = @{}
+        Save-DrishtiBrandingMemory
+        return
+    }
+    $newly = $false
+    if ([string]$d.version_id -ne $b.version_id -or $b.endpoint_state -ne 'staged' -or -not (Test-Path -LiteralPath $bp.Policy)) {
+        if ([string]$d.version_id -ne $b.version_id) { $b.sessions = @{} }
+        $b.version_id = [string]$d.version_id
+        $b.mode = [string]$d.mode
+        $stage = Invoke-DrishtiStageBranding -BaseUrl $Config.server_url -Bearer ($Credential.EndpointId + '.' + $Credential.Secret) -Desired $d -Paths $bp -LogPath $paths.Log
+        $b.endpoint_state = $stage.State
+        $b.endpoint_reason = [string]$stage.Reason
+        if ($stage.State -eq 'staged') { $newly = $true; Write-DrishtiLog -Path $paths.Log -Message ('branding: version staged ' + $b.version_id) }
+        else { Write-DrishtiLog -Path $paths.Log -Message ('branding: not staged: ' + $stage.Reason) }
+    }
+    if ($b.endpoint_state -eq 'staged' -and (Get-DrishtiHelperDue -NewlyStaged $newly -Mode $b.mode -LastStartSec $b.last_helper_start -NowSec (Get-DrishtiNowSec))) {
+        if (Start-DrishtiUserHelpers) { $b.last_helper_start = Get-DrishtiNowSec }
+    }
+    Save-DrishtiBrandingMemory
+}
+
+# ---------------------------------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------------------------------
 # Fix round 1 (review I-2): before anything is read or written, every folder the agent uses must be ours (SYSTEM or Administrators
 # own it, nobody else may change it, no junction or link). The log is written only when its own folder is safe.
 $unsafe = @()
-foreach ($d in @((Split-Path $paths.Root -Parent), $paths.Root, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead)) {
+foreach ($d in @((Split-Path $paths.Root -Parent), $paths.Root, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding)) {
     $p = Get-DrishtiFolderProblem -Path $d
     if ($p) { $unsafe += $p }
 }
+# W-1: the results folder lets each user create (only) files; nothing more may be granted there.
+$p = Get-DrishtiFolderProblem -Path $bp.Results -AllowUsersCreate
+if ($p) { $unsafe += $p }
 if ($unsafe.Count -gt 0) {
     if ((Test-Path -LiteralPath $paths.Logs) -and -not (Get-DrishtiFolderProblem -Path $paths.Logs) -and -not (Get-DrishtiFolderProblem -Path $paths.Root)) {
         Write-DrishtiLog -Path $paths.Log -Message ('refused to run: ' + ($unsafe -join '; ') + '. Reinstall the agent (Uninstall, then Install).')
@@ -202,10 +308,14 @@ try {
     foreach ($d in @($paths.Outbox, $paths.Work, $paths.Logs)) {
         if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     }
+    # W-1: the branding folders (an agent installed before W-1 gets them here, with the same rights the installer gives).
+    foreach ($d in @($bp.Assets, $bp.Slideshow, $bp.Branding)) { if (-not (Test-Path -LiteralPath $d)) { New-DrishtiPrivateFolder -Path $d -UsersRead } }
+    if (-not (Test-Path -LiteralPath $bp.Results)) { New-DrishtiPrivateFolder -Path $bp.Results -UsersCreate }
     try { $credential = Read-DrishtiCredential -Path $paths.Credential }
     catch { throw 'credential.bin cannot be read (missing, damaged or copied from another computer): revoke this computer on the Endpoints page, uninstall and install again with a new token.' }
     $journal = Get-DrishtiJournal
     Save-DrishtiJournal $journal
+    $script:brand = Get-DrishtiBrandingMemory
     [void](Invoke-DrishtiUpgradeCheck -LogPath $paths.Log)
     Write-DrishtiLog -Path $paths.Log -Message ('started; ' + @(Get-DrishtiOutboxEntries).Count + ' check-in(s) waiting in the outbox')
 }
@@ -215,19 +325,26 @@ catch {
 }
 
 $failures = 0
+$unauthorised = 0
 while ($true) {
     $delay = 300
     try {
         # Recovery: whatever a crash left in the outbox is sent first, in sequence order and with its own sequence number,
         # before the check-in made now (Send-DrishtiOutbox sends the whole outbox oldest first).
-        $kind = 'health'
+        $lastInvSec = -1
         $lastInv = [DateTime]::MinValue
-        if ($journal.last_inventory_utc) { [void][DateTime]::TryParse([string]$journal.last_inventory_utc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$lastInv) }
-        if ($journal.inventory_due -or ([DateTime]::UtcNow - $lastInv).TotalSeconds -gt $InventoryEverySec) { $kind = 'inventory' }
+        if ($journal.last_inventory_utc -and [DateTime]::TryParse([string]$journal.last_inventory_utc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$lastInv)) {
+            $lastInvSec = [double]([DateTimeOffset]::new($lastInv.ToUniversalTime(), [TimeSpan]::Zero).ToUnixTimeSeconds())
+        }
+        # E-1 re-review N-2: inside the hold after a refused inventory, health only.
+        $kind = Get-DrishtiInventoryKind -InventoryDue ([bool]$journal.inventory_due) -LastInventorySec $lastInvSec -HoldUntilSec ([double]$journal.inventory_hold_until) -NowSec (Get-DrishtiNowSec) -EverySec $InventoryEverySec
         $doc = $null
         try { $doc = Invoke-DrishtiCollect -Kind $kind }
         catch { Write-DrishtiLog -Path $paths.Log -Message ('collector failed: ' + $_.Exception.GetType().Name) }
-        Add-DrishtiCheckin -Journal $journal -Kind $kind -Document $doc
+        $report = $null
+        try { $report = Get-DrishtiBrandingReportNow }
+        catch { Write-DrishtiLog -Path $paths.Log -Message ('branding report failed: ' + $_.Exception.GetType().Name) }
+        Add-DrishtiCheckin -Journal $journal -Kind $kind -Document $doc -BrandingReport $report
         if ($doc -and $kind -eq 'inventory') {
             $journal.last_inventory_utc = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             Save-DrishtiJournal $journal
@@ -235,13 +352,17 @@ while ($true) {
         $sent = Send-DrishtiOutbox -Config $config -Credential $credential -Journal $journal
         if ($sent.Ok) {
             $failures = 0
+            $unauthorised = 0
+            try { Update-DrishtiBranding -Answer $sent.Response -Config $config -Credential $credential }
+            catch { Write-DrishtiLog -Path $paths.Log -Message ('branding failed: ' + $_.Exception.GetType().Name) }
             $delay = Get-DrishtiNextDelaySeconds -ServerSec $journal.next_checkin_sec
-            if ($journal.inventory_due) { $delay = 60 }
+            if ($journal.inventory_due -and (Get-DrishtiNowSec) -ge [double]$journal.inventory_hold_until) { $delay = 60 }
         }
         elseif ($sent.Status -eq 401) {
-            # Revoked or unknown: nothing will work until an administrator acts. Try again in an hour, quietly.
+            # Revoked or unknown: nothing will work until an administrator acts. E-1 re-review N-4: 1, 2, 4 ... hours, at most a day.
             $failures++
-            $delay = 3600
+            $unauthorised++
+            $delay = Get-DrishtiUnauthorisedDelaySeconds -Count $unauthorised
         }
         else {
             $failures++

@@ -22,8 +22,10 @@ const nextConfig: NextConfig = {
     // Final fix Y (final review B minor 2): Next.js 16 has one global limit for Server Action bodies and one for the proxy's buffer (no
     // per-action setting). Both are the largest legitimate upload: the import page's 5 MB CSV plus form overhead. Smaller limits per
     // page are applied by the proxy from the Content-Length (lib/web/body-limit.ts: 64 KB public pages, 1 MB elsewhere).
-    serverActions: { bodySizeLimit: '6mb' },
-    proxyClientMaxBodySize: '6mb',
+    // W-1: raised to 11 MB for the branding page's 10 MB image upload (lib/web/body-limit.ts keeps 6 MB on the import page and 1 MB or
+    // 64 KB everywhere else, from the Content-Length, before anything is read).
+    serverActions: { bodySizeLimit: '11mb' },
+    proxyClientMaxBodySize: '11mb',
     staleTimes: { dynamic: 30, static: 180 },
   },
   // T-1 (ruling T-1): "Store" became "Location"; the old addresses keep working with permanent redirects. P3-1: they are answered by

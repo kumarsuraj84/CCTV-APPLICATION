@@ -24,6 +24,19 @@
   SYSTEM at boot without a password, restarts it (RestartCount, plus the 5-minute repetition with "do not start a second
   instance"), and is removed with one command. Nothing is compiled, downloaded or installed besides the four script files.
 
+  W-1 (wallpaper and screensaver): it also creates the branding folders under C:\ProgramData\Drishti\Agent (assets\ and
+  branding\: readable by Users, writable only by SYSTEM and the Administrators; results\: each user may create files there but
+  cannot list, read, change or delete anybody else's) and registers the per-user helper task \Drishti\DrishtiUserHelper:
+  principal = the local Users group (every current AND future user, by SID S-1-5-32-545), limited rights (never elevated),
+  triggers = any sign-in, unlock, console connect and remote connect; the SYSTEM agent also starts it on demand for the sessions
+  already open when a new version is staged. Why a logon-triggered task and not the machine Run key: the Run key starts only at
+  Explorer start-up (no unlock, no reconnect, no start on demand for an open session) and runs whatever command line it holds
+  in every session for ever; the task runs one known script with limited rights, the service can start it in the open
+  sessions, and the uninstaller removes it with one command. Nothing asks for, stores or uses a user's password.
+
+  E-1 re-review N-1: each folder is created and THEN verified (never checked and then created); N-5: after a successful
+  enrolment the -EnrolmentTokenFile is deleted (the token is used up; a failed run leaves it for the next try).
+
   -WhatIf shows every step and changes nothing (it also works from a non-elevated prompt; the real run needs elevation).
 
 .PARAMETER ServerUrl
@@ -34,6 +47,7 @@
 
 .PARAMETER EnrolmentTokenFile
   Instead of -EnrolmentToken: a file that holds the token (keeps it out of the PowerShell history and the process audit).
+  The file is deleted once the computer is enrolled (W-1, E-1 re-review N-5).
 
 .PARAMETER LocationCode
   Optional: the location code you expect; enrolment is refused if the token is for another location.
@@ -62,10 +76,12 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Drishti.Agent.Common.ps1')
+. (Join-Path $PSScriptRoot 'Drishti.Agent.Branding.ps1')
 
 $TaskPath = '\Drishti\'
 $TaskName = 'DrishtiAgent'
-$Files = @('Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Collect-DrishtiInventory.ps1', 'Uninstall-DrishtiAgent.ps1')
+$Files = @('Drishti-Agent.ps1', 'Drishti.Agent.Common.ps1', 'Drishti.Agent.Branding.ps1', 'Drishti-UserHelper.ps1', 'Collect-DrishtiInventory.ps1', 'Uninstall-DrishtiAgent.ps1')
+$HelperTaskName = 'DrishtiUserHelper'
 $Orphaned = ' The token is used up and the server lists this computer: revoke it on the Endpoints page, run Uninstall-DrishtiAgent.ps1, and install again with a new token.'
 
 function Stop-DrishtiInstall {
@@ -83,6 +99,7 @@ $urlProblem = Test-DrishtiServerUrl -Url $ServerUrl -AllowInsecureDevHttp:$Allow
 if ($urlProblem) { Stop-DrishtiInstall $urlProblem }
 # Review M-6: the token may come from a file instead of the command line (which can end up in the PowerShell history and in the
 # process-creation audit). It is single use and valid for at most 7 days either way.
+$tokenFilePath = $EnrolmentTokenFile
 if ($EnrolmentTokenFile) {
     if ($EnrolmentToken) { Stop-DrishtiInstall 'give the token or the token file, not both.' }
     if (-not (Test-Path -LiteralPath $EnrolmentTokenFile -PathType Leaf)) { Stop-DrishtiInstall 'the token file does not exist.' }
@@ -105,32 +122,44 @@ foreach ($f in $Files) {
 }
 
 $existing = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existing -or (Test-Path -LiteralPath (Join-Path $DataRoot 'credential.bin')) -or (Test-Path -LiteralPath (Join-Path $DataRoot 'config.json'))) {
+$existingHelper = Get-ScheduledTask -TaskPath $TaskPath -TaskName $HelperTaskName -ErrorAction SilentlyContinue
+if ($existing -or $existingHelper -or (Test-Path -LiteralPath (Join-Path $DataRoot 'credential.bin')) -or (Test-Path -LiteralPath (Join-Path $DataRoot 'config.json'))) {
     Stop-DrishtiInstall 'the Drishti agent is (or was partly) installed on this computer. Run Uninstall-DrishtiAgent.ps1 first (and revoke the old entry on the Endpoints page).'
 }
 
 $paths = Get-DrishtiAgentPaths -DataRoot $DataRoot
+$bp = Get-DrishtiBrandingPaths -DataRoot $DataRoot
 $dataParent = Split-Path $DataRoot -Parent
 $installParent = Split-Path $InstallDir -Parent
 
 # Fix round 1 (review I-2): every folder of the agent that already exists must be ours (owned by SYSTEM or the Administrators, writable
 # by nobody else, no junction or link). A standard user may create folders in C:\ProgramData: such a folder is refused, never reused.
 $problems = @()
-foreach ($d in @($dataParent, $DataRoot, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $installParent, $InstallDir)) {
+foreach ($d in @($dataParent, $DataRoot, $paths.Outbox, $paths.Work, $paths.Logs, $paths.Dead, $bp.Assets, $bp.Slideshow, $bp.Branding, $installParent, $InstallDir)) {
     $p = Get-DrishtiFolderProblem -Path $d
     if ($p) { $problems += $p }
 }
+$p = Get-DrishtiFolderProblem -Path $bp.Results -AllowUsersCreate
+if ($p) { $problems += $p }
 if ($problems.Count -gt 0) {
     Stop-DrishtiInstall ('a folder of the agent already exists and is not safe to use: ' + ($problems -join '; ') + '. Remove it as an administrator (check who made it), then run this again.')
 }
 
 # 1. Folders, each locked before anything goes in: the Drishti parents too (owner Administrators; SYSTEM and Administrators only, the
 #    program folders readable by Users).
-New-DrishtiPrivateFolder -Path $dataParent
-New-DrishtiPrivateFolder -Path $DataRoot
-foreach ($d in @($paths.Outbox, $paths.Work, $paths.Logs)) { New-DrishtiPrivateFolder -Path $d }
-New-DrishtiPrivateFolder -Path $installParent -UsersRead
-New-DrishtiPrivateFolder -Path $InstallDir -UsersRead
+#    W-1 / E-1 re-review N-1: New-DrishtiPrivateFolder creates (without -Force), locks, and THEN verifies each folder (owner, writers,
+#    no junction) before anything is written into it; a folder that appears in between, or a junction, stops the installation.
+try {
+    New-DrishtiPrivateFolder -Path $dataParent
+    New-DrishtiPrivateFolder -Path $DataRoot
+    foreach ($d in @($paths.Outbox, $paths.Work, $paths.Logs)) { New-DrishtiPrivateFolder -Path $d }
+    # W-1: the staged images and the policy cache are readable by Users (each user's helper reads them), writable by nobody else.
+    foreach ($d in @($bp.Assets, $bp.Slideshow, $bp.Branding)) { New-DrishtiPrivateFolder -Path $d -UsersRead }
+    New-DrishtiPrivateFolder -Path $bp.Results -UsersCreate
+    New-DrishtiPrivateFolder -Path $installParent -UsersRead
+    New-DrishtiPrivateFolder -Path $InstallDir -UsersRead
+}
+catch { Stop-DrishtiInstall ('a folder of the agent could not be made safely: ' + $_.Exception.Message + '. Check who made it, remove it as an administrator, then run this again.') }
 
 # 2. The scripts.
 foreach ($f in $Files) {
@@ -182,6 +211,11 @@ if ($PSCmdlet.ShouldProcess($ServerUrl, 'Enrol this computer (uses up the token)
     }
     catch { Stop-DrishtiInstall ($_.Exception.Message + $Orphaned) }
     $r = $null
+    # E-1 re-review N-5: the token is used up now; its file is deleted so no copy of it stays on this computer.
+    if ($tokenFilePath -and (Test-Path -LiteralPath $tokenFilePath -PathType Leaf)) {
+        try { Remove-Item -LiteralPath $tokenFilePath -Force; Write-Output 'The enrolment token file was deleted (the token is used up).' }
+        catch { Write-Warning ('Delete the token file yourself: ' + $tokenFilePath + ' (the token is used up; keep no copies).') }
+    }
 }
 
 # 4. The scheduled task (SYSTEM, at start-up, and every 5 minutes if it is not running).
@@ -198,6 +232,25 @@ if ($PSCmdlet.ShouldProcess($TaskPath + $TaskName, 'Register the scheduled task 
         Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
     }
     catch { Stop-DrishtiInstall ('the scheduled task could not be registered (' + $_.Exception.Message + ').' + $Orphaned) }
+}
+
+# 5. W-1: the per-user helper task (the local Users group = every current and future user, limited rights; at sign-in, unlock and
+#    reconnect; started on demand by the SYSTEM agent for the sessions already open). The group's name is looked up from its SID, so it
+#    works in any Windows language.
+$helperArg = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + (Join-Path $InstallDir 'Drishti-UserHelper.ps1') + '"'
+if ($PSCmdlet.ShouldProcess($TaskPath + $HelperTaskName, 'Register the per-user helper task (Users group, limited, at sign-in, unlock and reconnect)')) {
+    try {
+        $usersGroup = (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')).Translate([System.Security.Principal.NTAccount]).Value
+        $helperAction = New-ScheduledTaskAction -Execute $ps -Argument $helperArg -WorkingDirectory $InstallDir
+        $logon = New-ScheduledTaskTrigger -AtLogOn
+        $stateClass = Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_TaskSessionStateChangeTrigger'
+        # 8 = session unlock, 1 = console connect, 3 = remote connect.
+        $changes = @(8, 1, 3) | ForEach-Object { New-CimInstance -CimClass $stateClass -ClientOnly -Property @{ StateChange = [uint32]$_; Enabled = $true } }
+        $helperSettings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+        $helperPrincipal = New-ScheduledTaskPrincipal -GroupId $usersGroup -RunLevel Limited
+        Register-ScheduledTask -TaskPath $TaskPath -TaskName $HelperTaskName -Action $helperAction -Trigger (@($logon) + @($changes)) -Settings $helperSettings -Principal $helperPrincipal -Description 'CityKart Drishti: applies the approved wallpaper / screensaver in each user''s own session and reads it back (no administrator rights).' | Out-Null
+    }
+    catch { Stop-DrishtiInstall ('the per-user helper task could not be registered (' + $_.Exception.Message + ').' + $Orphaned) }
 }
 
 if ($dryRun) { Write-Output 'Dry run finished: nothing was changed.' }

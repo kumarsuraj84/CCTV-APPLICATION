@@ -19,7 +19,7 @@ const ADMIN_CAPABILITIES: AdminCapability[] = ['admin.users', 'admin.access', 'a
 export type NavItem = {
   href: string
   label: string
-  icon: 'home' | 'location' | 'server' | 'users' | 'upload' | 'building' | 'activity' | 'grid' | 'video' | 'history' | 'network' | 'boxes'
+  icon: 'home' | 'location' | 'server' | 'users' | 'upload' | 'building' | 'activity' | 'grid' | 'video' | 'history' | 'network' | 'boxes' | 'image'
   group: 'Overview' | 'CCTV Monitoring' | 'Device Monitoring' | 'Admin'
   needs?: NavNeed
   mobile?: true
@@ -37,6 +37,9 @@ export const NAV: NavItem[] = [
   // E-1: the enrolled Windows PCs (agent check-ins and telemetry), with the same IT view as the Device Dashboard; enrolment, rotation
   // and revocation on the page itself need an administrative role and admin.inventory.
   { href: '/admin/endpoints', label: 'Endpoints', icon: 'server', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
+  // W-1: wallpaper and screensaver policies of the enrolled PCs: the status with the IT view (scope-checked as the person in the database);
+  // uploading, publishing and withdrawing on the page itself need an administrative role and admin.inventory.
+  { href: '/admin/branding', label: 'Wallpaper and screensaver', icon: 'image', group: 'Device Monitoring', needs: { anyOf: [...IT_VIEW] } },
   { href: '/live', label: 'Camera Live', mobileLabel: 'Live', icon: 'video', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.live'] }, mobile: true },
   { href: '/playback', label: 'Camera Playback', icon: 'history', group: 'CCTV Monitoring', needs: { anyOf: ['cctv.playback'] } },
   { href: '/groups', label: 'Camera Grouping', icon: 'grid', group: 'CCTV Monitoring', needs: { anyOf: [...CCTV_CAPABILITIES] } },
