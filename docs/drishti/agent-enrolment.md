@@ -18,7 +18,7 @@ code exists but has not run on a real (lab) Windows PC yet.
 | Check-ins | `endpoint_checkins` | One row per accepted check-in, unique per (endpoint, journal id, sequence number): a replay stores nothing. Kept 14 days and at most 4,000 rows per endpoint. |
 | Telemetry | `endpoint_telemetry` | Validated documents, unique per (endpoint, SHA-256 of the document text). Bounded history per endpoint: the newest 48 health and 10 inventory documents. |
 | Audit | `admin_audit_log` | `endpoint_enrolment_token_created`, `_revoked`, `endpoint_enrolled`, `endpoint_enrolment_refused` (with the reason: used, revoked, expired, wrong location, archived location), `endpoint_revoked`, `endpoint_rotation_requested`, `endpoint_credential_rotated`. Written by the database functions in the same transaction as the change. |
-| Database role | `agent_service` (`SUPABASE_AGENT_SERVICE_KEY`) | EXECUTE on `agent_enrol`, `agent_authenticate`, `agent_checkin`, `agent_rotate` and nothing else: no table, column, sequence or other function (`privilege_violations()` names any drift). There is no approval, command or job table yet; when E-2 adds them, this role must stay away from them (the test lists every relation and proves it reaches none). |
+| Database role | `agent_service` (`SUPABASE_AGENT_SERVICE_KEY`) | EXECUTE on `agent_enrol`, `agent_authenticate`, `agent_checkin`, `agent_rotate` (W-1: and `agent_branding_desired`, `agent_branding_asset`, `agent_branding_report`, `docs/drishti/wallpaper-screensaver.md`) and nothing else: no table, column, sequence or other function (`privilege_violations()` names any drift). There is no approval, command or job table yet; when E-2 adds them, this role must stay away from them (the test lists every relation and proves it reaches none). |
 | Routes | `app/api/agent/enrol`, `app/api/agent/checkin` (`lib/agent/service.ts`) | Machine auth, limits, validation, idempotency, uniform errors (section 2). |
 | Screens | `/admin/endpoints`, `/admin/endpoints/[id]` | Section 5. |
 | Agent | `agent/windows/agent/` | PowerShell 5.1, a scheduled task as SYSTEM (section 3). |
@@ -56,9 +56,9 @@ POST /api/agent/checkin
   the answer was lost (the device keeps using the old one), the unreceived new generation is revoked and another is issued; the grace is
   never extended. Rotation is routine care, not the answer to a copied credential (whoever uses the new secret first keeps the
   identity): for a suspected copy, revoke and enrol again. Presenting a revoked or superseded credential is audited as
-  `endpoint_revoked_credential_presented` (once an hour per credential; fix round 1, M-2).
-- **Limits** (the shared limiter, `lib/rate-limit-shared.ts`; keys are hashes): every agent request of one known client address 3,000 an
-  hour; enrolment 60 an hour per address (no global count: one could be used up by anybody without a token, fix round 1, I-4); check-ins 360 an hour per device (one per 10 s, so an offline outbox
+  `endpoint_revoked_credential_presented` (fix round 1, M-2; W-1 / re-review N-4: at most once a DAY per credential, the row carrying how often it was presented since the previous one; the agent itself waits 1, 2, 4 ... hours, at most a day, after refused credentials in a row).
+- **Limits** (the shared limiter, `lib/rate-limit-shared.ts`; keys are hashes): every agent request of one known client address 6,000 an
+  hour (W-1: was 3,000; during a branding rollout PCs check in every 60 s); enrolment 60 an hour per address (no global count: one could be used up by anybody without a token, fix round 1, I-4); check-ins 360 an hour per device (one per 10 s, so an offline outbox
   drains); failed credentials 60 per 10 minutes per address. A client address is known only behind `TRUSTED_PROXY_HOPS` (production: 1,
   behind Caddy); without it only the per-device count applies (the start-up check warns). The limiter unreachable: 503 (fail closed).
 - **Body cap 256 KB** (the proxy refuses a larger declared length; the route counts while reading; a body without a length is refused).
@@ -83,7 +83,8 @@ POST /api/agent/checkin
 ## 3. The agent on the PC
 
 Files (copied by the installer to `C:\Program Files\Drishti\Agent`): `Drishti-Agent.ps1` (the loop), `Drishti.Agent.Common.ps1` (shared
-functions), `Collect-DrishtiInventory.ps1` (the existing read-only collector), `Uninstall-DrishtiAgent.ps1`.
+functions), `Collect-DrishtiInventory.ps1` (the existing read-only collector), `Uninstall-DrishtiAgent.ps1`, and (W-1)
+`Drishti.Agent.Branding.ps1` and `Drishti-UserHelper.ps1` (wallpaper and screensaver: `docs/drishti/wallpaper-screensaver.md`).
 
 Data (`C:\ProgramData\Drishti\Agent`, SYSTEM and Administrators only, inheritance off, set by SID so it works in any Windows language):
 `config.json` (server address, development switch, environment), `credential.bin` (the endpoint id and secret, DPAPI machine scope with an
@@ -94,14 +95,17 @@ interval), `outbox\<seq>.json` (check-ins not yet accepted, bounded to 200 entri
 The loop: collect in-process (the full inventory when the server says one is due or once a day, else the health sections network,
 services, security, updates, metrics) → save the next sequence number first, then write the check-in to the outbox (atomic replace) →
 send the outbox oldest first (200: apply the answer and remove the entry; a new credential is saved before anything else; 400, 413, 415:
-drop the entry, it can never be accepted; no answer, 401, 429: keep everything and try later (401: in an hour); any other answer for the
+drop the entry, it can never be accepted (a dropped inventory: no full inventory for an hour, re-review N-2); no answer, 401, 429, 502, 503,
+504: keep everything and try later, never counted against the entry (re-review N-3: a server outage of hours never dead-letters a valid
+check-in; 401: 1, 2, 4 ... hours, at most a day, N-4); any other answer for the
 same entry the 30th time: move it to `dead\` (the newest 20 kept) so the queue behind it moves; otherwise back off 30 s doubling to 15
 minutes, random 50-100 percent) → wait for the server's interval (60-3600 s) plus up to 10 percent jitter. After a crash the outbox is sent again
 with its own sequence numbers; the server recognises what it already has. The upgrade hook only reports the version (`agent_version` in
 every check-in); nothing is downloaded or replaced.
 
 Fix round 1: before it reads or writes anything the agent checks every folder it uses (`C:\ProgramData\Drishti`, `...\Agent`,
-`outbox`, `work`, `logs`, `dead`): owned by SYSTEM or the Administrators, writable by nobody else, not a junction or link; otherwise
+`outbox`, `work`, `logs`, `dead`, and since W-1 `assets`, `branding`, `results`): owned by SYSTEM or the Administrators, writable by nobody
+else (in `results` the Users group may only create files), not a junction or link; otherwise
 it stops (exit 3) and logs why when its log folder is safe (I-2). A damaged `journal.json` (power cut during a write) is kept as
 `journal.json.corrupt-<time>` and a new journal starts, which is safe because the server keys check-ins on journal id AND sequence;
 every file is written to disk (flushed) before it replaces the old one (I-5).
@@ -131,13 +135,16 @@ Get-ChildItem *.ps1 | Unblock-File
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-DrishtiAgent.ps1 -ServerUrl "https://drishti.example" -EnrolmentToken "dke1_..."
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-DrishtiAgent.ps1 ... -WhatIf      (dry run, changes nothing)
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Install-DrishtiAgent.ps1 -ServerUrl "https://..." -EnrolmentTokenFile .\token.txt
-      (the token from a file: keeps it out of the PowerShell history and the process-creation audit; it works once and for 7 days at most)
+      (the token from a file: keeps it out of the PowerShell history and the process-creation audit; it works once and for 7 days at most;
+       the installer deletes the file once the PC is enrolled, re-review N-5; after a failed run the file stays for the next try: delete it
+       yourself when you give up)
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "C:\Program Files\Drishti\Agent\Uninstall-DrishtiAgent.ps1"
 ```
 
 The installer needs an elevated administrator (a dry run with `-WhatIf` works without), refuses to run twice (or after a partial
 install), refuses any agent folder that already exists and is not safe (fix round 1, I-2: a standard user may create folders in
-`C:\ProgramData`), creates and locks `C:\ProgramData\Drishti`, `C:\Program Files\Drishti` and both agent folders before writing into them, enrols once, saves the credential and registers the scheduled task `\Drishti\DrishtiAgent`: run as
+`C:\ProgramData`), creates each folder without `-Force`, locks it and checks it AGAIN before anything is written into it (W-1, re-review
+N-1: a junction or folder that appears in between stops the installation; the ACL is never set through a reparse point), creates and locks `C:\ProgramData\Drishti`, `C:\Program Files\Drishti` and both agent folders before writing into them, enrols once, saves the credential and registers the scheduled task `\Drishti\DrishtiAgent`: run as
 SYSTEM (S-1-5-18, highest privileges) at start-up and every 5 minutes if not running (`MultipleInstances IgnoreNew`, no time limit,
 restart on failure every minute up to 999 times), started at once. **Why a task and not the service host** of
 `deploy/windows/service-host`: that host is compiled with `csc.exe` on each PC at install time (an unsigned program built on every office
@@ -157,7 +164,7 @@ the signed files, and change the task's argument to `-ExecutionPolicy AllSigned`
 |---|---|---|
 | See endpoints, their telemetry and check-ins (`/admin/endpoints`, `/admin/endpoints/[id]`, menu "Endpoints" under Device Monitoring) | `it.inventory.view` or `it.monitoring.view`, scope-checked as the person through the database | row-level security on `endpoints`, `endpoint_checkins`, `endpoint_telemetry` (`it_view_asset_ids()`); camera-only people see nothing; tokens and credentials are not readable by any signed-in person |
 | Make or revoke an enrolment token, revoke an endpoint, rotate its credential | administrative role AND `admin.inventory` for the whole organisation, fresh sign-in | `requireFreshAdministration` in `lib/actions/admin/endpoints.ts` (guard test) and `inventory_check_admin` in each database function, audited |
-| Enrol, authenticate, check in, rotate (the device) | the token / the device credential | the four agent functions, role `agent_service` only |
+| Enrol, authenticate, check in, rotate (the device); W-1: its desired branding state, its own images, its own results | the token / the device credential | the agent functions, role `agent_service` only |
 
 ## 5. Screens
 
