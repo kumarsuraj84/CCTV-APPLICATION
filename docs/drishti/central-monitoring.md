@@ -82,24 +82,40 @@ parent may be OK again while its children are still backed off. No alerting deci
    failures (disk, restart, patch age, certificate, recording) are never hidden behind a parent (review finding 5): they stay their own roots.
 4. **Suppressed by parent.** A device with an explainable problem and a DOWN ancestor (any level, any parent) is UNKNOWN, cause parent,
    `suppressed_by` = the root (the topmost DOWN device of that chain), `suppressed_via` = the nearest DOWN parent.
-5. **Held while a parent is in doubt.** If no ancestor is DOWN but one is IN DOUBT (its reachability is failing but not yet confirmed, its
-   last run could not complete, or it is STALE) the device is held as UNKNOWN (cause parent, "waiting for <parent>"). A stale parent
-   therefore never releases its children as roots (review finding 2).
-6. **Re-checked after a parent recovers.** If an ancestor's reachability turned OK after the device's last result (5 s margin), that result
-   was taken during the outage and decides nothing: the device is held and its checks are made due at once (`recheck`, applied by
-   `mon_worker_apply`). It becomes a root only if a result taken after the recovery fails.
-7. **Root candidates and settle time.** A candidate is NOT OK, not suppressed or held, and still seen failing (its last result a failure:
-   a NOT OK that is recovering opens nothing). A candidate whose problem a parent could explain must stay a candidate for a settle time
-   (the longest reachability interval among its ancestors + one 15 s tick; `mon_device_state.root_since` carries it between ticks) before
-   its incident opens; a device with no ancestor (or a check failure of its own) opens at once.
+5. **Held while a parent is in doubt, for a bounded time** (review N-2). If no ancestor is DOWN but one is IN DOUBT (its reachability is
+   failing but not yet confirmed, its last run could not complete, or it is STALE) the device is held as UNKNOWN (cause parent, "waiting
+   for <parent>") for at most the **hold limit** (default 10 minutes; `CENTRAL_HOLD_LIMIT_SEC`, 120 to 3,600 s; `held_since` carries the
+   start). The time it first failed is kept while it is held, so a flapping parent cannot restart its wait. After the limit it is judged
+   on its own ("<parent> cannot be verified"); when at least two devices and at least half of the devices behind that parent are failing,
+   they are ONE incident on the parent ("cannot be verified; N devices behind it failing") instead of one each. Bound (tested): a single
+   device dead behind an uplink whose check cannot run alerts within hold limit + 3 failures + settle (about 17 minutes at the defaults);
+   200 devices behind it make one incident.
+6. **Attached to the root while it comes back** (review N-1, N-5, N-7). A device explained by a DOWN root is attached to that root
+   (`attached_root`). When the root recovers (or is archived, or loses its check: N-5), the attached device that is not back yet stays
+   UNKNOWN under the root's incident, is re-checked at once, and has a **recovery grace** (default 15 minutes; `CENTRAL_RECOVERY_GRACE_SEC`,
+   60 to 3,600 s; `grace_until`): "not back yet after X recovered". After the grace it stays counted under the root's incident as "did not
+   come back" (one grouped incident, not one per device); without an incident of the root it is judged on its own. A device that came back
+   and fails later is a new, separate failure and alerts normally. Only a root that was confirmed DOWN attaches devices, so a parent whose
+   check merely gives its first evidence holds nothing (N-7).
+7. **Root candidates and settle time** (review N-4). A candidate is NOT OK, not suppressed, held or attached, and still seen failing (its
+   last result a failure: a NOT OK that is recovering opens nothing). If a parent could explain its problem, every ancestor's reachability
+   must have a result taken after the device became a candidate (those checks are made due at once) and the candidate must have waited the
+   settle time (the longest ancestor reachability interval, capped at 120 s, + one 15 s tick; `root_since`). A device with no ancestor (or a
+   check failure of its own) opens at once.
 8. **One incident per root cause.** Each root has exactly one open incident (a unique index in the database too) with the number of devices
-   it explains (and the cameras of NVRs among them). Incidents close only on POSITIVE evidence (review finding 2): the root OK again
-   (`recovered`), the root now explained by a DOWN parent (`merged`), or the device no longer monitored (`removed`). A root that turns STALE
-   or UNKNOWN keeps its incident open, titled "no current evidence; last seen failing".
-9. **Location-wide outage.** Seeded simulations with production jitter at 15 s ticks over the real engine (`tests/unit/central-outage-sim.test.ts`:
-   40 seeds, a 200-device location cut for 30 minutes then restored; router-only; multi-level router -> switches -> devices; the reviewer's
-   own simulation) and the 5,000-device database test (jittered, 15 s ticks, onset AND recovery): exactly one incident ever opened, alerted
-   once, closed as recovered; none at the recovery.
+   it explains or that are still not back (and the cameras of NVRs among them). Incidents close only on POSITIVE evidence: the root OK again
+   with nothing behind it still out (`recovered`), the root now explained by a DOWN or unverifiable parent (`merged`), or the device no longer
+   monitored (`removed`). A root that turns STALE or UNKNOWN keeps its incident open. An incident about a device's OWN check (recording,
+   disk, ...) stays open while that check is NOT OK, even while the device's host is unreachable (review N-6), so a WAN cut does not close
+   and re-open it.
+9. **What the tests show** (`tests/unit/central-outage-sim.test.ts`, `tests/unit/central-outage-sim-r2.test.ts`: real engine, 15 s ticks,
+   production jitter, seeded, 40 seeds unless noted). A 200-device location cut and restored at once, or restored with the devices coming
+   back 0-120, 0-240 or 0-600 s after the uplink (power restore): exactly one incident ever, alerted once, closed as recovered. Each device
+   losing and regaining its link at its own moment within 180 s: no alert at the recovery and at most two at the onset (the uplink, and a
+   device whose link went more than the settle time before the uplink's). Five devices that stay down after a restore: no extra alert; one
+   grouped incident on the uplink ("5 devices did not come back"). A separate failure after everything came back: alerts. Bounded holds
+   (above), N-3, N-4, N-5, N-6, N-7 each with its own seeded test. The 5,000-device database test restores the uplink first and the 199
+   devices behind it over the next ~2 minutes, and asserts one incident ever. Not shown: arbitrary topologies and timings beyond these.
 
 Cameras are not M-1 devices: the NVR -> camera correlation is Release 1 code, unchanged by M-1 (a camera whose NVR is down is "Recorder not
 reachable", grouped under the NVR's outage). An NVR's incident here only carries the number of cameras mapped to it.
@@ -116,7 +132,8 @@ reachable", grouped under the NVR's outage). An NVR's incident here only carries
 - Inside a window a device shows MAINTENANCE; its state is still evaluated and recorded. A root cause opening inside a window opens HELD
   (no alert). When the window is over (ended or ended early) the incident records `window_ended_at`, the root and its dependants are
   re-checked at once, and (review finding 3) it alerts (`alerted_at`, `released_at`) only on a FAILURE taken after the end; a repaired
-  device passes and its incident closes with alert `none` (it never alerted).
+  device passes and its incident closes with alert `none` (it never alerted). If no usable result at all (only "could not run") is taken
+  within the hold limit after the end, it alerts too (review N-3): an incident is never held for ever.
 
 ## 6. Availability
 
@@ -150,13 +167,13 @@ person can see counts (one without history is unknown for the whole period), und
 ## 8. Budgets (asserted by `tests/integration/central-monitoring-perf.test.ts`)
 
 5,000 devices over 200 locations (one location of 200), fake probes, production jitter (seeded), 15 s ticks, local stack on the build PC;
-the run covers warm-up, a 200-device location outage and its recovery:
+the run covers warm-up, a 200-device location outage and a staggered recovery (uplink first, then the devices over ~2 minutes); the test organisation's monitoring rows are removed in bounded batches before its clean-up (`mon_purge_test`, review N-8):
 
 | Measure | Budget | Measured (2026-11-20, fix round 1) |
 |---|---|---|
-| One evaluation tick (snapshot, checks, evaluation, fenced write), p95 | < 5 s | 888 ms (29 ticks) |
-| One evaluation tick, max | < 10 s | 965 ms |
-| Dashboard query as a person (organisation-wide counts + first 200 rows; one location) | < 1 s | 34 ms p50, 38 ms max |
+| One evaluation tick (snapshot, checks, evaluation, fenced write), p95 | < 5 s | 689 ms and 2,809 ms (two runs of 34 ticks, fix round 2; the second while other suites had just run) |
+| One evaluation tick, max | < 10 s | 744 ms / 2,810 ms |
+| Dashboard query as a person (organisation-wide counts + first 200 rows; one location) | < 1 s | 30-35 ms p50, 32-37 ms max |
 
 Retention (`mon_worker_prune`): results 7 days and the newest 300 per check (pruned through each check's own index, review finding 10);
 periods 90 days after they end; closed incidents 180 days; windows 90 days after they are over; evaluation gaps 90 days. Queries are capped:
