@@ -1,0 +1,1531 @@
+{
+ "app": "http://localhost:3212",
+ "at": "2026-11-23T10:52:26.044Z",
+ "shots": [
+  {
+   "n": "01",
+   "name": "login",
+   "title": "Sign in",
+   "as": null,
+   "url": "/login",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "01-login.png",
+     "height": 1080,
+     "bytes": 82089,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "01-login.png",
+     "height": 768,
+     "bytes": 76104,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "01-login.png",
+     "height": 844,
+     "bytes": 51124,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "02",
+   "name": "mfa-enrol",
+   "title": "Two-step sign-in set-up",
+   "as": "operator",
+   "url": "/mfa/enrol",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "02-mfa-enrol.png",
+     "height": 1080,
+     "bytes": 108229,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "02-mfa-enrol.png",
+     "height": 798,
+     "bytes": 101076,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "02-mfa-enrol.png",
+     "height": 844,
+     "bytes": 69238,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "03",
+   "name": "home",
+   "title": "Home",
+   "as": "owner",
+   "url": "/home",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "03-home.png",
+     "height": 1420,
+     "bytes": 253301,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "03-home.png",
+     "height": 1420,
+     "bytes": 247899,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "03-home.png",
+     "height": 2382,
+     "bytes": 190702,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "04",
+   "name": "locations",
+   "title": "Locations",
+   "as": "owner",
+   "url": "/locations",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "04-locations.png",
+     "height": 1080,
+     "bytes": 196502,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "04-locations.png",
+     "height": 780,
+     "bytes": 172071,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "04-locations.png",
+     "height": 1648,
+     "bytes": 117859,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "05",
+   "name": "location-detail",
+   "title": "Location detail (Patna Boring Road)",
+   "as": "owner",
+   "url": "/locations/d5b35f9c-cec6-45dc-b0b5-aecdc2c8fada",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "05-location-detail.png",
+     "height": 1080,
+     "bytes": 198607,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "05-location-detail.png",
+     "height": 1022,
+     "bytes": 204283,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "05-location-detail.png",
+     "height": 2152,
+     "bytes": 171685,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "06",
+   "name": "live-landing",
+   "title": "Camera Live",
+   "as": "owner",
+   "url": "/live",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "06-live-landing.png",
+     "height": 1080,
+     "bytes": 150476,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "06-live-landing.png",
+     "height": 768,
+     "bytes": 130504,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "06-live-landing.png",
+     "height": 1046,
+     "bytes": 83236,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "07",
+   "name": "live-wall",
+   "title": "Camera Live wall (Patna Boring Road)",
+   "as": "owner",
+   "url": "/live?location=d5b35f9c-cec6-45dc-b0b5-aecdc2c8fada",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "07-live-wall.png",
+     "height": 1110,
+     "bytes": 127220,
+     "overflowX": false,
+     "videos": {
+      "videos": 4,
+      "playing": 0
+     }
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "07-live-wall.png",
+     "height": 843,
+     "bytes": 110855,
+     "overflowX": false,
+     "videos": {
+      "videos": 4,
+      "playing": 0
+     }
+    },
+    {
+     "dir": "mobile-390",
+     "file": "07-live-wall.png",
+     "height": 844,
+     "bytes": 39524,
+     "overflowX": false,
+     "videos": {
+      "videos": 0,
+      "playing": 0
+     }
+    }
+   ],
+   "console": [
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event"
+   ]
+  },
+  {
+   "n": "08",
+   "name": "playback",
+   "title": "Camera Playback",
+   "as": "owner",
+   "url": "/playback?camera=f1c214a7-0154-4c47-9edb-0c875b3259bf&day=2026-11-23",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "08-playback.png",
+     "height": 1080,
+     "bytes": 168169,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "08-playback.png",
+     "height": 768,
+     "bytes": 149628,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "08-playback.png",
+     "height": 1296,
+     "bytes": 97212,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "09",
+   "name": "groups",
+   "title": "Camera Grouping",
+   "as": "owner",
+   "url": "/groups",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "09-groups.png",
+     "height": 1080,
+     "bytes": 129110,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "09-groups.png",
+     "height": 768,
+     "bytes": 111787,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "09-groups.png",
+     "height": 1028,
+     "bytes": 74850,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "10",
+   "name": "group-detail",
+   "title": "Camera group (Demo Patna wall)",
+   "as": "owner",
+   "url": "/groups/ab8d1be6-22f9-4195-a43a-98f26e42f1fe",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "10-group-detail.png",
+     "height": 1402,
+     "bytes": 209295,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "10-group-detail.png",
+     "height": 1442,
+     "bytes": 206425,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "10-group-detail.png",
+     "height": 1908,
+     "bytes": 141370,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "11",
+   "name": "device-dashboard",
+   "title": "Device Dashboard",
+   "as": "operator",
+   "url": "/devices",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "11-device-dashboard.png",
+     "height": 2400,
+     "bytes": 567179,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "11-device-dashboard.png",
+     "height": 2400,
+     "bytes": 514058,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "11-device-dashboard.png",
+     "height": 6000,
+     "bytes": 347798,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "12",
+   "name": "incidents",
+   "title": "Incidents",
+   "as": "operator",
+   "url": "/devices/incidents",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "12-incidents.png",
+     "height": 1080,
+     "bytes": 207497,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "12-incidents.png",
+     "height": 948,
+     "bytes": 208090,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "12-incidents.png",
+     "height": 2184,
+     "bytes": 143289,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "13",
+   "name": "availability",
+   "title": "Availability",
+   "as": "operator",
+   "url": "/devices/availability",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "13-availability.png",
+     "height": 1080,
+     "bytes": 178811,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "13-availability.png",
+     "height": 867,
+     "bytes": 175720,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "13-availability.png",
+     "height": 1823,
+     "bytes": 115513,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "14",
+   "name": "maintenance",
+   "title": "Maintenance windows",
+   "as": "owner",
+   "url": "/devices/maintenance",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "14-maintenance.png",
+     "height": 1080,
+     "bytes": 156586,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "14-maintenance.png",
+     "height": 768,
+     "bytes": 139503,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "14-maintenance.png",
+     "height": 1115,
+     "bytes": 82252,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "15",
+   "name": "checks-dependencies",
+   "title": "Checks and dependencies",
+   "as": "owner",
+   "url": "/devices/setup?location=d5b35f9c-cec6-45dc-b0b5-aecdc2c8fada",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "15-checks-dependencies.png",
+     "height": 1186,
+     "bytes": 230446,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "15-checks-dependencies.png",
+     "height": 1206,
+     "bytes": 228758,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "15-checks-dependencies.png",
+     "height": 2094,
+     "bytes": 162670,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "16",
+   "name": "endpoints",
+   "title": "Endpoints",
+   "as": "owner",
+   "url": "/admin/endpoints",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "16-endpoints.png",
+     "height": 2400,
+     "bytes": 661111,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "16-endpoints.png",
+     "height": 2400,
+     "bytes": 507356,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "16-endpoints.png",
+     "height": 6000,
+     "bytes": 457498,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "17",
+   "name": "endpoint-detail",
+   "title": "Endpoint detail (DEMO-LKO-BO-01)",
+   "as": "owner",
+   "url": "/admin/endpoints/df89630c-49a3-4610-a0ef-a1b195fe7f6c",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "17-endpoint-detail.png",
+     "height": 2400,
+     "bytes": 372686,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "17-endpoint-detail.png",
+     "height": 2400,
+     "bytes": 365369,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "17-endpoint-detail.png",
+     "height": 6000,
+     "bytes": 413207,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "18",
+   "name": "wallpaper",
+   "title": "Wallpaper and screensaver",
+   "as": "owner",
+   "url": "/admin/branding",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "18-wallpaper.png",
+     "height": 1610,
+     "bytes": 295410,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "18-wallpaper.png",
+     "height": 1637,
+     "bytes": 292855,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "18-wallpaper.png",
+     "height": 3020,
+     "bytes": 246396,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "19",
+   "name": "wallpaper-policy",
+   "title": "Wallpaper policy editor",
+   "as": "owner",
+   "url": "/admin/branding/policies/ee803e40-fe5f-4228-8a56-d206071321bd",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "19-wallpaper-policy.png",
+     "height": 2400,
+     "bytes": 532568,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "19-wallpaper-policy.png",
+     "height": 2400,
+     "bytes": 517260,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "19-wallpaper-policy.png",
+     "height": 6000,
+     "bytes": 489575,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "20",
+   "name": "fleet",
+   "title": "Fleet changes",
+   "as": "owner",
+   "url": "/admin/fleet",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "20-fleet.png",
+     "height": 1380,
+     "bytes": 276740,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "20-fleet.png",
+     "height": 1464,
+     "bytes": 279547,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "20-fleet.png",
+     "height": 2594,
+     "bytes": 202879,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "21",
+   "name": "fleet-artifact",
+   "title": "Fleet library item",
+   "as": "owner",
+   "url": "/admin/fleet/artifacts/3d3e43d3-9561-4765-a424-94cf1cceb474",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "21-fleet-artifact.png",
+     "height": 1080,
+     "bytes": 180089,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "21-fleet-artifact.png",
+     "height": 830,
+     "bytes": 166476,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "21-fleet-artifact.png",
+     "height": 1271,
+     "bytes": 111456,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "22",
+   "name": "fleet-new-rollout",
+   "title": "New rollout wizard",
+   "as": "admin",
+   "url": "/admin/fleet/rollouts/new",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "22-fleet-new-rollout.png",
+     "height": 1296,
+     "bytes": 215931,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "22-fleet-new-rollout.png",
+     "height": 1316,
+     "bytes": 210891,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "22-fleet-new-rollout.png",
+     "height": 2592,
+     "bytes": 166924,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "23",
+   "name": "fleet-rollout-done",
+   "title": "Rollout detail (Bihar, finished)",
+   "as": "owner",
+   "url": "/admin/fleet/rollouts/67b49cf2-e3a2-447c-8c45-412b85058b30",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "23-fleet-rollout-done.png",
+     "height": 1864,
+     "bytes": 348731,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "23-fleet-rollout-done.png",
+     "height": 1884,
+     "bytes": 339060,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "23-fleet-rollout-done.png",
+     "height": 2872,
+     "bytes": 232771,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "24",
+   "name": "fleet-rollout-canary",
+   "title": "Rollout detail (UP West, in progress)",
+   "as": "owner",
+   "url": "/admin/fleet/rollouts/6331ff84-353f-437e-a5b0-10eec18fbc1b",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "24-fleet-rollout-canary.png",
+     "height": 1543,
+     "bytes": 301278,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "24-fleet-rollout-canary.png",
+     "height": 1563,
+     "bytes": 296452,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "24-fleet-rollout-canary.png",
+     "height": 2407,
+     "bytes": 195427,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "25",
+   "name": "fleet-rollout-approval",
+   "title": "Rollout waiting for approval (Delhi NCR)",
+   "as": "owner",
+   "url": "/admin/fleet/rollouts/35c75a20-1da2-45d3-96cf-7c0f5f704d35",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "25-fleet-rollout-approval.png",
+     "height": 1399,
+     "bytes": 241408,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "25-fleet-rollout-approval.png",
+     "height": 1439,
+     "bytes": 238471,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "25-fleet-rollout-approval.png",
+     "height": 2219,
+     "bytes": 172160,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "26",
+   "name": "wifi",
+   "title": "Wi-Fi inventory",
+   "as": "operator",
+   "url": "/locations/wifi",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "26-wifi.png",
+     "height": 2400,
+     "bytes": 739413,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "26-wifi.png",
+     "height": 2400,
+     "bytes": 675702,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "26-wifi.png",
+     "height": 6000,
+     "bytes": 613154,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "27",
+   "name": "users",
+   "title": "Users",
+   "as": "owner",
+   "url": "/admin/users",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "27-users.png",
+     "height": 1477,
+     "bytes": 341215,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "27-users.png",
+     "height": 2009,
+     "bytes": 367131,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "27-users.png",
+     "height": 3335,
+     "bytes": 294692,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "28",
+   "name": "access-editor",
+   "title": "Access editor (Area Manager Bihar)",
+   "as": "owner",
+   "url": "/admin/users/52277439-8e84-4080-b542-2888c4995b3f/access",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "28-access-editor.png",
+     "height": 2275,
+     "bytes": 412933,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "28-access-editor.png",
+     "height": 2400,
+     "bytes": 418984,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "28-access-editor.png",
+     "height": 3987,
+     "bytes": 372474,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "29",
+   "name": "access-review",
+   "title": "Access review",
+   "as": "owner",
+   "url": "/admin/access-review",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "29-access-review.png",
+     "height": 1080,
+     "bytes": 144406,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "29-access-review.png",
+     "height": 768,
+     "bytes": 124345,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "29-access-review.png",
+     "height": 844,
+     "bytes": 75621,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "30",
+   "name": "monitoring",
+   "title": "Monitoring",
+   "as": "owner",
+   "url": "/admin/monitoring",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "30-monitoring.png",
+     "height": 1080,
+     "bytes": 171790,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "30-monitoring.png",
+     "height": 859,
+     "bytes": 156966,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "30-monitoring.png",
+     "height": 1335,
+     "bytes": 105353,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "31",
+   "name": "health",
+   "title": "Health",
+   "as": "owner",
+   "url": "/admin/health",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "31-health.png",
+     "height": 1482,
+     "bytes": 283262,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "31-health.png",
+     "height": 1542,
+     "bytes": 282026,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "31-health.png",
+     "height": 2712,
+     "bytes": 223609,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "32",
+   "name": "admin-locations",
+   "title": "Locations and NVRs",
+   "as": "owner",
+   "url": "/admin/locations",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "32-admin-locations.png",
+     "height": 1384,
+     "bytes": 259468,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "32-admin-locations.png",
+     "height": 1404,
+     "bytes": 252912,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "32-admin-locations.png",
+     "height": 2570,
+     "bytes": 169236,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "33",
+   "name": "admin-location-detail",
+   "title": "Location administration (Gaya, two NVRs)",
+   "as": "owner",
+   "url": "/admin/locations/bdba45a8-cdc8-4dce-930c-ea535b654051",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "33-admin-location-detail.png",
+     "height": 1731,
+     "bytes": 248011,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "33-admin-location-detail.png",
+     "height": 1747,
+     "bytes": 242710,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "33-admin-location-detail.png",
+     "height": 3073,
+     "bytes": 185104,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "34",
+   "name": "admin-nvr-detail",
+   "title": "NVR detail (Gaya first floor, down)",
+   "as": "owner",
+   "url": "/admin/locations/bdba45a8-cdc8-4dce-930c-ea535b654051/nvrs/25a82fae-99cc-48b8-9535-e31fcc04e0db",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "34-admin-nvr-detail.png",
+     "height": 1976,
+     "bytes": 289382,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "34-admin-nvr-detail.png",
+     "height": 2012,
+     "bytes": 288603,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "34-admin-nvr-detail.png",
+     "height": 3504,
+     "bytes": 224985,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "35",
+   "name": "add-nvr",
+   "title": "Add NVR",
+   "as": "owner",
+   "url": "/admin/nvrs/new",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "35-add-nvr.png",
+     "height": 1080,
+     "bytes": 110356,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "35-add-nvr.png",
+     "height": 768,
+     "bytes": 90835,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "35-add-nvr.png",
+     "height": 844,
+     "bytes": 41117,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "36",
+   "name": "regions",
+   "title": "Regions and clusters",
+   "as": "owner",
+   "url": "/admin/regions",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "36-regions.png",
+     "height": 2264,
+     "bytes": 268651,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "36-regions.png",
+     "height": 2264,
+     "bytes": 262495,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "36-regions.png",
+     "height": 3606,
+     "bytes": 201249,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "37",
+   "name": "assets",
+   "title": "Assets",
+   "as": "owner",
+   "url": "/admin/assets",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "37-assets.png",
+     "height": 2400,
+     "bytes": 533168,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "37-assets.png",
+     "height": 2400,
+     "bytes": 528513,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "37-assets.png",
+     "height": 6000,
+     "bytes": 497178,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "38",
+   "name": "asset-detail",
+   "title": "Asset detail (Demo ERP server)",
+   "as": "owner",
+   "url": "/admin/assets/96cd99c4-027d-4175-a5c8-5d14dbf6613d",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "38-asset-detail.png",
+     "height": 1527,
+     "bytes": 220477,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "38-asset-detail.png",
+     "height": 1527,
+     "bytes": 214728,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "38-asset-detail.png",
+     "height": 3179,
+     "bytes": 164163,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "39",
+   "name": "add-device",
+   "title": "Add Device",
+   "as": "owner",
+   "url": "/admin/devices",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "39-add-device.png",
+     "height": 1949,
+     "bytes": 331942,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "39-add-device.png",
+     "height": 1949,
+     "bytes": 324073,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "39-add-device.png",
+     "height": 3089,
+     "bytes": 199723,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "40",
+   "name": "import",
+   "title": "Import",
+   "as": "owner",
+   "url": "/admin/import",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "40-import.png",
+     "height": 1080,
+     "bytes": 197219,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "40-import.png",
+     "height": 820,
+     "bytes": 184671,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "40-import.png",
+     "height": 1408,
+     "bytes": 131876,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "41",
+   "name": "audit",
+   "title": "Audit log",
+   "as": "owner",
+   "url": "/admin/audit",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "41-audit.png",
+     "height": 2400,
+     "bytes": 696782,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "41-audit.png",
+     "height": 2400,
+     "bytes": 589887,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "41-audit.png",
+     "height": 6000,
+     "bytes": 542127,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "42",
+   "name": "account-security",
+   "title": "Account security",
+   "as": "owner",
+   "url": "/account/security",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "42-account-security.png",
+     "height": 1080,
+     "bytes": 135858,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "42-account-security.png",
+     "height": 768,
+     "bytes": 116059,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "42-account-security.png",
+     "height": 860,
+     "bytes": 63993,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "43",
+   "name": "viewer-home",
+   "title": "What a camera-only viewer sees",
+   "as": "viewer",
+   "url": "/home",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "43-viewer-home.png",
+     "height": 1080,
+     "bytes": 94520,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "43-viewer-home.png",
+     "height": 768,
+     "bytes": 90283,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "43-viewer-home.png",
+     "height": 870,
+     "bytes": 62163,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "44",
+   "name": "viewer-live",
+   "title": "Camera-only viewer: Live",
+   "as": "viewer",
+   "url": "/live",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "44-viewer-live.png",
+     "height": 1080,
+     "bytes": 111470,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "44-viewer-live.png",
+     "height": 768,
+     "bytes": 106380,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "44-viewer-live.png",
+     "height": 1026,
+     "bytes": 81260,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "45",
+   "name": "manager-locations",
+   "title": "Area manager: only their cluster",
+   "as": "manager_bihar",
+   "url": "/locations",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "45-manager-locations.png",
+     "height": 1080,
+     "bytes": 108441,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "45-manager-locations.png",
+     "height": 768,
+     "bytes": 104072,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "45-manager-locations.png",
+     "height": 844,
+     "bytes": 58776,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "46",
+   "name": "manager-devices",
+   "title": "Area manager: Device Dashboard",
+   "as": "manager_bihar",
+   "url": "/devices",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "46-manager-devices.png",
+     "height": 2400,
+     "bytes": 464069,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "46-manager-devices.png",
+     "height": 2400,
+     "bytes": 409720,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "46-manager-devices.png",
+     "height": 6000,
+     "bytes": 414662,
+     "overflowX": true
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "47",
+   "name": "auditor-audit",
+   "title": "Auditor: audit log only",
+   "as": "auditor",
+   "url": "/admin/audit",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "47-auditor-audit.png",
+     "height": 2400,
+     "bytes": 669467,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1366",
+     "file": "47-auditor-audit.png",
+     "height": 2400,
+     "bytes": 562249,
+     "overflowX": false
+    },
+    {
+     "dir": "mobile-390",
+     "file": "47-auditor-audit.png",
+     "height": 6000,
+     "bytes": 539454,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  }
+ ]
+}

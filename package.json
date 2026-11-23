@@ -29,7 +29,10 @@
     "stack:down:demo": "docker compose --env-file .env.local -f deploy/docker-compose.dev.yml -f deploy/docker-compose.demo.yml down",
     "secrets:gen": "node scripts/gen-secrets.mjs",
     "fake:nvr": "tsx scripts/fake-nvr.ts",
-    "demo:seed": "tsx scripts/seed-demo.ts"
+    "demo:seed": "tsx scripts/seed-demo.ts",
+    "demo:showcase": "tsx scripts/seed-showcase.ts",
+    "demo:showcase:live": "tsx scripts/showcase-live.ts",
+    "demo:showcase:capture": "tsx scripts/capture-showcase.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",
