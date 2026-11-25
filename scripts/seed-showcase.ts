@@ -270,7 +270,7 @@ async function build(admin: Db, demo: { DEMO_ORG_NAME: string; DEMO_SLUG: string
   const groupDeps = { admin: web(), rls: owner.client }
   const cams = (codes: string[], name?: string) => codes.flatMap((c) => (camerasByLocation.get(c) ?? []).filter((x) => !name || x.name.endsWith(name)).map((x) => x.id))
   for (const [name, ids] of [
-    ['Demo entrances (all stores)', cams(['DM01', 'DM02', 'DM03', 'DM04', 'DM06', 'DM07', 'DM08', 'DM09', 'DM10', 'DM11', 'DM12'], 'Entrance')],
+    ['Demo entrances (all locations)', cams(['DM01', 'DM02', 'DM03', 'DM04', 'DM06', 'DM07', 'DM08', 'DM09', 'DM10', 'DM11', 'DM12'], 'Entrance')],
     ['Demo cash and billing', [...cams(['DM01', 'DM02', 'DM04', 'DM08', 'DM11'], 'Billing counter'), ...cams(['DM01', 'DM02', 'DM04', 'DM08', 'DM11'], 'Cash office')]],
     ['Demo Patna wall', cams(['DM01', 'DM02'])],
     ['Demo DC loading', cams(['DMDC'])],
@@ -324,10 +324,10 @@ async function build(admin: Db, demo: { DEMO_ORG_NAME: string; DEMO_SLUG: string
   const imgOrg = S.brandingPng(['DRISHTI', 'DEMO'], [16, 42, 84], [40, 120, 160])
   const imgHo = S.brandingPng(['DRISHTI', 'DEMO HO'], [60, 30, 80], [180, 80, 60])
   writeFileSync(path.join(A.STATE_DIR, 'showcase-wallpaper.png'), imgOrg)
-  const a1 = must('image 1', await uploadAsset(web(), adminActor, { name: 'Demo store wallpaper', family: null, fileName: 'demo-store-wallpaper.png', bytes: imgOrg }))
+  const a1 = must('image 1', await uploadAsset(web(), adminActor, { name: 'Demo location wallpaper', family: null, fileName: 'demo-location-wallpaper.png', bytes: imgOrg }))
   const a2 = must('image 2', await uploadAsset(web(), adminActor, { name: 'Demo head office wallpaper', family: null, fileName: 'demo-ho-wallpaper.png', bytes: imgHo }))
   const base = { policyId: null, scopeId: null as string | null, style: 'fill' as const, saver: 'ribbons' as const, timeoutSec: 600, secure: true, slideshow: [] as string[], note: null }
-  must('org policy', await publishPolicy(web(), adminActor, { ...base, name: 'Demo standard store desktop', scopeKind: 'organization', mode: 'enforced', wallpaperAssetId: a1.id, note: 'Showcase: the standard wallpaper and a locked screensaver after 10 minutes.' }))
+  must('org policy', await publishPolicy(web(), adminActor, { ...base, name: 'Demo standard location desktop', scopeKind: 'organization', mode: 'enforced', wallpaperAssetId: a1.id, note: 'Showcase: the standard wallpaper and a locked screensaver after 10 minutes.' }))
   must('HO policy', await publishPolicy(web(), adminActor, { ...base, name: 'Demo head office desktop', scopeKind: 'location', scopeId: locIds.get('DMHO')!, mode: 'default', wallpaperAssetId: a2.id, saver: 'blank', timeoutSec: 900, note: 'Showcase: the head office uses its own picture.' }))
 
   for (const pc of S.PCS.filter((p) => p.presence === 'live' || p.presence === 'silent')) {

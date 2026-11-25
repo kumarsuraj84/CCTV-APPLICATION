@@ -69,7 +69,7 @@ async function main() {
   const group = (await db.from('camera_groups').select('id').eq('org_id', org.id).eq('name', 'Demo Patna wall').single()).data!.id
   const entrance = (await db.from('cameras').select('id').eq('org_id', org.id).eq('location_id', dm01).eq('channel', 1).single()).data!.id
   const endpoint = (await db.from('endpoints').select('asset_id').eq('org_id', org.id).eq('computer_name', 'DEMO-LKO-BO-01').single()).data!.asset_id
-  const policy = (await db.from('branding_policies').select('id').eq('org_id', org.id).eq('name', 'Demo standard store desktop').single()).data!.id
+  const policy = (await db.from('branding_policies').select('id').eq('org_id', org.id).eq('name', 'Demo standard location desktop').single()).data!.id
   const artifact = (await db.from('fleet_artifacts').select('id').eq('org_id', org.id).like('name', 'Demo POS client%').single()).data!.id
   const rollouts = ((await db.from('fleet_rollouts').select('id, record').eq('ns', `org:${org.id}`)).data ?? []) as unknown as { id: string; record: { title?: string } }[]
   const rollout = (t: string) => rollouts.find((r) => JSON.stringify(r.record).includes(t))!.id
@@ -121,7 +121,7 @@ async function main() {
     { n: '40', name: 'import', title: 'Import', what: 'The CSV import of locations and NVRs (preview before anything is saved).', as: 'owner', url: '/admin/import' },
     { n: '41', name: 'audit', title: 'Audit log', what: 'Every administrative action of the demo set-up, with who, what and when.', as: 'owner', url: '/admin/audit' },
     { n: '42', name: 'account-security', title: 'Account security', what: 'A person\'s own sign-in security: password, two-step sign-in, sessions.', as: 'owner', url: '/account/security' },
-    { n: '43', name: 'viewer-home', title: 'What a camera-only viewer sees', what: 'The Demo Store Viewer (live and playback at two locations): the menu shows only CCTV items, no IT pages.', as: 'viewer', url: '/home', mobileMore: true },
+    { n: '43', name: 'viewer-home', title: 'What a camera-only viewer sees', what: 'The Demo Location Viewer (live and playback at two locations): the menu shows only CCTV items, no IT pages.', as: 'viewer', url: '/home', mobileMore: true },
     { n: '44', name: 'viewer-live', title: 'Camera-only viewer: Live', what: 'The same viewer\'s live view: only the two locations granted.', as: 'viewer', url: '/live' },
     { n: '45', name: 'manager-locations', title: 'Area manager: only their cluster', what: 'The Bihar area manager sees only the Bihar cluster\'s locations.', as: 'manager_bihar', url: '/locations' },
     { n: '46', name: 'manager-devices', title: 'Area manager: Device Dashboard', what: 'The same manager\'s device view, limited to the Bihar cluster.', as: 'manager_bihar', url: '/devices' },

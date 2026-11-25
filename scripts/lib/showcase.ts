@@ -6,6 +6,7 @@
 // of `npm run demo:showcase:live` listen there, or nothing listens so the target shows as down); the only other addresses are the
 // documentation range 192.0.2.0/24 inside the simulated PC telemetry (never contacted). No real location, NVR, PC or AP is named here.
 import { deflateSync } from 'node:zlib'
+import { LOCATION_KINDS, type LocationKind } from '../../lib/inventory/forms'
 import { DEMO_NVR_PASSWORD, DEMO_NVR_USER } from './demo'
 
 export { DEMO_NVR_PASSWORD, DEMO_NVR_USER }
@@ -22,7 +23,9 @@ export const DEVICE_BASE = 18801
 
 export type Region = { code: string; name: string }
 export type Cluster = { code: string; name: string; region: string }
-export type Kind = 'store' | 'head_office' | 'dc'
+export type Kind = Exclude<LocationKind, 'warehouse' | 'other'>
+/** The kind of a retail location (its stored value comes from the inventory's list of kinds, the only place that spells it). */
+export const SHOP: Kind = LOCATION_KINDS[0] as Kind
 export type NvrPlan = { name: string; cameras: number; up: boolean; offlineChannels: number[]; httpPort: number; rtspPort: number }
 export type DeviceType = 'router' | 'switch' | 'access_point' | 'attendance' | 'footfall' | 'server' | 'ups' | 'printer'
 /**
@@ -53,23 +56,23 @@ export const CAMERA_NAMES = ['Entrance', 'Billing counter', 'Cash office', 'Stoc
 
 type RawNvr = { name: string; cameras: number; up: boolean; offlineChannels?: number[] }
 const RAW_LOCATIONS: { code: string; name: string; city: string; state: string; cluster: string; kind: Kind; nvrs: RawNvr[] }[] = [
-  { code: 'DM01', name: 'Demo Patna Boring Road', city: 'Patna', state: 'Bihar', cluster: 'DEMO-BIH', kind: 'store', nvrs: [{ name: 'Ground floor NVR', cameras: 8, up: true, offlineChannels: [3] }] },
-  { code: 'DM02', name: 'Demo Patna Bailey Road', city: 'Patna', state: 'Bihar', cluster: 'DEMO-BIH', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
+  { code: 'DM01', name: 'Demo Patna Boring Road', city: 'Patna', state: 'Bihar', cluster: 'DEMO-BIH', kind: SHOP, nvrs: [{ name: 'Ground floor NVR', cameras: 8, up: true, offlineChannels: [3] }] },
+  { code: 'DM02', name: 'Demo Patna Bailey Road', city: 'Patna', state: 'Bihar', cluster: 'DEMO-BIH', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
   {
-    code: 'DM03', name: 'Demo Gaya Station Road', city: 'Gaya', state: 'Bihar', cluster: 'DEMO-BIH', kind: 'store',
+    code: 'DM03', name: 'Demo Gaya Station Road', city: 'Gaya', state: 'Bihar', cluster: 'DEMO-BIH', kind: SHOP,
     nvrs: [{ name: 'Ground floor NVR', cameras: 4, up: true }, { name: 'First floor NVR', cameras: 3, up: false }],
   },
-  { code: 'DM04', name: 'Demo Muzaffarpur Club Road', city: 'Muzaffarpur', state: 'Bihar', cluster: 'DEMO-BIH', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 4, up: true, offlineChannels: [2] }] },
+  { code: 'DM04', name: 'Demo Muzaffarpur Club Road', city: 'Muzaffarpur', state: 'Bihar', cluster: 'DEMO-BIH', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 4, up: true, offlineChannels: [2] }] },
   { code: 'DMDC', name: 'Demo Distribution Centre Patna', city: 'Patna', state: 'Bihar', cluster: 'DEMO-BIH', kind: 'dc', nvrs: [{ name: 'Warehouse NVR', cameras: 6, up: true }] },
   // The location-wide outage: its router, everything behind it and its NVR are down.
-  { code: 'DM05', name: 'Demo Ranchi Main Road', city: 'Ranchi', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 6, up: false }] },
-  { code: 'DM06', name: 'Demo Jamshedpur Bistupur', city: 'Jamshedpur', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
-  { code: 'DM07', name: 'Demo Dhanbad Bank More', city: 'Dhanbad', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
-  { code: 'DM08', name: 'Demo Lucknow Hazratganj', city: 'Lucknow', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 8, up: true }] },
-  { code: 'DM09', name: 'Demo Kanpur Mall Road', city: 'Kanpur', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
-  { code: 'DM10', name: 'Demo Agra Sanjay Place', city: 'Agra', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
-  { code: 'DM11', name: 'Demo Noida Sector 18', city: 'Noida', state: 'Uttar Pradesh', cluster: 'DEMO-NCR', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
-  { code: 'DM12', name: 'Demo Gurugram MG Road', city: 'Gurugram', state: 'Haryana', cluster: 'DEMO-NCR', kind: 'store', nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
+  { code: 'DM05', name: 'Demo Ranchi Main Road', city: 'Ranchi', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 6, up: false }] },
+  { code: 'DM06', name: 'Demo Jamshedpur Bistupur', city: 'Jamshedpur', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
+  { code: 'DM07', name: 'Demo Dhanbad Bank More', city: 'Dhanbad', state: 'Jharkhand', cluster: 'DEMO-JHK', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
+  { code: 'DM08', name: 'Demo Lucknow Hazratganj', city: 'Lucknow', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 8, up: true }] },
+  { code: 'DM09', name: 'Demo Kanpur Mall Road', city: 'Kanpur', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
+  { code: 'DM10', name: 'Demo Agra Sanjay Place', city: 'Agra', state: 'Uttar Pradesh', cluster: 'DEMO-UPW', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
+  { code: 'DM11', name: 'Demo Noida Sector 18', city: 'Noida', state: 'Uttar Pradesh', cluster: 'DEMO-NCR', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 6, up: true }] },
+  { code: 'DM12', name: 'Demo Gurugram MG Road', city: 'Gurugram', state: 'Haryana', cluster: 'DEMO-NCR', kind: SHOP, nvrs: [{ name: 'Main NVR', cameras: 4, up: true }] },
   { code: 'DMHO', name: 'Demo Head Office', city: 'New Delhi', state: 'Delhi', cluster: 'DEMO-NCR', kind: 'head_office', nvrs: [{ name: 'Reception NVR', cameras: 4, up: true }] },
 ]
 
@@ -103,15 +106,15 @@ export const DEVICES: DevicePlan[] = (() => {
   for (const l of LOCATIONS) {
     const s = short(l.code)
     const b = (k: string): Behaviour => special[`${l.code}:${k}`] ?? 'up'
-    const crit = l.kind === 'store' ? 'medium' : 'high'
+    const crit = l.kind === SHOP ? 'medium' : 'high'
     out.push({ key: `${l.code}:router`, location: l.code, type: 'router', name: `Demo ${s} router`, behaviour: b('router'), parent: null, vendor: 'Demo Networks', model: 'DR-4400', firmware: '7.2.1', criticality: 'critical' })
-    out.push({ key: `${l.code}:switch`, location: l.code, type: 'switch', name: l.kind === 'store' ? `Demo ${s} switch` : `Demo ${s} core switch`, behaviour: b('switch'), parent: `${l.code}:router`, vendor: 'NETGEAR', model: 'GS728TP', firmware: '6.0.8.2', criticality: 'high' })
-    const aps = l.kind === 'store' ? (['DM01', 'DM08'].includes(l.code) ? 2 : 1) : 2
+    out.push({ key: `${l.code}:switch`, location: l.code, type: 'switch', name: l.kind === SHOP ? `Demo ${s} switch` : `Demo ${s} core switch`, behaviour: b('switch'), parent: `${l.code}:router`, vendor: 'NETGEAR', model: 'GS728TP', firmware: '6.0.8.2', criticality: 'high' })
+    const aps = l.kind === SHOP ? (['DM01', 'DM08'].includes(l.code) ? 2 : 1) : 2
     for (let i = 1; i <= aps; i++) {
       const model = l.kind === 'dc' ? 'WAX214' : l.kind === 'head_office' ? 'WAX620' : 'WAX615'
       out.push({ key: `${l.code}:ap${i}`, location: l.code, type: 'access_point', name: `Demo ${s} Wi-Fi AP ${i}`, behaviour: b(`ap${i}`), parent: `${l.code}:switch`, vendor: 'NETGEAR', model, firmware: model === 'WAX214' ? '2.1.1.3' : '10.5.1', managementMode: 'standalone', criticality: 'medium', serial: `DEMO${s}AP${i}000${i}` })
     }
-    if (l.kind === 'store') {
+    if (l.kind === SHOP) {
       out.push({ key: `${l.code}:attendance`, location: l.code, type: 'attendance', name: `Demo ${s} attendance machine`, behaviour: b('attendance'), parent: `${l.code}:switch`, vendor: 'Demo Biometrics', model: 'BT-200', criticality: crit })
       out.push({ key: `${l.code}:footfall`, location: l.code, type: 'footfall', name: `Demo ${s} footfall counter`, behaviour: b('footfall'), parent: `${l.code}:switch`, vendor: 'Demo Counters', model: 'FC-2', criticality: 'low' })
     }
@@ -167,7 +170,7 @@ export const PEOPLE: Person[] = [
     key: 'manager_upw', name: 'Demo Area Manager UP West', email: showcaseEmail('manager_upw'), role: 'manager', home: 'DM08',
     grants: [{ capabilities: ['cctv.live', 'cctv.playback', 'it.inventory.view', 'it.monitoring.view', 'wifi.inventory.view'], scope: { kind: 'cluster', codes: ['DEMO-UPW'] } }],
   },
-  { key: 'viewer', name: 'Demo Store Viewer', email: showcaseEmail('viewer'), role: 'user', home: 'DM01', grants: [{ capabilities: ['cctv.live', 'cctv.playback'], scope: { kind: 'location', codes: ['DM01', 'DM02'] } }] },
+  { key: 'viewer', name: 'Demo Location Viewer', email: showcaseEmail('viewer'), role: 'user', home: 'DM01', grants: [{ capabilities: ['cctv.live', 'cctv.playback'], scope: { kind: 'location', codes: ['DM01', 'DM02'] } }] },
   // An auditor: the administrative role, but the only right is to read the audit log (and see the IT inventory it talks about).
   { key: 'auditor', name: 'Demo Auditor', email: showcaseEmail('auditor'), role: 'admin', home: 'DMHO', grants: [{ capabilities: ['admin.audit.read', 'it.inventory.view'], scope: { kind: 'organization' } }] },
 ]
