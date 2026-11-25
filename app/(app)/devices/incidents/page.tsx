@@ -15,7 +15,7 @@ export const metadata = { title: 'Incidents' }
 // alert state: alerting, or held inside a maintenance window (re-evaluated when the window ends). Acknowledgement, escalation,
 // notifications and reports are package A-1, built on the same store (mon_incidents).
 
-const CAUSE: Record<Incident['cause'], string> = { host: 'Not reachable', agent: 'Agent not checking in', check: 'Check failing' }
+const CAUSE: Record<Incident['cause'], string> = { host: 'Not reachable', agent: 'Agent not checking in', check: 'Check failing', common: 'Devices behind it failing together' }
 const CLOSED: Record<NonNullable<Incident['close_reason']>, string> = { recovered: 'Recovered', merged: 'Merged into its parent\'s incident', removed: 'Device no longer monitored' }
 
 export default async function IncidentsPage() {

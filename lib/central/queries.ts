@@ -36,7 +36,7 @@ export async function getCentralDashboard(supabase: Client, o: { state?: Dashboa
 }
 
 export type Incident = {
-  id: string; root_asset_id: string; root_name: string | null; location_id: string | null; location_code: string | null; cause: 'host' | 'agent' | 'check'
+  id: string; root_asset_id: string; root_name: string | null; location_id: string | null; location_code: string | null; cause: 'host' | 'agent' | 'check' | 'common'
   title: string; status: 'open' | 'closed'; opened_at: string; updated_at: string; closed_at: string | null; close_reason: 'recovered' | 'merged' | 'removed' | null
   merged_into: string | null; alert: 'alerting' | 'held' | 'none'; alerted_at: string | null; held_window_id: string | null; released_at: string | null
   affected_count: number; camera_count: number; affected_sample: string[]
