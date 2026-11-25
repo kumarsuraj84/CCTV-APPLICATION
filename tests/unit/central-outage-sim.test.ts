@@ -193,7 +193,7 @@ function reviewerSim(kind: 'reachability' | 'recording_health', seed0: number, r
       rows.set(c.cfg.id, { ...after, nextDueAt: s.nextDueAt, backoff: s.backoff })
     }
     // Carries what the worker carries between ticks (mon_device_state): root-candidate time, attachment, grace end, hold start.
-    const ev = evaluate({ now: t, devices: devices.map((x) => { const p = prev.get(x.id); return { ...x, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null } }), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
+    const ev = evaluate({ now: t, devices: devices.map((x) => { const p = prev.get(x.id); return { ...x, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null, failSince: p?.failSince ?? null } }), checks: cfgs.map((cfg) => ({ cfg, row: rows.get(cfg.id)! })), maintenance: [], openIncidents: open })
     prev = ev.devices
     for (const o of ev.incidents.open) { opened++; open.push({ id: `i${opened}`, rootAssetId: o.rootAssetId, alert: 'alerting', affectedCount: o.affectedCount, cameraCount: 0, title: o.title, cause: o.cause }) }
     for (const c of ev.incidents.close) open = open.filter((i) => i.id !== c.id)

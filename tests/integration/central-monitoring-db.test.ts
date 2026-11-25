@@ -293,10 +293,15 @@ describe('M-1 central monitoring (database)', () => {
     expect(i).toMatchObject({ alert: 'alerting', not_back_count: 1 })
     expect(i.not_back_since).not.toBeNull()
     expect(Number(i.update_seq)).toBeGreaterThan(1)
+    // Round 4 (R3-4): the A-1 trigger moved once, at the release (0 while held), however often update_seq moved.
+    expect(Number(i.notify_seq)).toBe(1)
+    // Round 4 (R3-2): the failure episode start is carried for the device that stays down.
+    expect((await adminClient().from('mon_device_state').select('fail_since').eq('asset_id', devices[2]).single()).data!.fail_since).not.toBeNull()
     // Repaired: it comes back, the incident closes; nothing else ever opened.
     net.down.clear()
     await tickUntil(w, async () => (await openFor(orgA, router)).length === 0, 12)
     expect((await incidents(orgA)).filter((x) => x.opened_at >= i.opened_at).map((x) => x.root_asset_id)).toEqual([router])
+    expect(Number((await incidents(orgA)).find((x) => x.id === i.id)!.notify_seq)).toBe(2) // + 1 at the close of an incident that alerted
   })
   it('fix round 1 (review finding 4): weekly windows across real daylight-saving changes (Europe/London, 2027), as the person', async () => {
     const active = async (at: string, start = '10:00', minutes = 60, from = '2027-10-01', until = '2027-11-30') =>

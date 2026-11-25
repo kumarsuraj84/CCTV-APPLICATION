@@ -7,7 +7,8 @@ import { applyRun, schedule } from '@/lib/central/state-machine'
 import { DEFAULTS, freshState, type CheckConfig, type CheckKind, type CheckStateRow, type Outcome } from '@/lib/central/types'
 import { DEFAULT_LIMITS, selectDue } from '@/lib/central/worker'
 
-export type SimIncident = OpenIncident & { openedAt: number; alertedAt: number | null; closedAt: number | null; closeReason: string | null; everAlerted: boolean }
+/** notifySeq / updateSeq: what migration 0065 stores in mon_incidents.notify_seq / update_seq for the same operations (round 4, R3-4). */
+export type SimIncident = OpenIncident & { openedAt: number; alertedAt: number | null; closedAt: number | null; closeReason: string | null; everAlerted: boolean; notifySeq: number; updateSeq: number }
 
 export class CentralSim {
   t = Date.parse('2026-11-20T00:00:00Z')
@@ -54,7 +55,7 @@ export class CentralSim {
     }
     const devices = this.devices.map((d) => {
       const p = this.prev.get(d.id)
-      return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null }
+      return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null, failSince: p?.failSince ?? null }
     })
     const ids = new Set(this.devices.map((d) => d.id))
     const ev = evaluate({ now: t, devices, checks: this.cfgs.filter((c) => ids.has(c.assetId)).map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open(), policy: this.policy })
@@ -62,12 +63,23 @@ export class CentralSim {
     // As mon_worker_apply: opens, updates, releases, window ends, closes, then the re-checks.
     for (const o of ev.incidents.open) {
       this.incidents.push({ id: `i${++this.n}`, rootAssetId: o.rootAssetId, alert: o.held ? 'held' : 'alerting', affectedCount: o.affectedCount, cameraCount: 0, title: o.title, cause: o.cause,
-        openedAt: t, alertedAt: o.held ? null : t, closedAt: null, closeReason: null, everAlerted: !o.held, windowEndedAt: null, notBackCount: o.notBackCount })
+        openedAt: t, alertedAt: o.held ? null : t, closedAt: null, closeReason: null, everAlerted: !o.held, windowEndedAt: null, notBackCount: o.notBackCount, notifySeq: o.held ? 0 : 1, updateSeq: 1 })
     }
-    for (const u of ev.incidents.update) Object.assign(this.incidents.find((i) => i.id === u.id)!, { affectedCount: u.affectedCount, title: u.title, cause: u.cause, notBackCount: u.notBackCount })
-    for (const r of ev.incidents.release) Object.assign(this.incidents.find((i) => i.id === r.id)!, { alert: 'alerting', alertedAt: t, everAlerted: true })
+    for (const u of ev.incidents.update) {
+      const i = this.incidents.find((x) => x.id === u.id)!
+      const escalated = i.alert === 'alerting' && (((i.notBackCount ?? 0) === 0 && u.notBackCount > 0) || i.cause !== u.cause)
+      Object.assign(i, { affectedCount: u.affectedCount, title: u.title, cause: u.cause, notBackCount: u.notBackCount, notifySeq: i.notifySeq + (escalated ? 1 : 0), updateSeq: i.updateSeq + 1 })
+    }
+    for (const r of ev.incidents.release) {
+      const i = this.incidents.find((x) => x.id === r.id)!
+      if (i.alert !== 'held') continue
+      Object.assign(i, { alert: 'alerting', alertedAt: t, everAlerted: true, notifySeq: i.notifySeq + 1, updateSeq: i.updateSeq + 1 })
+    }
     for (const w of ev.incidents.windowEnded) Object.assign(this.incidents.find((i) => i.id === w.id)!, { windowEndedAt: new Date(t).toISOString() })
-    for (const c of ev.incidents.close) Object.assign(this.incidents.find((i) => i.id === c.id)!, { closedAt: t, closeReason: c.reason })
+    for (const c of ev.incidents.close) {
+      const i = this.incidents.find((x) => x.id === c.id)!
+      Object.assign(i, { closedAt: t, closeReason: c.reason, notifySeq: i.notifySeq + (i.alert === 'alerting' ? 1 : 0), updateSeq: i.updateSeq + 1 })
+    }
     for (const id of ev.recheck) {
       const r = this.rows.get(id)!
       this.rows.set(id, { ...r, nextDueAt: new Date(t).toISOString(), backoff: 0 })
