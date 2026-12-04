@@ -476,12 +476,39 @@ describe('deploy/windows/postgres: drishti_auth made by the superuser, migrator 
     const c = read('check.sql')
     for (const k of ['pg_constraint', 'pg_attrdef', 'pg_policy']) expect(c).toMatch(new RegExp(`d\\.classid = 'pg_catalog\\.${k}'::pg_catalog\\.regclass`))
     expect(c).toMatch(/c\.relkind IN \('i', 'I'\) AND n\.nspname = 'auth'/)
-    expect(c).toMatch(/WHERE d\.refclassid = 'pg_catalog\.pg_proc'::pg_catalog\.regclass AND pn\.nspname <> 'pg_catalog'/)
+    expect(c).toMatch(/FROM auth_call x JOIN pg_catalog\.pg_proc p ON p\.oid = x\.fn JOIN pg_catalog\.pg_namespace pn ON pn\.oid = p\.pronamespace\n\s*WHERE pn\.nspname <> 'pg_catalog'\)/)
   })
   it('role postgres: bootstrap.sql makes it NOLOGIN with no attribute when absent; check 76', () => {
     expect(code('bootstrap.sql')).toMatch(/CREATE ROLE postgres NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'\n\s*WHERE NOT EXISTS \(SELECT 1 FROM pg_catalog\.pg_roles WHERE rolname = 'postgres'\) \\gexec/)
     const c = read('check.sql')
     expect(c).toMatch(/SELECT 76, '/)
     expect(c).toMatch(/WHEN \(SELECT x\.rolsuper FROM r x WHERE x\.rolname = 'postgres'\) THEN 'ok'/)
+  })
+})
+
+// Security re-review 4 (R4-N1, R4-N2): proved on the throwaway cluster (docs/drishti/winpg-proof.md section 19).
+describe('deploy/windows/postgres: Auth role settings reset, check 74 through operators and domains (security re-review 4)', () => {
+  const read = (f: string) => readFileSync(path.join(ROOT, 'deploy', 'windows', 'postgres', f), 'utf8').replace(/\r\n/g, '\n')
+  const code = (f: string) => read(f).replace(/--[^\n]*/g, ' ')
+  it('R4-N1: bootstrap.sql resets every per-role setting of the three Auth roles, after the guard and before setting its own', () => {
+    const b = code('bootstrap.sql')
+    for (const r of ['drishti_auth_owner', 'drishti_auth_migrator', 'drishti_auth']) expect(b).toMatch(new RegExp(`ALTER ROLE ${r} RESET ALL;`))
+    expect(b).toMatch(/format\('ALTER ROLE %I IN DATABASE %I RESET ALL', u\.rolname, b\.datname\)/)
+    expect(b.indexOf('drishti_reader_taken')).toBeLessThan(b.indexOf('ALTER ROLE drishti_auth RESET ALL'))
+    expect(b.indexOf('ALTER ROLE drishti_auth RESET ALL')).toBeLessThan(b.indexOf('ALTER ROLE drishti_auth SET search_path = auth'))
+  })
+  it('R4-N1: check 77 fails on any setting of the three roles but bootstrap.sql role-wide ones', () => {
+    const c = read('check.sql')
+    expect(c).toMatch(/SELECT 77, '/)
+    expect(c).toMatch(/WHEN 'drishti_auth' THEN ARRAY\['idle_in_transaction_session_timeout=60000', 'search_path=auth'\]/)
+    expect(c).toMatch(/WHEN 'drishti_auth_migrator' THEN ARRAY\['role=drishti_auth_owner', 'search_path=auth'\] END, false\)\)/)
+  })
+  it('R4-N2: check 74 follows operators to their function and covers the domains Auth columns use; no repeated label', () => {
+    const c = read('check.sql')
+    expect(c).toMatch(/^WITH RECURSIVE$/m)
+    expect(c).toMatch(/auth_dom \(oid\) AS \(/)
+    expect(c).toMatch(/op\.oprcode::pg_catalog\.oid/)
+    expect(c).toMatch(/k\.contypid IN \(SELECT oid FROM pg_temp\.drishti_auth_dom\)/)
+    expect(c).not.toMatch(/THEN 'constraint ' WHEN/)
   })
 })

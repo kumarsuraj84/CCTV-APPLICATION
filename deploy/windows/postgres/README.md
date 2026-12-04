@@ -57,7 +57,11 @@ one, treat every superuser session since its creation as exposed.
    **An install made before re-review 3** (the owner made `drishti_auth` and holds ADMIN on it): `bootstrap.sql` refuses and prints
    the step. As the superuser, `REVOKE drishti_auth FROM ckdrishti_owner CASCADE;` (CASCADE also removes every grant the owner made
    of it, such as one to `anon`), then `bootstrap.sql` again, `\password drishti_auth` (put the new password in `auth.env`) and
-   `auth-ownership.sql` (step 4). Checks 23 and 73 fail until then.
+   `auth-ownership.sql` (step 4). Checks 23 and 73 fail until then. `bootstrap.sql` also removes every per-role setting the owner
+   may have given `drishti_auth` (and those of `drishti_auth_migrator` and `drishti_auth_owner`), role-wide and per database, and
+   sets its own again (security re-review 4, R4-N1: a setting such as `search_path = public, ...` would run the owner's functions
+   inside Auth's sessions). By hand that is `ALTER ROLE <role> RESET ALL;` and `ALTER ROLE <role> IN DATABASE <db> RESET ALL;`
+   for each of the three roles. Check 77 fails on any other setting.
 2. **Owner**: `psql -h <host> -p <port> -U ckdrishti_owner -d ckdrishti -f bootstrap-owner.sql`, then `\password authenticator`.
    It refuses when `drishti_auth` or schema `auth` is missing (step 1 first).
 3. **Supabase Auth's migrations**, with the migrator's login switched on for this run only (re-review 3):
@@ -125,10 +129,12 @@ one, treat every superuser session since its creation as exposed.
    no member and no non-superuser holding ADMIN on it (R3-N1), no CREATE and no TRIGGER / REFERENCES / TRUNCATE anywhere and no
    table rights outside `auth` (73; 23 also fails when the owner may SET ROLE to any role), no trigger or rule on Auth's tables but
    its foreign keys' internal triggers and the owner's `drishti_users_role_check`, and no constraint, column default, index
-   expression or policy on them that calls a function outside `pg_catalog` (74), exactly the four functions
+   expression or policy on them, nor any constraint of a domain their columns use, that reaches a function outside `pg_catalog`,
+   directly or through an operator (74; operators and domains since re-review 4, R4-N2), exactly the four functions
    `auth.email/jwt/role/uid` with the bodies of Supabase Auth v2.197.0 (md5 of the body without carriage returns, pinned in
    check.sql; "Upgrading Supabase Auth" below) (75), and the role `postgres` a superuser or NOLOGIN with no attribute, no
-   membership and no member (76).
+   membership and no member (76), and no per-role setting of `drishti_auth`, the migrator or `drishti_auth_owner` but
+   `bootstrap.sql`'s role-wide ones (77, R4-N1).
    The role `postgres` does not clash with the application: since P2 (migration 20261021000066) no migration names `postgres`, and
    `public.db_owner_role()` returns the owner of `public.organizations` (`ckdrishti_owner`), never `postgres`. On the usual Windows
    install `postgres` is the DBA's superuser and `bootstrap.sql` leaves it alone; never make it a non-superuser that can log in
@@ -262,7 +268,7 @@ production database:
 ## What is still open
 
 - Security review 1 (`.superpowers/sdd/drishti2/dwsec-review.md`) found SEC-1 to SEC-9; the SQL side is fixed (winpg-proof section
-  15); re-reviews 1 to 3 found R1-N1 to R1-N3, R2-N1 to R2-N3 and R3-N1, fixed on the SQL side (sections 16 to 18). The script side
+  15); re-reviews 1 to 4 found R1-N1 to R1-N3, R2-N1 to R2-N3, R3-N1, R4-N1 and R4-N2, fixed on the SQL side (sections 16 to 19). The script side
   (TLS in every connection string, PGOPTIONS in the scripts, the backup run no longer written by the backup login; `auth migrate`
   as the migrator with its login switched on for the run and off afterwards even on failure, then `auth-ownership.sql` as a
   superuser, and `auth.env` with `drishti_auth` only; the runbook's `\password drishti_auth` now the superuser's step 1, the

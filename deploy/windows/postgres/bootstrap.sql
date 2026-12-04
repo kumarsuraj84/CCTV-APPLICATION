@@ -102,8 +102,20 @@ SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken \gset
 \echo 'Refused: a role this file makes exists and a non-superuser administers it (it made it, or was given ADMIN):' :drishti_reader_admins
 \echo 'An install made before security re-review 3 (drishti_auth made by the owner in bootstrap-owner.sql): as the superuser, first look at the members of drishti_auth (check.sql 73), then'
 \echo '  REVOKE drishti_auth FROM ckdrishti_owner CASCADE;   (removes the owner''s ADMIN and every grant of drishti_auth it made) and run this file again.'
+\echo '  This file then also removes every per-role setting of drishti_auth, drishti_auth_migrator and drishti_auth_owner (security re-review 4,'
+\echo '  R4-N1: ALTER ROLE ... RESET ALL and ALTER ROLE ... IN DATABASE <db> RESET ALL, for every database) and sets its own again; check.sql 77.'
 DO $$ BEGIN RAISE EXCEPTION 'a role of bootstrap.sql (drishti_backup_reader, the backup login, drishti_auth_owner, drishti_auth_migrator or drishti_auth) is administered by a non-superuser: see above; nothing was changed'; END $$;
 \endif
+-- Security re-review 4, R4-N1: on an install made before re-review 3 the owner administered drishti_auth and could give it settings
+-- (ALTER ROLE drishti_auth [IN DATABASE ...] SET search_path = public, ...: the owner's functions would then run inside Auth's
+-- sessions, with BYPASSRLS). Every per-role setting of the three Auth roles is removed, in every database, and this file's own are
+-- set again below (check.sql 77). Safe to repeat.
+ALTER ROLE drishti_auth_owner RESET ALL;
+ALTER ROLE drishti_auth_migrator RESET ALL;
+ALTER ROLE drishti_auth RESET ALL;
+SELECT pg_catalog.format('ALTER ROLE %I IN DATABASE %I RESET ALL', u.rolname, b.datname)
+  FROM pg_catalog.pg_db_role_setting s JOIN pg_catalog.pg_roles u ON u.oid = s.setrole JOIN pg_catalog.pg_database b ON b.oid = s.setdatabase
+ WHERE u.rolname IN ('drishti_auth', 'drishti_auth_migrator', 'drishti_auth_owner') \gexec
 ALTER ROLE drishti_auth_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 -- LOGIN or not is left as it is (NOLOGIN when made; the DBA switches it on only for a migrate).
 ALTER ROLE drishti_auth_migrator NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
