@@ -71,7 +71,22 @@ domain-joined).
 
 1. A new PostgreSQL instance, version **16 or later** (17 preferred, matching the proof), on 10.0.0.205: its own Windows service,
    data folder and port (for example 5433), UTF-8, time zone Asia/Kolkata, with the contrib extensions `pgcrypto` and `btree_gist`.
-2. Network: accepts connections from 10.0.1.98 only (`pg_hba.conf`, `scram-sha-256`), and the Windows firewall rule for that port.
+2. Network, with TLS (security review 1, SEC-3: NVR passwords and the sign-in traffic cross the routed network between the two
+   servers, and the password-based login protects only the login itself):
+   - a server certificate for this instance whose name is the name or address the app server connects to (10.0.0.205 or its DNS
+     name), from CityKart's own certificate authority if there is one (we need that CA's certificate, not its key), and in
+     `postgresql.conf`: `ssl = on`, `ssl_cert_file` / `ssl_key_file` (the key readable by the service account only),
+     `ssl_min_protocol_version = TLSv1.2` or higher;
+   - `pg_hba.conf`: the app server only, over TLS only:
+     `hostssl ckdrishti ckdrishti_owner,authenticator,drishti_auth,ckdrishti_backup 10.0.1.98/32 scram-sha-256`, and NO `host`
+     (non-TLS) line that lets 10.0.1.98 or any other address reach `ckdrishti`; `host` lines on the loopback address
+     (127.0.0.1/32, ::1/128) are allowed for the DBA's own work on the server;
+   - superuser logins only from the server itself (`host all postgres 127.0.0.1/32 scram-sha-256`), with a long random password
+     (security review 1, SEC-2: a stolen password verifier must not be crackable);
+   - the Windows firewall rule for that port, from 10.0.1.98 only.
+   check.sql (item 4) FAILs when `ssl` is off (check 60) or when a `pg_hba.conf` line for this database and a Drishti role is
+   not `hostssl` (or loopback `host`), or uses `trust`, `password`, `md5` or `ident` (check 61). The Drishti
+   services connect with `sslmode=verify-full` and the CA certificate.
 3. Logging. NVR passwords reach the database as function arguments, through the data API as bind parameters, which PostgreSQL writes
    into its log with slow, sampled or failing statements. In `postgresql.conf` of this instance, and with NO per-role or per-database
    override (`ALTER ROLE ... SET` / `ALTER DATABASE ... SET`, table `pg_db_role_setting`) for the database `ckdrishti` or any Drishti
@@ -88,6 +103,11 @@ domain-joined).
      included, whatever the parameter lengths above).
    The read-only `deploy/windows/postgres/check.sql` (item 4) checks all of these, overrides included (checks 11 to 19), not only the
    values of the session that runs it.
+3b. No event triggers in the database `ckdrishti` (security review 1, SEC-4): an event trigger runs its code with the rights of
+   the superuser who fires it (a login trigger, PostgreSQL 17+, at every superuser connection). Drishti needs none. Every superuser
+   step of the install, the checks, a key rotation and a restore runs with `$env:PGOPTIONS='-c event_triggers=off'` (PostgreSQL
+   17+; `deploy/windows/postgres/README.md`); `bootstrap.sql`, `vault.sql` and `backup-login.sql` refuse to run
+   without it, and check.sql stops (FAIL 1 and 2) when the database has any event trigger or the setting is not off.
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md
    section 8): it creates `ckdrishti_owner` and the database `ckdrishti` in this instance. If `ckdrishti` was already made in the
    SHARED instance, it is not used for Drishti. The whole install order (bootstrap, Supabase Auth, the migrations with
@@ -95,4 +115,14 @@ domain-joined).
 5. The Vault key file (64 hex characters), readable only by this instance's service account, and an encrypted copy kept apart
    from the database backups.
 6. Backups of this instance (who, how often, where on the NAS) and the restore owner (restores need a superuser).
-7. Tell us: the port, the PostgreSQL version, the key file path. Passwords are set with `password` and never sent by chat.
+7. Tell us: the port, the PostgreSQL version, the key file path, and the CA certificate (or the server certificate) the app server checks. Passwords are set with `password` and never sent by chat.
+8. Who can still read NVR passwords (security review 1, SEC-9; the full text is in `deploy/windows/postgres/README.md`, "Who can
+   read NVR passwords"):
+   - the application owner login `ckdrishti_owner` and the Drishti services, by design (the Vault decrypts for them; they never
+     get the root key);
+   - a DBA with a superuser login (can read the key and change any function);
+   - a Windows administrator of 10.0.0.205 (the key file, the data folder, the PostgreSQL programs and `pgcrypto.dll`, the
+     service's memory, any log);
+   - whoever holds a database backup AND a copy of the key file. The backup login alone reads ciphertext only, and no password
+     verifier (it is not a member of `pg_read_all_data`: `backup-login.sql`).
+   Keep the superuser and administrator accounts few, and the key-file copy apart from the dumps.

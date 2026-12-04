@@ -382,9 +382,10 @@ check.sql `RESULT: every check passed` (one warn, `log_min_error_statement`), pr
   level is now part of check 50.
 - **The rule, tested.** Outside the bodies of the three temporary functions, check.sql references only `pg_catalog.*` and `pg_temp.*`
   relations and functions (application object names appear only inside string literals, for `to_regclass` / `to_regprocedure`).
-  `tests/unit/migration-runner.test.ts` reads the script and fails on any other qualified relation or function, on any reference to
-  the `vault`, `public`, `supabase_migrations`, `auth` or `extensions` schemas outside the bodies, and when `SET LOCAL search_path =
-  pg_catalog, pg_temp` is not the first statement after `BEGIN`.
+  `tests/unit/migration-runner.test.ts` reads the script and fails on any other qualified name and when `SET LOCAL search_path =
+  pg_catalog, pg_temp` is not the first statement after `BEGIN`. Security review 1 (SEC-5) showed the first version of that test
+  could be evaded; it now uses the reviewer's scanner (section 15). The test catches the usual forms; check.sql's runtime guards (the
+  owner and attribute checks before each call, the owner-owned definers) are the real defence.
 - **Event triggers.** Before its first DDL statement, check.sql stops (a FAIL line, `NOT READY`, exit code 3) when an enabled event
   trigger runs a function that a non-superuser owns: such a trigger would fire on the script's own `CREATE TEMP` / `ALTER FUNCTION` with
   the superuser's rights.
@@ -410,3 +411,76 @@ afterwards). Exactly what was observed:
 
 Not proved: other kinds of owner-made objects than these, and nothing on a CityKart server. The script remains DRAFT until the
 security review (section 8).
+
+## 15. Security review 1 (2026-12-04): the SQL side of SEC-1 to SEC-9
+
+The review: `.superpowers/sdd/drishti2/dwsec-review.md` ("Security review 1"). The script side (`backup.ps1`, `restore.ps1`,
+`update.ps1`, the services, the runbook) is DW-2's and is not in this section.
+
+- **SEC-1 (Critical), schema `extensions`.** `bootstrap.sql` A3 creates it without `AUTHORIZATION`: the superuser owns the schema and
+  both extensions. `vault.sql` version 4 takes the schema back on an older install (`ALTER SCHEMA extensions OWNER TO CURRENT_USER`),
+  revokes everything from PUBLIC and the owner, grants USAGE to PUBLIC, and refuses to continue when a function in it belongs to no
+  extension or pgcrypto is not a superuser's. `bootstrap-owner.sql` no longer grants on it. Every key-holder function already had
+  `search_path = ''` and schema-qualified pgcrypto calls (operators then resolve in `pg_catalog` only). check.sql: 24 (owner a
+  superuser, nobody else CREATE), 25 (every function and operator in `extensions` an extension's and a superuser's; the five pgcrypto
+  names pgcrypto's; both extensions a superuser's), 29 (CREATE on `vault`: the key holder only); while 24 or 25 fails the Vault is
+  not called (38). The migrations need no CREATE in `extensions`: all 69 applied as the owner (below).
+- **SEC-2, the backup login.** `backup-login.sql`: no `pg_read_all_data`; SELECT through the NOLOGIN role `drishti_backup_reader`
+  (tables and sequences of `public`, `auth`, `supabase_migrations`, the table `vault.secrets`), default privileges for later tables, no
+  write, no `housekeeping_runs` grant; an existing login loses every other membership and direct grant. Migration
+  `20261021000069_sec2_backup_reader` lets `privilege_violations()` accept that role's SELECT on the "read by the database and the
+  service key only" tables (and reports anything else it gets); on the dev stack, where the role does not exist, the function returns
+  what it returned before. check.sql 44 to 46 and 51.
+- **SEC-3, TLS.** The DBA request (deployment-citykart section 6 item 2); check.sql 60 (`ssl` on) and 61 (every `pg_hba_file_rules`
+  line for this database and a Drishti role: `hostssl`, `local` or `host` on loopback; no `trust`/`password`/`md5`/`ident`; no error).
+- **SEC-4, event triggers.** check.sql stops before any DDL on ANY row of `pg_event_trigger` (FAIL 1) and, on PostgreSQL 17+, unless
+  `event_triggers` is off for its session (FAIL 2). `bootstrap.sql` (twice: before and after `\connect`), `vault.sql` and
+  `backup-login.sql` refuse without it. README: `$env:PGOPTIONS='-c event_triggers=off'` for every superuser step.
+- **SEC-5.** The reviewer's scanner replaces the test (section 14), with a negative test for each evasion: quoted identifiers, a comma
+  join, a DO block, a second `search_path`, a `$x$`-tagged DO block, `RESET ROLE`, `\connect` and an alias named like a schema.
+- **SEC-6.** `vault._check_key(k)`: the key in use must decrypt the canary; `create_secret`, `update_secret` (when it writes a secret)
+  and `rotate_key` call it first and raise otherwise.
+- **SEC-7.** check 32 names every extra role granted to the key holder (and who granted it). The key path stays in `vault._key()`
+  (README "Who can read NVR passwords" says why that does not matter).
+- **SEC-8.** Migration `20261021000068_sec8_credential_binding`: the two credential readers refuse (and log `secret_not_bound`) when the
+  NVR's `secret_id` does not name a secret called `recorder:<that NVR's id>`, and `recorder_secret_equals` compares only that secret. No
+  session setting is involved. Dev stack: 231 of 231 recorders with a secret carry their own name.
+- **SEC-9.** README "Who can read NVR passwords", copied into the DBA request (item 8).
+
+Proof on the throwaway PostgreSQL 17 cluster (127.0.0.1:55440; `ssl = on` with a self-signed certificate made for this test; one
+extra `hostssl` line). Exactly what was observed:
+
+1. **Clean install** of a new database `ckdrishti_sec`: `bootstrap.sql` without `PGOPTIONS` refused ("event triggers are on for this
+   superuser session", exit 3); with it, exit 0. `bootstrap-owner.sql` as the owner; schema `auth` copied from the earlier template
+   with `pg_dump -n auth` (in place of Supabase Auth's first start, which is not re-run here); `bootstrap-owner-after-auth.sql`; the
+   runner as `ckdrishti_owner`: 68 migrations, then 0069: "level 20261021000069". `backup-login.sql`; check.sql: `RESULT: every check
+   passed`, one warn (`log_min_error_statement`), 24/25/29/37/44/45/46/51/60/61 ok, this session on TLS 1.3, privilege_violations()
+   0 rows.
+2. **SEC-1 attack**, as `ckdrishti_owner` (not a superuser): `ALTER SCHEMA extensions RENAME` "must be owner of schema extensions";
+   a new `extensions.hmac` and `CREATE OR REPLACE` of pgcrypto's `hmac` "permission denied for schema extensions"; `DROP SCHEMA
+   extensions` "must be owner"; `ALTER EXTENSION pgcrypto SET SCHEMA` "must be owner of extension pgcrypto"; a function in `vault`
+   "permission denied for schema vault"; `vault._key()` "permission denied" (before and after an attempted `GRANT`); `SET ROLE
+   drishti_vault_keyholder` refused. The owner still reads `vault.decrypted_secrets` (by design).
+   Detection: a superuser granted CREATE on `extensions` to the owner and planted an owner-owned function there: check.sql 24 and 25
+   FAIL and named both, 38 FAIL "not called"; `vault.sql` refused ("holds functions that belong to no extension") after revoking the
+   owner's CREATE. After cleanup: every check passed.
+   Upgrade: a database from the old template (schema `extensions` owned by `ckdrishti_owner`, owner may create: true, Vault version 3)
+   after `vault.sql`: owned by `postgres`, owner may create: false, version 4.
+3. **SEC-2**, as `ckdrishti_backup` (with `sslmode=require`): member of `drishti_backup_reader` only; `pg_authid` and `pg_shadow`
+   "permission denied"; `INSERT INTO public.housekeeping_runs` "permission denied"; `vault._decrypt`, `vault._key` and
+   `vault.decrypted_secrets` "permission denied"; reads `vault.secrets`, `auth.users`, `public.endpoint_credentials` and the
+   migration table. The owner's planted trigger on `housekeeping_runs` (copying `pg_authid` into an owner table) never ran (0 rows);
+   check 51 FAILed while it existed. `pg_dump -Fc` as the backup login: exit 0, 113 table-data entries (`vault.secrets`, `auth.users`,
+   `endpoint_credentials` and `schema_migrations` among them).
+4. **SEC-3**: a `host` line for `ckdrishti_owner` from 10.255.255.2 and a `hostssl ... md5` line: check 61 FAIL; removed: passed.
+5. **SEC-4**, the reviewer's case (a superuser-owned `login` trigger calling an owner-replaceable function): check.sql WITHOUT
+   `PGOPTIONS`: the trigger ran as `postgres` at connect (before any line of the script, as the review said), then check.sql stopped
+   with FAIL 1 and FAIL 2. WITH `PGOPTIONS`: the trigger did not run (0 superuser rows), check.sql stopped with FAIL 1. Disabled
+   trigger: FAIL 1. `vault.sql` and `backup-login.sql` without `PGOPTIONS` refused. A non-superuser connecting with it: "permission
+   denied to set parameter". Dropped: every check passed.
+6. **SEC-6**: another valid key in the key file: `update_secret` (new value), `create_secret` and `rotate_key` all raised "the key in
+   use does not decrypt the canary secret (wrong key file?): nothing was written"; a name-only update worked. Right key back: the update
+   wrote, the value read back, 2 of 2 secrets decrypted, check 38 ok.
+
+Not proved: anything on a CityKart server; TLS with a real certificate and `verify-full` (the DBA's certificate); Supabase Auth's own
+first start against the new bootstrap (its schema was copied). The folder remains DRAFT until the re-review.
