@@ -21,7 +21,7 @@ CREATE FUNCTION public.assets_endpoint_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
   -- The database owner's functions (agent_enrol, the archive, the purge of test organisations) may.
-  IF current_user IN ('postgres', 'supabase_admin') THEN RETURN NEW; END IF;
+  IF current_user IN ((SELECT pg_catalog.pg_get_userbyid(d.datdba) FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()), 'supabase_admin') THEN RETURN NEW; END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.type::text = 'windows_pc' THEN
       RAISE EXCEPTION 'a Windows PC with the agent is added by enrolment (Endpoints page), not here' USING ERRCODE = 'DR053';

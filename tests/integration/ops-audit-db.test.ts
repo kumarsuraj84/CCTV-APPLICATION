@@ -36,7 +36,7 @@ const highestMigration = () =>
 type Health = {
   db_time: string
   migration: { level: string | null; applied: number }
-  vault: { ok: boolean }
+  vault: { ok: boolean; implementation?: string; version?: string | null }
   housekeeping: { task: string; last_run_at: string; removed: number; db_role: string }[]
 }
 
@@ -129,7 +129,10 @@ describe('P5.4 audit append-only, housekeeping record, ops health (migration 004
     expect(Math.abs(Date.parse(health.db_time) - Date.now())).toBeLessThan(60_000)
     expect(health.migration.level).toBe(highestMigration())
     expect(health.migration.applied).toBeGreaterThanOrEqual(41)
-    expect(health.vault).toEqual({ ok: true })
+    // DW-1 (migration 0066): which Vault is in use: Supabase's extension here, the pgcrypto replacement on a plain PostgreSQL server.
+    expect(health.vault.ok).toBe(true)
+    expect(['supabase_vault', 'drishti_pgcrypto']).toContain(health.vault.implementation)
+    expect(health.vault.version).toMatch(/^\d[\d.]*$/)
     // Nothing secret in the answer: no secret value, no key, only the canary's verdict.
     expect(JSON.stringify(health)).not.toMatch(/canary-v1|decrypted/i)
   })

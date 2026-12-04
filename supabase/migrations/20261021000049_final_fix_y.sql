@@ -129,7 +129,7 @@ BEGIN
   IF p_enforced IS NULL THEN RAISE EXCEPTION 'on or off?' USING ERRCODE = '22023'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.organizations o WHERE o.id = p_org) THEN RAISE EXCEPTION 'organisation not found' USING ERRCODE = 'P0002'; END IF;
   IF p_actor IS NULL THEN
-    IF public.service_caller_role() NOT IN ('service_role', 'postgres', 'supabase_admin') THEN
+    IF public.service_caller_role() NOT IN ('service_role', public.db_owner_role(), 'supabase_admin') THEN
       RAISE EXCEPTION 'only a super administrator may change the two-step sign-in requirement' USING ERRCODE = '42501';
     END IF;
   ELSIF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = p_actor AND p.org_id = p_org AND p.is_active AND NOT p.must_reset_password
@@ -358,7 +358,7 @@ DECLARE
   v_role public.user_role;
 BEGIN
   IF p_actor IS NULL THEN
-    IF public.service_caller_role() IN ('service_role', 'postgres', 'supabase_admin') THEN RETURN; END IF;
+    IF public.service_caller_role() IN ('service_role', public.db_owner_role(), 'supabase_admin') THEN RETURN; END IF;
     RAISE EXCEPTION 'an acting person is required to change the inventory' USING ERRCODE = '42501';
   END IF;
   SELECT p.role INTO v_role FROM public.profiles p WHERE p.id = p_actor AND p.org_id = p_org AND p.is_active AND NOT p.must_reset_password;

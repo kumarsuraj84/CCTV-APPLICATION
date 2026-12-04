@@ -2,7 +2,18 @@
 -- Rollback: supabase/rollback/20261021000002_inventory_access_rollback.sql
 BEGIN;
 
-CREATE EXTENSION IF NOT EXISTS supabase_vault CASCADE;
+-- DW-1 (P1, docs/drishti/winpg-proof.md): Supabase's Vault extension where the server has it. On a plain PostgreSQL server without it,
+-- the database administrator makes the vault schema first (deploy/windows/postgres/vault.sql: same objects and signatures).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'vault') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'supabase_vault') THEN
+      RAISE EXCEPTION 'no Vault: this server has neither the supabase_vault extension nor the vault schema of deploy/windows/postgres/vault.sql (the database administrator runs bootstrap.sql first)';
+    END IF;
+    CREATE EXTENSION IF NOT EXISTS supabase_vault CASCADE;
+  END IF;
+END
+$$;
 
 CREATE TYPE public.device_type AS ENUM ('nvr', 'server', 'attendance', 'footfall', 'other');
 

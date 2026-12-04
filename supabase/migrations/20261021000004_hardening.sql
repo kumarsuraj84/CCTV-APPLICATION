@@ -4,11 +4,26 @@ BEGIN;
 
 -- New tables, sequences and functions created by this role in `public` no longer start open to anon and authenticated.
 -- Every migration must grant explicitly (SELECT to authenticated where people may read, everything to service_role).
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated;
--- Functions are executable by PUBLIC by default; close that too (global default for this role).
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+-- DW-1 (P2): the database owner, the role that applies these migrations ("postgres" on Supabase; the application's owner login on a
+-- plain PostgreSQL server, where "postgres" is the superuser). Used instead of the name 'postgres' in default privileges and role checks.
+-- Trigger functions that run as the caller compare with the same expression inline (no grant needed).
+CREATE OR REPLACE FUNCTION public.db_owner_role() RETURNS text
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT pg_catalog.pg_get_userbyid(d.datdba)::text FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()
+$$;
+REVOKE ALL ON FUNCTION public.db_owner_role() FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE
+  o text := public.db_owner_role();
+BEGIN
+  EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated', o);
+  EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated', o);
+  EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated', o);
+  -- Functions are executable by PUBLIC by default; close that too (global default for this role).
+  EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC', o);
+END
+$$;
 
 -- A check that fails when any public table can be written by signed-in users, is readable by anon, or when default access is open.
 CREATE OR REPLACE FUNCTION public.privilege_violations() RETURNS SETOF text
@@ -33,7 +48,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
   JOIN pg_namespace n ON n.oid = d.defaclnamespace
   CROSS JOIN LATERAL aclexplode(d.defaclacl) a
   JOIN pg_roles r ON r.oid = a.grantee
-  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = 'postgres')
+  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = public.db_owner_role())
     AND r.rolname IN ('anon', 'authenticated')
 $$;
 

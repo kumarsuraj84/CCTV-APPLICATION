@@ -45,7 +45,16 @@ BEGIN
   END IF;
 END $$;
 -- Reads no table at all (only its four functions, which are SECURITY DEFINER), so it does not bypass row-level security.
-ALTER ROLE agent_service NOLOGIN NOINHERIT NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+ALTER ROLE agent_service NOLOGIN NOINHERIT NOBYPASSRLS NOCREATEROLE;
+-- DW-1 (P3): NOCREATEDB only where it is set: PostgreSQL 16+ lets only a CREATEDB role name that attribute, and a plain server's
+-- application owner has none (the roles made above never have it).
+DO $$
+DECLARE r text;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('agent_service') AND rolcreatedb LOOP
+    EXECUTE pg_catalog.format('ALTER ROLE %I NOCREATEDB', r);
+  END LOOP;
+END $$;
 GRANT agent_service TO authenticator;
 GRANT USAGE ON SCHEMA public TO agent_service;
 
@@ -712,7 +721,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   -- E-1: the token and credential hashes are read by the database itself and the service key (diagnostics) only.
   SELECT pg_catalog.format('%s: %s may %s (the hashes are read by the database only)', x.relname, (SELECT rolname FROM r WHERE r.oid = x.grantee), x.privilege_type)
   FROM relacl x WHERE x.relname IN ('endpoint_enrolment_tokens', 'endpoint_credentials')
-    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'postgres'))
+    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', public.db_owner_role()))
   UNION ALL
   SELECT pg_catalog.format('%s (column): %s may %s (the hashes are read by the database only)', x.relname, (SELECT rolname FROM r WHERE r.oid = x.grantee), x.privilege_type)
   FROM colacl x WHERE x.relname IN ('endpoint_enrolment_tokens', 'endpoint_credentials')
@@ -795,23 +804,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   UNION ALL
   SELECT pg_catalog.format('function %s reads NVR logins: %s may execute it', x.proname, (SELECT rolname FROM r WHERE r.oid = x.grantee))
   FROM fnacl x WHERE x.proname IN ('recorder_credential_read', 'recorder_read_credential', 'recorder_secret_equals')
-    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', 'postgres'))
+    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', public.db_owner_role()))
   UNION ALL
   SELECT pg_catalog.format('function %s: SECURITY DEFINER without search_path = ''''', f.proname) FROM fn f
   WHERE f.prosecdef AND NOT coalesce('search_path=""' = ANY (f.proconfig), false)
   UNION ALL
   SELECT 'default privileges: new functions are executable by PUBLIC (no global default for postgres revokes it)'
-  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
                     AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
   UNION ALL
   SELECT 'default privileges: the global default for postgres still gives PUBLIC EXECUTE on new functions'
   FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres') AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
+  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role()) AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
   UNION ALL
   SELECT pg_catalog.format('default privileges still give %s access to new objects of kind %s', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE (SELECT rolname FROM r WHERE r.oid = a.grantee) END, d.defaclobjtype)
   FROM pg_catalog.pg_default_acl d JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
   CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
     AND (a.grantee = 0 OR a.grantee IN (SELECT oid FROM r WHERE rolname IN ('anon', 'authenticated', 'app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service')))
   UNION ALL
   SELECT pg_catalog.format('schema vault: %s has USAGE', rolname) FROM r

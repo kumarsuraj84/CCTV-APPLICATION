@@ -37,7 +37,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.organizations o WHERE o.id = p_org) THEN RAISE EXCEPTION 'organisation not found' USING ERRCODE = 'P0002'; END IF;
   IF p_actor IS NULL THEN
     -- Final clean-up (Y-R1): the service key is an API key; only the database owner (psql) may act without a person.
-    IF public.service_caller_role() NOT IN ('postgres', 'supabase_admin') THEN
+    IF public.service_caller_role() NOT IN (public.db_owner_role(), 'supabase_admin') THEN
       RAISE EXCEPTION 'only a super administrator may change the two-step sign-in requirement' USING ERRCODE = '42501';
     END IF;
   ELSIF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = p_actor AND p.org_id = p_org AND p.is_active AND NOT p.must_reset_password
@@ -80,7 +80,7 @@ DECLARE
   v_reason text := btrim(coalesce(p_reason, ''));
   r public.mfa_code_failures%ROWTYPE;
 BEGIN
-  IF public.service_caller_role() NOT IN ('postgres', 'supabase_admin') THEN
+  IF public.service_caller_role() NOT IN (public.db_owner_role(), 'supabase_admin') THEN
     RAISE EXCEPTION 'only the database owner clears a code step this way' USING ERRCODE = '42501';
   END IF;
   IF length(v_reason) < 10 OR length(v_reason) > 500 THEN RAISE EXCEPTION 'a reason of 10 to 500 characters is needed (who, why, ticket)' USING ERRCODE = '22023'; END IF;
@@ -123,7 +123,7 @@ LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   v_parent_archived boolean;
 BEGIN
-  IF current_user IN ('postgres', 'supabase_admin') THEN RETURN NEW; END IF;
+  IF current_user IN ((SELECT pg_catalog.pg_get_userbyid(d.datdba) FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()), 'supabase_admin') THEN RETURN NEW; END IF;
   IF TG_OP = 'UPDATE' THEN
     IF NEW.org_id IS DISTINCT FROM OLD.org_id THEN
       RAISE EXCEPTION 'an inventory item never moves to another organisation' USING ERRCODE = '42501';
@@ -376,23 +376,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   UNION ALL
   SELECT pg_catalog.format('function %s reads NVR logins: %s may execute it', x.proname, (SELECT rolname FROM r WHERE r.oid = x.grantee))
   FROM fnacl x WHERE x.proname IN ('recorder_credential_read', 'recorder_read_credential', 'recorder_secret_equals')
-    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', 'postgres'))
+    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', public.db_owner_role()))
   UNION ALL
   SELECT pg_catalog.format('function %s: SECURITY DEFINER without search_path = ''''', f.proname) FROM fn f
   WHERE f.prosecdef AND NOT coalesce('search_path=""' = ANY (f.proconfig), false)
   UNION ALL
   SELECT 'default privileges: new functions are executable by PUBLIC (no global default for postgres revokes it)'
-  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
                     AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
   UNION ALL
   SELECT 'default privileges: the global default for postgres still gives PUBLIC EXECUTE on new functions'
   FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres') AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
+  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role()) AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
   UNION ALL
   SELECT pg_catalog.format('default privileges still give %s access to new objects of kind %s', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE (SELECT rolname FROM r WHERE r.oid = a.grantee) END, d.defaclobjtype)
   FROM pg_catalog.pg_default_acl d JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
   CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
     AND (a.grantee = 0 OR a.grantee IN (SELECT oid FROM r WHERE rolname IN ('anon', 'authenticated', 'app_web', 'media_service', 'monitor_worker', 'video_gateway')))
   UNION ALL
   SELECT pg_catalog.format('schema vault: %s has USAGE', rolname) FROM r

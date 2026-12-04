@@ -37,10 +37,19 @@ BEGIN
 END $$;
 -- The three server roles read across the organisations they serve (as the service role does today); every query in their code is
 -- org-scoped explicitly. The gateway reads no table at all, so it does not bypass row-level security.
-ALTER ROLE app_web NOLOGIN NOINHERIT BYPASSRLS NOCREATEDB NOCREATEROLE;
-ALTER ROLE media_service NOLOGIN NOINHERIT BYPASSRLS NOCREATEDB NOCREATEROLE;
-ALTER ROLE monitor_worker NOLOGIN NOINHERIT BYPASSRLS NOCREATEDB NOCREATEROLE;
-ALTER ROLE video_gateway NOLOGIN NOINHERIT NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+ALTER ROLE app_web NOLOGIN NOINHERIT BYPASSRLS NOCREATEROLE;
+ALTER ROLE media_service NOLOGIN NOINHERIT BYPASSRLS NOCREATEROLE;
+ALTER ROLE monitor_worker NOLOGIN NOINHERIT BYPASSRLS NOCREATEROLE;
+ALTER ROLE video_gateway NOLOGIN NOINHERIT NOBYPASSRLS NOCREATEROLE;
+-- DW-1 (P3): NOCREATEDB only where it is set: PostgreSQL 16+ lets only a CREATEDB role name that attribute, and a plain server's
+-- application owner has none (the roles made above never have it).
+DO $$
+DECLARE r text;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('app_web', 'media_service', 'monitor_worker', 'video_gateway') AND rolcreatedb LOOP
+    EXECUTE pg_catalog.format('ALTER ROLE %I NOCREATEDB', r);
+  END LOOP;
+END $$;
 -- No role settings of their own: like the service role, they keep the authenticator's statement and lock timeouts.
 GRANT app_web, media_service, monitor_worker, video_gateway TO authenticator;
 
@@ -48,7 +57,7 @@ GRANT USAGE ON SCHEMA public TO app_web, media_service, monitor_worker, video_ga
 
 -- Closed defaults stay closed: nothing new is executable by PUBLIC (the global default of the migration owner), and no default
 -- privilege reaches the new roles (each object in this file and later ones grants them explicitly).
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+DO $$ BEGIN EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC', public.db_owner_role()); END $$;
 
 -- ── 2. Security settings (per organisation) ──────────────────────────────────
 -- Written only by the database owner (psql, a migration) — never through the API, not even by the service role, so a process that
@@ -111,10 +120,10 @@ REVOKE ALL ON FUNCTION public.service_caller_role() FROM PUBLIC, anon, authentic
 
 -- Which role may read NVR logins for which purpose (D-14). The service role: any purpose (break-glass), subject to the per-org lock.
 CREATE FUNCTION public.credential_purpose_allowed(p_role text, p_purpose text) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT CASE p_role
     WHEN 'service_role' THEN p_purpose IN ('monitoring', 'discovery', 'connection_test', 'live', 'playback', 'vod', 'export', 'unspecified')
-    WHEN 'postgres' THEN p_purpose IN ('monitoring', 'discovery', 'connection_test', 'live', 'playback', 'vod', 'export', 'unspecified')
+    WHEN public.db_owner_role() THEN p_purpose IN ('monitoring', 'discovery', 'connection_test', 'live', 'playback', 'vod', 'export', 'unspecified')
     WHEN 'monitor_worker' THEN p_purpose IN ('monitoring')
     WHEN 'media_service' THEN p_purpose IN ('live', 'playback', 'vod', 'export', 'discovery', 'connection_test')
     ELSE false END
@@ -770,23 +779,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   UNION ALL
   SELECT pg_catalog.format('function %s reads NVR logins: %s may execute it', x.proname, (SELECT rolname FROM r WHERE r.oid = x.grantee))
   FROM fnacl x WHERE x.proname IN ('recorder_credential_read', 'recorder_read_credential', 'recorder_secret_equals')
-    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', 'postgres'))
+    AND x.grantee NOT IN (SELECT oid FROM r WHERE rolname IN ('service_role', 'media_service', 'monitor_worker', public.db_owner_role()))
   UNION ALL
   SELECT pg_catalog.format('function %s: SECURITY DEFINER without search_path = ''''', f.proname) FROM fn f
   WHERE f.prosecdef AND NOT coalesce('search_path=""' = ANY (f.proconfig), false)
   UNION ALL
   SELECT 'default privileges: new functions are executable by PUBLIC (no global default for postgres revokes it)'
-  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
                     AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
   UNION ALL
   SELECT 'default privileges: the global default for postgres still gives PUBLIC EXECUTE on new functions'
   FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres') AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
+  WHERE d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role()) AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f' AND a.grantee = 0
   UNION ALL
   SELECT pg_catalog.format('default privileges still give %s access to new objects of kind %s', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE (SELECT rolname FROM r WHERE r.oid = a.grantee) END, d.defaclobjtype)
   FROM pg_catalog.pg_default_acl d JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
   CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = 'postgres')
+  WHERE n.nspname = 'public' AND d.defaclrole = (SELECT oid FROM r WHERE rolname = public.db_owner_role())
     AND (a.grantee = 0 OR a.grantee IN (SELECT oid FROM r WHERE rolname IN ('anon', 'authenticated', 'app_web', 'media_service', 'monitor_worker', 'video_gateway')))
   UNION ALL
   SELECT pg_catalog.format('schema vault: %s has USAGE', rolname) FROM r
@@ -808,7 +817,7 @@ BEGIN
     EXECUTE 'CREATE FUNCTION public.zz_privilege_probe_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$';
     EXECUTE 'CREATE FUNCTION public.zz_privilege_probe_public() RETURNS integer LANGUAGE sql SET search_path = '''' AS $f$ SELECT 1 $f$';
     EXECUTE 'GRANT EXECUTE ON FUNCTION public.zz_privilege_probe_public() TO PUBLIC';
-    EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO PUBLIC';
+    EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT EXECUTE ON FUNCTIONS TO PUBLIC', public.db_owner_role());
     SELECT pg_catalog.array_agg(v ORDER BY v) INTO v_seen FROM public.privilege_violations() AS v
     WHERE v LIKE '%zz_privilege_probe%' OR v LIKE 'default privileges%';
     RAISE EXCEPTION 'undo the probe' USING ERRCODE = 'P0001';
