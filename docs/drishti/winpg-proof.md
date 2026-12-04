@@ -484,3 +484,49 @@ extra `hostssl` line). Exactly what was observed:
 
 Not proved: anything on a CityKart server; TLS with a real certificate and `verify-full` (the DBA's certificate); Supabase Auth's own
 first start against the new bootstrap (its schema was copied). The folder remains DRAFT until the re-review.
+
+## 16. Security re-review 1 (2026-12-04): R1-N1 to R1-N3
+
+The re-review: `.superpowers/sdd/drishti2/dwsec-review.md` ("Security re-review 1").
+
+- **R1-N1 (Critical), temporary types.** With `search_path = ''` PostgreSQL still searches the caller's temporary schema FIRST for
+  type and relation names. `vault.sql` version 5 gives every function (the dynamic `_key()` of `rotate_key` included)
+  `SET search_path = pg_catalog, pg_temp`: pg_temp named explicitly and last. Audit of every function owned by a role other than
+  `ckdrishti_owner` on a fully migrated plain database: the 11 key-holder functions (now all set), and Supabase Auth's 4 invoker
+  functions `auth.email/jwt/role/uid` (owner `drishti_auth`, not SECURITY DEFINER: they run with the caller's own rights, so a
+  caller's temporary type only affects the caller). bootstrap*.sql and backup-login.sql define no function; no migration gives a
+  function to another owner. check.sql: 35 requires the setting on every vault function (and the Vault is not called otherwise), new
+  26 FAILs on any SECURITY DEFINER function of a role other than the owner (outside pg_catalog and the extensions) whose search_path
+  does not end with pg_temp, new 27 FAILs when a role other than the owner (and superusers) has TEMP on the database. The README
+  sentence on the owner and the root key is corrected. A unit test checks every function of vault.sql.
+- **R1-N2.** The take-back revokes everything on `extensions` from every grantee in its ACL (PUBLIC, the owner and any other), then
+  gives USAGE to PUBLIC.
+- **R1-N3.** `bootstrap.sql` A2b makes `drishti_backup_reader` as the superuser and refuses one that a non-superuser administers;
+  `backup-login.sql` refuses such a reader before changing anything (and needs level 20261021000071); migration
+  `20261021000071_r1n3_backup_reader_members`: `privilege_violations()` reports every member of the reader but one LOGIN role that is
+  none of the application's roles, not a superuser, not ADMIN and has no member (and all of them when there are two or more).
+- README: a forgotten `PGOPTIONS` means a login trigger has already run, and check.sql FAIL 1 is the detection; the backup login
+  reads all of Supabase Auth's data (password hashes, two-step secrets, tokens): dumps that leave the server are encrypted.
+
+Proof on the throwaway PostgreSQL 17 cluster (127.0.0.1:55440, TLS on). Exactly what was observed:
+
+1. **R1-N1**, the reviewer's attack as `ckdrishti_owner` in one session (temporary domains `bytea`, `text`, `uuid` whose CHECK calls an
+   owner function that records only who ran it and the value's length), then a read of `vault.decrypted_secrets` and a
+   `create_secret`: on Vault version 4, 41 rows captured as `drishti_vault_keyholder`, seven of them 32-byte values (keys) and two
+   64-character texts (the key file's text). After `vault.sql` version 5, the same steps: 0 rows; the read and the write still worked.
+2. **R1-N2**: an owner-made role `x_evil` with CREATE and USAGE WITH GRANT OPTION on `extensions`: check 24 FAIL; after `vault.sql` the
+   ACL was `postgres=UC/postgres =U/postgres`, `x_evil` could not create, check 24 ok.
+3. **R1-N3**: the owner made `drishti_backup_reader` itself and granted it to `anon` WITH SET. `bootstrap.sql` for a new database
+   refused ("administered by a non-superuser: ckdrishti_owner (ADMIN ...)"). After the owner dropped it, `bootstrap.sql` made it (no
+   member; the owner then got "permission denied to grant role" and "permission denied to alter role"). On a fully migrated database,
+   a reader the owner was given ADMIN on: `backup-login.sql` refused, nothing changed. `authenticated` made a member: `privilege_violations()`
+   reported it (and the backup login, two members), check 46 FAIL.
+4. **Fresh install** `ckdrishti_r2`: `bootstrap.sql`, `bootstrap-owner.sql`, schema `auth` copied from the template (in place of
+   Supabase Auth's first start), `bootstrap-owner-after-auth.sql`, the runner as the owner: 71 migrations, level 20261021000071;
+   `backup-login.sql`; check.sql `RESULT: every check passed` (one warn, `log_min_error_statement`; 26, 27, 35, 46 ok),
+   privilege_violations() 0 rows. Negative: a superuser's `SECURITY DEFINER SET search_path = ''` function: check 26 FAIL; TEMP
+   granted to `anon`: check 27 FAIL. `pg_dump -Fc` as `ckdrishti_backup` (`sslmode=require`) on that fully migrated database: exit 0,
+   113 table-data entries.
+5. Rollback dry runs of 0071 on the dev stack and on `ckdrishti_r2`: exit 0. The cluster was stopped.
+
+Not proved: anything on a CityKart server; Supabase Auth's own first start on this bootstrap.

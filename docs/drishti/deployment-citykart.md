@@ -111,7 +111,10 @@ domain-joined).
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md
    section 8): it creates `ckdrishti_owner` and the database `ckdrishti` in this instance. If `ckdrishti` was already made in the
    SHARED instance, it is not used for Drishti. The whole install order (bootstrap, Supabase Auth, the migrations with
-   `scripts/db-migrate.mjs`, then the read-only `check.sql` the superuser runs) is in `deploy/windows/postgres/README.md` (DRAFT).
+   `scripts/db-migrate.mjs`, then the read-only `check.sql` the superuser runs) is in `deploy/windows/postgres/README.md` (DRAFT). `bootstrap.sql` also makes the
+   server-wide roles `drishti_vault_keyholder` and `drishti_backup_reader` as the superuser, before the application owner can log in
+   (security re-review 1, R1-N3); if a role `drishti_backup_reader` already exists on the instance and a non-superuser administers it,
+   bootstrap.sql refuses: tell us before dropping it.
 5. The Vault key file (64 hex characters), readable only by this instance's service account, and an encrypted copy kept apart
    from the database backups.
 6. Backups of this instance (who, how often, where on the NAS) and the restore owner (restores need a superuser).
@@ -123,6 +126,8 @@ domain-joined).
    - a DBA with a superuser login (can read the key and change any function);
    - a Windows administrator of 10.0.0.205 (the key file, the data folder, the PostgreSQL programs and `pgcrypto.dll`, the
      service's memory, any log);
-   - whoever holds a database backup AND a copy of the key file. The backup login alone reads ciphertext only, and no password
-     verifier (it is not a member of `pg_read_all_data`: `backup-login.sql`).
+   - whoever holds a database backup AND a copy of the key file. The backup login alone reads NVR ciphertext only, and no password
+     verifier of a database role (it is not a member of `pg_read_all_data`: `backup-login.sql`), but it reads ALL of Supabase Auth's
+     data: the users' password hashes, two-step secrets, sessions and refresh tokens. So every dump that leaves the server is
+     encrypted, and the backup login's password file is kept like a secret.
    Keep the superuser and administrator accounts few, and the key-file copy apart from the dumps.
