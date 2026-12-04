@@ -14,6 +14,7 @@ database `ckdrishti`. Passwords are set with `\password` and never written in a 
 | `bootstrap-owner-after-auth.sql` | the application owner | the owner's rights on Supabase Auth's tables |
 | `check.sql` | the DBA, superuser | read-only check of the whole install (exit code 3 when a check fails) |
 | `vault.sql` | the DBA, superuser | also on its own: upgrade of the Vault functions (rows kept) |
+| `backup-login.sql` | the DBA, superuser | DW-2: the backup login `ckdrishti_backup` for the app server's `backup.ps1` (after step 5) |
 
 ## Install order
 
@@ -40,6 +41,11 @@ database `ckdrishti`. Passwords are set with `\password` and never written in a 
    own owner does not count once the objects exist: after a restore made by another login, set `PGUSER` to the objects' owner.
    Later updates: `update.ps1` with `MigrationMode = 'Runner'` (docs/drishti/runbooks/windows-services.md); its dry run reads the
    same plan and fails when the runner would refuse.
+5b. **DBA** (DW-2): `psql -h <host> -p <port> -U postgres -d ckdrishti -v backup=ckdrishti_backup -f backup-login.sql`, then
+   `\password ckdrishti_backup`. The login reads every table with row-level security bypassed (pg_dump), records its run in
+   `housekeeping_runs`, and nothing else: it owns nothing and cannot call the Vault's key functions, so it cannot decrypt an NVR
+   password (checked in the DW-2 rehearsal: permission denied on `vault._decrypt` and `vault._key`). Safe to repeat. The whole
+   install of both servers: `docs/drishti/runbooks/install-citykart.md`.
 6. **DBA**: `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -f check.sql` must end with
    `RESULT: every check passed`. Then PostgREST starts as `authenticator`.
 7. **The application's data**: this release supports only this fresh install. Moving a copy of the current (Supabase) database

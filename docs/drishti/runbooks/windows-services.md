@@ -1,5 +1,9 @@
 # Runbook: Drishti as Windows services (P5.4)
 
+**CityKart's servers (DW-2):** the install on 10.0.1.98 / 10.0.0.205 (Drishti's own PostgreSQL, PostgREST and Supabase Auth as two
+more services, the existing Caddy, the NAS copy) follows `install-citykart.md` (DRAFT), which uses this runbook's steps where they
+are the same.
+
 Applies to: the production server of CityKart Drishti (Windows Server 2019/2022 or Windows 10/11 Pro). Written 2026-10-23 with P5.4.
 
 **Verification status (honest).** Nothing was installed on the development computer: no service, account, firewall rule, scheduled task

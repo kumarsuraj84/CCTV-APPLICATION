@@ -96,6 +96,17 @@ Register-ScheduledTask -TaskName 'Drishti nightly backup' -Action $a -Trigger $t
 account, never in the task's arguments.) Check the next morning: a new folder, `manifest.json` with the expected counts, and the task's
 last result 0.
 
+**DW-2, a plain PostgreSQL server (CityKart, DRAFT):** the task runs under a NAMED account (it must reach the NAS; SYSTEM reaches it
+as the computer account) and passes `-CopyToNas -ApplyRetention`. `backup.ps1` connects as the backup login `ckdrishti_backup`
+(`deploy/windows/postgres/backup-login.sql`: reads everything, cannot decrypt an NVR password), its password from
+`Database.PassFile` (a libpq password file in the locked configuration folder) when the variable named by `Database.PasswordEnv` is
+not set. `-CopyToNas` copies the new backup folder to `Nas.Path` with robocopy (never through a link), checks the dump's SHA-256 ON
+the NAS against the manifest, and with `-ApplyRetention` keeps `Nas.Days` / `Nas.KeepAtLeast` there (90 / 14 for CityKart); the NAS
+path may not be, contain or lie inside the key folder or the local backup folder. A restore there runs as a superuser for that run
+only (`Database.RestoreUser` / `RestorePasswordEnv`, or `-DbUser` / `-DbPasswordEnv`), gives the new database its rights (PUBLIC may
+not connect; CONNECT for the API logins and the backup login), then runs the release's runner (its plan; `-ApplyMigrations` applies)
+and `check.sql`, whose failure fails the restore. Commands: `install-citykart.md` steps A11 and section 5.
+
 Fix round 3: each good backup of the live database is recorded (`housekeeping_runs` task `backup`, written by backup.ps1 as the
 database owner; a test run writes `backup:test`, which never counts). The Health page's "Last backup" check fails in production when
 the last good one is older than 26 hours (final review C-I11): the nightly task has stopped working. An existing `KeyBackupDir` is
