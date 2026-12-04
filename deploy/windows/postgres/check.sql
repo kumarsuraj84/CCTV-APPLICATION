@@ -4,7 +4,7 @@
 --   psql -h <db host> -p <port> -U <superuser> -d ckdrishti -v owner=ckdrishti_owner -f check.sql
 --
 -- Run it as a superuser, connected to the application database, after step 5 of README.md (or after any change to the server). It
--- changes nothing (one transaction, rolled back; its only object is a temporary view) and prints no secret: one line per check (ok / FAIL / warn) and a total;
+-- changes nothing (one transaction, rolled back; its only objects are temporary views and one temporary table of counts) and prints no secret: one line per check (ok / FAIL / warn) and a total;
 -- psql exits with code 3 when a check failed. It reads the Vault key through the key holder's functions only to prove that the
 -- installed key decrypts the stored secrets; the key itself is never selected.
 \set ON_ERROR_STOP on
@@ -14,6 +14,55 @@
 \endif
 \pset footer off
 BEGIN;
+
+-- Fix round 1 (R7): the Vault is read here, one secret at a time, so a secret that does not decrypt (the wrong key file after a
+-- restore) or a missing vault schema becomes a FAIL line in the table below instead of an error that stops the script. Only counts and
+-- the first error message are kept (never a value).
+CREATE TEMP TABLE pg_temp.drishti_vault (secrets bigint, decrypt bigint, has_canary boolean, canary boolean, note text);
+DO $$
+DECLARE
+  r record;
+  n bigint := 0;
+  ok bigint := 0;
+  has_can boolean := false;
+  can boolean := false;
+  first_err text;
+  plain text;
+BEGIN
+  IF pg_catalog.to_regnamespace('vault') IS NULL OR pg_catalog.to_regclass('vault.secrets') IS NULL
+     OR pg_catalog.to_regprocedure('vault._decrypt(uuid, text)') IS NULL THEN
+    INSERT INTO pg_temp.drishti_vault VALUES (NULL, NULL, false, false, 'no vault schema, vault.secrets or vault._decrypt: run vault.sql (bootstrap.sql)');
+    RETURN;
+  END IF;
+  FOR r IN EXECUTE 'SELECT s.id, s.name, s.secret FROM vault.secrets s ORDER BY s.id' LOOP
+    n := n + 1;
+    IF r.name = 'drishti_vault_canary' THEN has_can := true; END IF;
+    IF r.secret IS NULL THEN ok := ok + 1; CONTINUE; END IF;
+    BEGIN
+      EXECUTE 'SELECT vault._decrypt($1, $2)' INTO plain USING r.id, r.secret;
+      IF plain IS NOT NULL THEN ok := ok + 1; END IF;
+      IF r.name = 'drishti_vault_canary' AND plain = 'drishti-vault-canary-v1' THEN can := true; END IF;
+    EXCEPTION WHEN OTHERS THEN
+      first_err := coalesce(first_err, SQLERRM);
+    END;
+  END LOOP;
+  plain := NULL;
+  INSERT INTO pg_temp.drishti_vault VALUES (n, ok, has_can, can, first_err);
+END
+$$;
+
+-- Fix round 1 (R3): per-role and per-database settings (ALTER ROLE / ALTER DATABASE ... SET) that could log statements or their
+-- parameters, for this database or for every database, and for no role or a Drishti role.
+CREATE TEMP VIEW pg_temp.drishti_overrides AS
+  SELECT CASE WHEN s.setrole = 0 THEN 'database ' || coalesce(d.datname, '(all)') ELSE 'role ' || pg_catalog.pg_get_userbyid(s.setrole) ||
+              CASE WHEN s.setdatabase = 0 THEN ' (all databases)' ELSE ' in ' || d.datname END END AS who, c AS setting
+  FROM pg_catalog.pg_db_role_setting s
+  LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+  CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) c
+  WHERE (s.setdatabase = 0 OR d.datname = current_database())
+    AND (s.setrole = 0 OR pg_catalog.pg_get_userbyid(s.setrole) IN (:'owner', 'drishti_vault_keyholder', 'anon', 'authenticated', 'service_role',
+         'authenticator', 'drishti_auth', 'app_web', 'media_service', 'monitor_worker', 'video_gateway', 'agent_service', 'fleet_signer'))
+    AND c ~* '^(log_|auto_explain\.|session_preload_libraries|local_preload_libraries|debug_)';
 
 CREATE TEMP VIEW pg_temp.drishti_check AS
 WITH
@@ -44,13 +93,42 @@ SELECT * FROM (
          CASE WHEN pg_catalog.current_setting('server_version_num')::int >= 160000 THEN 'ok' ELSE 'FAIL' END AS result,
          pg_catalog.current_setting('server_version') AS detail
   UNION ALL
-  SELECT 11, 'log_statement none or ddl (NVR passwords pass as function arguments)',
+  -- Logging (fix round 1, R3). NVR passwords reach the database as function arguments: through the data API they are bind
+  -- PARAMETERS, which the server logs with slow, sampled or failing statements unless the parameter lengths are 0. These lines read
+  -- the values in force for this database (current_setting, connected to it); check 19 reads the per-role and per-database overrides
+  -- of every Drishti role, which a superuser's own session does not show.
+  SELECT 11, 'log_statement none or ddl (mod and all log every statement)',
          CASE WHEN pg_catalog.current_setting('log_statement') IN ('none', 'ddl') THEN 'ok' ELSE 'FAIL' END, pg_catalog.current_setting('log_statement')
   UNION ALL
-  SELECT 12, 'no auto_explain loaded (it can log parameters)',
-         CASE WHEN pg_catalog.current_setting('shared_preload_libraries') ~* 'auto_explain'
-                OR pg_catalog.current_setting('session_preload_libraries') ~* 'auto_explain' THEN 'warn' ELSE 'ok' END,
-         pg_catalog.concat_ws(' / ', nullif(pg_catalog.current_setting('shared_preload_libraries'), ''), nullif(pg_catalog.current_setting('session_preload_libraries'), ''))
+  SELECT 12, 'auto_explain not loaded, or loaded with auto_explain.log_parameter_max_length = 0 (it logs the query and its parameters)',
+         CASE WHEN pg_catalog.current_setting('shared_preload_libraries') || ',' || pg_catalog.current_setting('session_preload_libraries') || ',' ||
+                   pg_catalog.current_setting('local_preload_libraries') !~* 'auto_explain' THEN 'ok'
+              WHEN pg_catalog.current_setting('auto_explain.log_parameter_max_length', true) = '0' THEN 'ok' ELSE 'FAIL' END,
+         pg_catalog.concat_ws(' / ', nullif(pg_catalog.current_setting('shared_preload_libraries'), ''), nullif(pg_catalog.current_setting('session_preload_libraries'), ''),
+                              'auto_explain.log_parameter_max_length=' || pg_catalog.current_setting('auto_explain.log_parameter_max_length', true))
+  UNION ALL
+  SELECT 15, 'log_parameter_max_length = 0 (no bind parameters in the log lines of slow or sampled statements)',
+         CASE WHEN pg_catalog.current_setting('log_parameter_max_length') = '0' THEN 'ok' ELSE 'FAIL' END, pg_catalog.current_setting('log_parameter_max_length')
+  UNION ALL
+  SELECT 16, 'log_parameter_max_length_on_error = 0 (no bind parameters in the log lines of failing statements)',
+         CASE WHEN pg_catalog.current_setting('log_parameter_max_length_on_error') = '0' THEN 'ok' ELSE 'FAIL' END, pg_catalog.current_setting('log_parameter_max_length_on_error')
+  UNION ALL
+  SELECT 17, 'statement logging by duration or sampling off (log_min_duration_statement -1, log_min_duration_sample -1, log_transaction_sample_rate 0)',
+         CASE WHEN pg_catalog.current_setting('log_min_duration_statement') = '-1' AND pg_catalog.current_setting('log_min_duration_sample') = '-1'
+                   AND pg_catalog.current_setting('log_transaction_sample_rate')::float8 = 0 THEN 'ok'
+              -- With the parameter lengths at 0 (checks 15 and 16) only the statement text is logged: NVR passwords are not in it.
+              ELSE 'warn' END,
+         pg_catalog.format('log_min_duration_statement=%s, log_min_duration_sample=%s (rate %s), log_transaction_sample_rate=%s',
+                           pg_catalog.current_setting('log_min_duration_statement'), pg_catalog.current_setting('log_min_duration_sample'),
+                           pg_catalog.current_setting('log_statement_sample_rate'), pg_catalog.current_setting('log_transaction_sample_rate'))
+  UNION ALL
+  SELECT 18, 'log_min_error_statement panic (the text of failing statements is not logged)',
+         -- warn only: the data API sends passwords as parameters (check 16), not in the statement text.
+         CASE WHEN pg_catalog.current_setting('log_min_error_statement') = 'panic' THEN 'ok' ELSE 'warn' END, pg_catalog.current_setting('log_min_error_statement')
+  UNION ALL
+  SELECT 19, 'no per-role or per-database logging override (log_*, auto_explain.*, *_preload_libraries, debug_*) for this database or any Drishti role',
+         CASE WHEN EXISTS (SELECT 1 FROM pg_temp.drishti_overrides) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(o.who || ': ' || o.setting, '; ' ORDER BY o.who, o.setting) FROM pg_temp.drishti_overrides o)
   UNION ALL
   SELECT 13, 'extensions pgcrypto and btree_gist in schema extensions',
          CASE WHEN (SELECT count(*) FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
@@ -130,10 +208,12 @@ SELECT * FROM (
          (SELECT pg_catalog.string_agg(relname || ' ' || who || ' ' || privilege_type, ', ' ORDER BY relname, privilege_type) FROM vrel_acl)
   UNION ALL
   SELECT 38, 'the key file is readable and holds a 32-byte key; every stored secret decrypts with it',
-         CASE WHEN (SELECT count(*) FROM vault.secrets) = (SELECT count(*) FROM vault.decrypted_secrets WHERE decrypted_secret IS NOT NULL OR secret IS NULL) THEN 'ok' ELSE 'FAIL' END,
-         (SELECT pg_catalog.format('%s secret(s); canary %s', count(*),
-                 CASE WHEN bool_or(name = 'drishti_vault_canary' AND decrypted_secret = 'drishti-vault-canary-v1') THEN 'decrypts' ELSE 'not there yet (made by migration 20261021000041)' END)
-          FROM vault.decrypted_secrets)
+         CASE WHEN v.secrets IS NOT NULL AND v.secrets = v.decrypt THEN 'ok' ELSE 'FAIL' END,
+         CASE WHEN v.secrets IS NULL THEN v.note
+              ELSE pg_catalog.format('%s of %s secret(s) decrypt; canary %s%s', v.decrypt, v.secrets,
+                     CASE WHEN v.canary THEN 'decrypts' WHEN v.has_canary THEN 'does NOT decrypt to its value' ELSE 'not there yet (made by migration 20261021000041)' END,
+                     CASE WHEN v.note IS NOT NULL THEN '; first error: ' || v.note ELSE '' END) END
+  FROM pg_temp.drishti_vault v
   -- 4. The API roles (bootstrap-owner.sql) and the service roles (the migrations).
   UNION ALL
   SELECT 40, 'API role ' || a.name || CASE WHEN a.login THEN ': LOGIN NOINHERIT' ELSE ': NOLOGIN' END || CASE WHEN a.bypass THEN ' BYPASSRLS' ELSE '' END || ', no other attribute',
@@ -159,10 +239,10 @@ SELECT * FROM (
   FROM svc s LEFT JOIN r x ON x.rolname = s.name
   UNION ALL
   SELECT 43, 'no API or service role may read the vault schema',
-         CASE WHEN EXISTS (SELECT 1 FROM r WHERE rolname IN (SELECT name FROM api UNION ALL SELECT name FROM svc)
-                           AND pg_catalog.has_schema_privilege(r.oid, 'vault', 'USAGE')) THEN 'FAIL' ELSE 'ok' END,
-         (SELECT pg_catalog.string_agg(rolname, ', ') FROM r WHERE rolname IN (SELECT name FROM api UNION ALL SELECT name FROM svc)
-          AND pg_catalog.has_schema_privilege(r.oid, 'vault', 'USAGE'))
+         CASE WHEN EXISTS (SELECT 1 FROM r JOIN pg_catalog.pg_namespace vn ON vn.nspname = 'vault' WHERE rolname IN (SELECT name FROM api UNION ALL SELECT name FROM svc)
+                           AND pg_catalog.has_schema_privilege(r.oid, vn.oid, 'USAGE')) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(rolname, ', ') FROM r JOIN pg_catalog.pg_namespace vn ON vn.nspname = 'vault' WHERE rolname IN (SELECT name FROM api UNION ALL SELECT name FROM svc)
+          AND pg_catalog.has_schema_privilege(r.oid, vn.oid, 'USAGE'))
   -- 5. The application (after the migrations).
   UNION ALL
   SELECT 50, 'migrations applied (supabase_migrations.schema_migrations)',
