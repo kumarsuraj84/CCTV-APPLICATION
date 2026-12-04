@@ -269,4 +269,75 @@ describe('data services (DW-2)', () => {
     expect(() => run('--rotate-service-keys', '--config-dir', dir)).toThrow()
     expect(readFileSync(webFile, 'utf8')).toBe(after)
   })
+  it('fix round 2 (RR2-N2): setDbCaFileText adds sslmode=verify-full and sslrootcert, keeps the login and other settings, refuses bad input', async () => {
+    const { setDbCaFileText, envValue } = await import('@/scripts/lib/prod-env.mjs')
+    const ca = 'D:/Drishti/config/db-ca.crt'
+    const plain = '# c\r\nPGRST_DB_URI=postgres://authenticator:p%40ss@10.0.0.205:5432/ckdrishti\r\nPGRST_X=1\r\n'
+    const r = setDbCaFileText(plain, 'PGRST_DB_URI', ca)
+    expect(r.changed).toBe(true)
+    expect(envValue(r.text, 'PGRST_DB_URI')).toBe(`postgres://authenticator:p%40ss@10.0.0.205:5432/ckdrishti?sslmode=verify-full&sslrootcert=${encodeURIComponent(ca)}`)
+    expect(r.text.replace(/^PGRST_DB_URI=.*$/m, '')).toBe(plain.replace(/^PGRST_DB_URI=.*$/m, ''))
+    // An earlier sslmode / sslrootcert is replaced; other parameters are kept.
+    const old = 'GOTRUE_DB_DATABASE_URL=postgres://a:b@h/d?application_name=x&sslmode=prefer&SSLROOTCERT=C%3A%2Fold.crt\n'
+    const r2 = setDbCaFileText(old, 'GOTRUE_DB_DATABASE_URL', ca)
+    expect(envValue(r2.text, 'GOTRUE_DB_DATABASE_URL')).toBe(`postgres://a:b@h/d?application_name=x&sslmode=verify-full&sslrootcert=${encodeURIComponent(ca)}`)
+    // Running it again changes nothing.
+    expect(setDbCaFileText(r2.text, 'GOTRUE_DB_DATABASE_URL', ca)).toEqual({ text: r2.text, changed: false })
+    expect(() => setDbCaFileText(plain, 'PGRST_DB_URI', 'relative/ca.crt')).toThrow(/full path/)
+    expect(() => setDbCaFileText(plain, 'PGRST_DB_URI', 'D:/a?b.crt')).toThrow(/full path/)
+    expect(() => setDbCaFileText('A=1\n', 'PGRST_DB_URI', ca)).toThrow(/not found as a KEY=value line/)
+    expect(() => setDbCaFileText(plain + 'PGRST_DB_URI=postgres://x@h/d\r\n', 'PGRST_DB_URI', ca)).toThrow(/found 2 times/)
+    expect(() => setDbCaFileText('PGRST_DB_URI=http://h/d\n', 'PGRST_DB_URI', ca)).toThrow(/not a postgres:\/\/ address/)
+  })
+  it('fix round 2 (RR2-N2): --set-db-ca-file rewrites both addresses atomically, names only, nothing changed on refusal', () => {
+    run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--db-ca-file', 'D:/old/db-ca.crt', '--public-url', 'https://drishti.example.test')
+    const pg = path.join(dir, 'postgrest.env')
+    const auth = path.join(dir, 'auth.env')
+    const ca = path.join(dir, 'db-ca.crt')
+    // An install made before the security round: the two addresses without TLS settings.
+    for (const f of [pg, auth]) writeFileSync(f, readFileSync(f, 'utf8').replace(/^((?:PGRST_DB_URI|GOTRUE_DB_DATABASE_URL)=[^?\r\n]*)\?[^\r\n]*$/gm, '$1'))
+    const pgBefore = readFileSync(pg, 'utf8')
+    const authBefore = readFileSync(auth, 'utf8')
+    const pgUri = parse(pgBefore).PGRST_DB_URI
+    const authUri = parse(authBefore).GOTRUE_DB_DATABASE_URL
+    const secrets = [pgUri, authUri].map((u) => decodeURIComponent(new URL(u).password)).filter(Boolean)
+    expect(secrets.length).toBe(2)
+    // A missing CA file is refused; nothing changes.
+    expect(() => run('--set-db-ca-file', ca, '--config-dir', dir)).toThrow()
+    writeFileSync(ca, 'test CA\n')
+    const dry = run('--set-db-ca-file', ca, '--config-dir', dir, '--dry-run')
+    expect(dry).toMatch(/Dry run \(nothing written\): would set sslmode=verify-full .* in PGRST_DB_URI \(postgrest.env\) and GOTRUE_DB_DATABASE_URL \(auth.env\)/)
+    expect(readFileSync(pg, 'utf8')).toBe(pgBefore)
+    expect(readFileSync(auth, 'utf8')).toBe(authBefore)
+    const out = run('--set-db-ca-file', ca, '--config-dir', dir)
+    expect(out).toMatch(/^Set sslmode=verify-full and sslrootcert=/m)
+    for (const s of secrets) {
+      expect(out).not.toContain(s)
+      expect(dry).not.toContain(s)
+    }
+    const pgAfter = parse(readFileSync(pg, 'utf8')).PGRST_DB_URI
+    const authAfter = parse(readFileSync(auth, 'utf8')).GOTRUE_DB_DATABASE_URL
+    for (const [before, after] of [[pgUri, pgAfter], [authUri, authAfter]]) {
+      const u = new URL(after)
+      expect(u.searchParams.get('sslmode')).toBe('verify-full')
+      expect(u.searchParams.get('sslrootcert')).toBe(ca)
+      expect(after.startsWith(before.split('?')[0])).toBe(true)
+    }
+    // Every other line is unchanged.
+    expect(readFileSync(pg, 'utf8').replace(/^PGRST_DB_URI=.*$/m, '')).toBe(pgBefore.replace(/^PGRST_DB_URI=.*$/m, ''))
+    expect(readFileSync(auth, 'utf8').replace(/^GOTRUE_DB_DATABASE_URL=.*$/m, '')).toBe(authBefore.replace(/^GOTRUE_DB_DATABASE_URL=.*$/m, ''))
+    expect(readdirSync(dir).filter((f) => /tmp|gen-secrets/.test(f))).toEqual([])
+    if (process.platform === 'win32') {
+      const rec = readFileSync(record, 'utf8')
+      expect(rec).toMatch(/"copyAcl":"[^"]*postgrest\.env\.tmp-\d+","from":"[^"]*postgrest\.env"/)
+      expect(rec).toMatch(/"copyAcl":"[^"]*auth\.env\.tmp-\d+","from":"[^"]*auth\.env"/)
+    }
+    // A second run: already so.
+    expect(run('--set-db-ca-file', ca, '--config-dir', dir)).toMatch(/\[already so\]/)
+    // Without auth.env: refused, postgrest.env unchanged.
+    const pgNow = readFileSync(pg, 'utf8')
+    rmSync(auth)
+    expect(() => run('--set-db-ca-file', ca, '--config-dir', dir)).toThrow()
+    expect(readFileSync(pg, 'utf8')).toBe(pgNow)
+  })
 })

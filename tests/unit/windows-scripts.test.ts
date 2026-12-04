@@ -468,6 +468,54 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     expect(readdirSync(dir)).not.toContain('Drishti')
   })
 
+  // DW-2 fix round 2 (re-review 2, RR2-N1): Windows' recovery actions may queue a restart of a refused service; for the update and roll
+  // back window every service the update stops is set to start= disabled first, and its recorded start type comes back only on a
+  // consistent state: the new release switched in on the migrated database, or a completed roll back. A failed roll back leaves them
+  // disabled and names the commands. (Dry runs: no sc.exe is run; a service not installed here gets delayed-auto, Install's type.)
+  it('RR2-N1: stopped services are set to start= disabled for the window; the start type comes back on success and after a completed roll back only', () => {
+    const ok = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'sd1', '-DryRun'])
+    expect(ok.status, ok.out).toBe(0)
+    order(flat(ok.out), ['would set DrishtiWeb to start= disabled for the update and roll back window', 'so no queued restart can start it', 'would stop DrishtiWeb',
+      'would point ', 'would set DrishtiWeb back to start= ', '(the release and the database match: the new release is switched in on the migrated database)', 'would start DrishtiWeb'])
+    const health = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'sd2', '-DryRun', '-SimulateFailure', 'Health'])
+    expect(health.status, health.out).toBe(0)
+    const h = flat(health.out.slice(health.out.indexOf('Rolling back')))
+    order(h, ['would set DrishtiGo2rtc to start= disabled', 'would set DrishtiWeb to start= disabled', 'would stop DrishtiWeb', 'would stop DrishtiGo2rtc', 'restore.ps1 -BackupPath',
+      'current to <the previous release>', 'would set DrishtiWeb back to start= ', '(the roll back is complete: the previous release, its program files and the database match again)',
+      'would set DrishtiGo2rtc back to start= ', 'would start DrishtiGo2rtc', 'would start DrishtiWeb'])
+    const failed = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'sd3', '-DryRun', '-SimulateFailure', 'Restore'])
+    expect(failed.status, failed.out).toBe(0)
+    const f = flat(failed.out.slice(failed.out.indexOf('Rolling back')))
+    order(f, ['would set DrishtiGo2rtc to start= disabled', 'would stop DrishtiGo2rtc', 'THE SYSTEM IS STOPPED', 'The Drishti services STAY set to start= disabled',
+      'enable them as an administrator: ', 'sc.exe config DrishtiWeb start= ', 'sc.exe config DrishtiGo2rtc start= '])
+    expect(f).not.toMatch(/back to start=|would start/)
+    // The start type words and what is put back (a service found disabled already gets Install's delayed-auto).
+    const out = psCommon([
+      '"$(ConvertTo-DrishtiScStartType -StartMode Auto -Delayed $true),$(ConvertTo-DrishtiScStartType -StartMode Auto),$(ConvertTo-DrishtiScStartType -StartMode Manual),$(ConvertTo-DrishtiScStartType -StartMode Disabled)"',
+      '"$(Get-DrishtiStartTypeToRestore -Recorded demand),$(Get-DrishtiStartTypeToRestore -Recorded disabled),$(Get-DrishtiStartTypeToRestore -Recorded $null)"',
+    ])
+    expect(out).toMatch(/^delayed-auto,auto,demand,disabled\r?$/m)
+    expect(out).toMatch(/^demand,delayed-auto,delayed-auto\r?$/m)
+    // The real run uses sc.exe config <name> start= disabled / start= <recorded>.
+    const src = readFileSync(path.join(WIN, 'update.ps1'), 'utf8')
+    expect(src).toContain("@('config', $n, 'start=', 'disabled')")
+    expect(src).toContain("@('config', $n, 'start=', $t)")
+  })
+
+  // Rehearsal bug 3 (re-review 2, R11): restore.ps1's result JSON names vaultSql, authOwnershipSql and backupLoginSql on every path; under
+  // strict mode they must be set before (outside) the Runner branch, or a Container-mode restore fails while writing its result.
+  it('restore result variables: set to "not run" before the Runner branch, each named in the result JSON', () => {
+    const src = readFileSync(path.join(WIN, 'restore.ps1'), 'utf8')
+    const branch = src.indexOf('if ($isRunner -and $ok) {')
+    expect(branch).toBeGreaterThan(0)
+    for (const [v, key] of [['vaultResult', 'vaultSql'], ['authOwnershipResult', 'authOwnershipSql'], ['backupLoginResult', 'backupLoginSql'], ['runnerResult', 'runner']]) {
+      const init = src.indexOf(`$${v} = 'not run'`)
+      expect(init, v).toBeGreaterThan(0)
+      expect(init, `${v} is set before the Runner branch`).toBeLessThan(branch)
+      expect(src, `${key} in the result`).toContain(`${key} = $${v}`)
+    }
+  })
+
   it('update roll back plans: everything stops (go2rtc too); a restore with a backup first; a failed restore leaves the system STOPPED', () => {
     const health = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'b2', '-DryRun', '-SimulateFailure', 'Health'])
     expect(health.status, health.out).toBe(0)
@@ -564,7 +612,12 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const dump = Buffer.from('not a real dump')
     writeFileSync(path.join(bk, 'db.dump'), dump)
     writeFileSync(path.join(bk, 'manifest.json'), JSON.stringify({ kind: 'drishti-backup', migration: '20261021000065', dump: { sha256: createHash('sha256').update(dump).digest('hex'), bytes: dump.length } }))
-    const rs = ps('restore.ps1', ['-ConfigPath', runner, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw1', '-CreateDatabase', '-SourcePath', ROOT, '-DryRun'])
+    // RR2-N4: a Runner restore without a superuser login is refused before anything is read or changed (check.sql is required).
+    const noSu = ps('restore.ps1', ['-ConfigPath', runner, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw1', '-CreateDatabase', '-SourcePath', ROOT, '-DryRun'])
+    expect(noSu.status).not.toBe(0)
+    expect(flat(noSu.out)).toMatch(/Refused before anything was changed: a restore on a plain PostgreSQL server \(MigrationMode Runner\) needs a superuser login/)
+    expect(noSu.out).not.toMatch(/would (create|compare|decrypt|restore)/)
+    const rs = ps('restore.ps1', ['-ConfigPath', runner, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw1', '-CreateDatabase', '-SourcePath', ROOT, '-DbUser', 'postgres', '-DbPasswordEnv', 'DRISHTI_DBA_PASSWORD', '-DryRun'])
     expect(rs.status, rs.out).toBe(0)
     expect(rs.out).toMatch(/would compare the level with this release's \(\d{14}\); when it is lower: apply them with the release's runner as the database owner: node \S.*db-migrate\.mjs --psql C:\\pg\\bin\\psql\.exe \(PGHOST=10\.9\.9\.9 .*PGDATABASE=drishti_restore_dw1/)
     expect(rs.out).not.toMatch(/npx supabase/)
@@ -679,6 +732,64 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     return file
   }
 
+  // DW-2 fix round 2 (re-review 2, RR2-N2): an existing install may keep data-service addresses without TLS settings (PostgREST and
+  // Supabase Auth then use sslmode=prefer). With a remote database server, Audit and the update preflight refuse unless both addresses
+  // say sslmode=verify-full with sslrootcert = Database.CaFile. Messages name the setting, never the address (it holds a password).
+  it('RR2-N2: data-service addresses must use verify-full with Database.CaFile on a remote server (checker, Audit, update preflight)', () => {
+    const enc = encodeURIComponent(caFile)
+    const out = psCommon([
+      `$ca = ${quote(caFile)}`,
+      'function T($u) { $w = Get-DrishtiDbUriTlsProblem -Name "X" -Uri $u -CaFile $ca; if ($w) { $w } else { "ok" } }',
+      '"none=$(T \'postgres://a:secret-pw@10.0.0.205:5432/d\')"',
+      '"require=$(T \'postgres://a:secret-pw@10.0.0.205:5432/d?sslmode=require\')"',
+      '"noroot=$(T \'postgres://a:secret-pw@10.0.0.205:5432/d?sslmode=verify-full\')"',
+      '"other=$(T \'postgres://a:secret-pw@10.0.0.205:5432/d?sslmode=verify-full&sslrootcert=C%3A%5Cother.crt\')"',
+      '"twice=$(T \'postgres://a:secret-pw@10.0.0.205:5432/d?sslmode=disable&sslmode=verify-full\')"',
+      `"good=$(T 'postgres://a:secret-pw@10.0.0.205:5432/d?application_name=x&sslmode=verify-full&sslrootcert=${enc}')"`,
+      '"empty=$(T \'\')"',
+    ])
+    expect(out).toMatch(/^none=X has no sslmode \(PostgREST and Supabase Auth then use prefer: no certificate check\)\r?$/m)
+    expect(out).toMatch(/^require=X has sslmode=require, not verify-full\r?$/m)
+    expect(out).toMatch(/^noroot=X has no sslrootcert/m)
+    expect(out).toMatch(/^other=X has sslrootcert=C:\\other\.crt, not Database\.CaFile/m)
+    expect(out).toMatch(/^twice=X sets sslmode twice\r?$/m)
+    expect(out).toMatch(/^good=ok\r?$/m)
+    expect(out).toMatch(/^empty=X is not set\r?$/m)
+    expect(out).not.toContain('secret-pw')
+    // Audit and the update preflight on a remote server (10.9.9.9): postgrest.env without TLS settings, auth.env with them.
+    const cfgDir = path.join(dir, 'Drishti', 'config')
+    const hadRoot = existsSync(path.join(dir, 'Drishti'))
+    mkdirSync(cfgDir, { recursive: true })
+    try {
+      writeFileSync(path.join(cfgDir, 'postgrest.env'), 'PGRST_DB_URI=postgres://authenticator:rest-secret@10.9.9.9:5433/ckdrishti\r\n')
+      writeFileSync(path.join(cfgDir, 'auth.env'), `GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:auth-secret@10.9.9.9:5433/ckdrishti?sslmode=verify-full&sslrootcert=${enc}\r\n`)
+      const file = dataConfig('tls-check', "  ")
+      mkdirSync(path.join(dir, 'approved', 'postgrest'), { recursive: true })
+      mkdirSync(path.join(dir, 'approved', 'auth'), { recursive: true })
+      writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
+      writeFileSync(path.join(dir, 'approved', 'auth', 'pin-b.txt'), 'pinned-b')
+      const probs = psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '@(Get-DrishtiDataServiceTlsProblems -Config $c) | ForEach-Object { "P: $_" }'])
+      expect(probs.match(/^P: /gm)?.length, probs).toBe(1)
+      expect(probs).toMatch(/^P: postgrest\.env PGRST_DB_URI has no sslmode .*the connection of postgrest to 10\.9\.9\.9 would not check the server's certificate; run node scripts\\gen-secrets\.mjs --set-db-ca-file <Database\.CaFile> --config-dir /m)
+      const upd = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'tls1', '-DryRun'])
+      expect(upd.status).not.toBe(0)
+      expect(flat(upd.out)).toMatch(/Refused before anything was changed: postgrest\.env PGRST_DB_URI has no sslmode .*\(dry run: the real run would refuse here too\)/)
+      expect(upd.out).not.toMatch(/would stop|robocopy|reading the migration runner's plan|rest-secret|auth-secret/)
+      const audit = ps('drishti-services.ps1', ['-Action', 'Audit', '-ConfigPath', file])
+      expect(flat(audit.out)).toMatch(/postgrest\.env PGRST_DB_URI has no sslmode/)
+      expect(audit.out).not.toMatch(/rest-secret|auth-secret/)
+      // Both addresses with the settings: no problem; a loopback server is not checked.
+      writeFileSync(path.join(cfgDir, 'postgrest.env'), `PGRST_DB_URI=postgres://authenticator:rest-secret@10.9.9.9:5433/ckdrishti?sslmode=verify-full&sslrootcert=${enc}\r\n`)
+      expect(psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '"n=$(@(Get-DrishtiDataServiceTlsProblems -Config $c).Count)"'])).toMatch(/^n=0\r?$/m)
+      writeFileSync(path.join(cfgDir, 'postgrest.env'), 'PGRST_DB_URI=postgres://authenticator:rest-secret@127.0.0.1:5433/ckdrishti\r\n')
+      expect(psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '$c.Database.Host = "127.0.0.1"', '"n=$(@(Get-DrishtiDataServiceTlsProblems -Config $c).Count)"'])).toMatch(/^n=0\r?$/m)
+    } finally {
+      rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
+      if (hadRoot) for (const n of ['postgrest.env', 'auth.env']) rmSync(path.join(cfgDir, n), { force: true })
+      else rmSync(path.join(dir, 'Drishti'), { recursive: true, force: true })
+    }
+  })
+
   it('DW-2 install -WhatIf: DrishtiPostgrest and DrishtiAuth first, own accounts and program folders, env files read by their own service only, no secret on a command line', () => {
     const file = dataConfig('data')
     // Fix round 1 (R6): without the approved copies the install refuses, after the folders are made and locked, before any service.
@@ -757,7 +868,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
       '[IO.File]::WriteAllText((Join-Path $d "auth-stand-in.txt"), "x")',
       '[IO.File]::WriteAllText((Join-Path $d "auth.env"), "GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:rt@h:5432/ckdrishti`r`nGOTRUE_JWT_SECRET=s`r`n")',
       '$env:DRISHTI_AUTH_MIGRATOR_PASSWORD = "m"',
-      '$cfg = @{ AuthExe = (Join-Path $d "auth-stand-in.txt"); ConfigDir = $d; Database = @{ Name = "ckdrishti"; MigrateUser = "ckdrishti_owner"; User = "b" } }',
+      '$cfg = @{ AuthExe = (Join-Path $d "auth-stand-in.txt"); ConfigDir = $d; Database = @{ Mode = "Direct"; Host = "127.0.0.1"; Name = "ckdrishti"; MigrateUser = "ckdrishti_owner"; User = "b" } }',
       '$su = @{ Database = @{ User = "postgres" }; Superuser = $true }',
       '$script:calls = New-Object System.Collections.Generic.List[string]; $script:childMode = "ok"',
       'function Invoke-DrishtiSql { param($Config, $Database, $Sql) $script:calls.Add("sql[$($Config.Database.User)]:$Sql") }',
@@ -765,8 +876,16 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
       'function Invoke-DrishtiSuperuserPsqlFile { param($Config, $File, $Database, $Variables) $script:calls.Add("psql[$($Config.Database.User)]:$([IO.Path]::GetFileName($File))") }',
       'function Write-DrishtiStep { param($Kind, $Message) }',
       'foreach ($m in "ok", "fail", "throw") { $script:calls.Clear(); $script:childMode = $m; try { Invoke-DrishtiAuthMigrate -Config $cfg -ScriptRoot "C:\\R" -SuperuserConfig $su; $r = "returned" } catch { $r = "threw" }; "$m=$r|$($script:calls -join \'|\')" }',
+      // RR2-N2: a remote server: auth.env's address (the migrator's connection) must say verify-full with sslrootcert = CaFile.
+      '$ca = Join-Path $d "db-ca.crt"; [IO.File]::WriteAllText($ca, "x"); $cfg.Database.Host = "10.0.0.205"; $cfg.Database.CaFile = $ca',
+      '$script:calls.Clear(); $script:childMode = "ok"; try { Invoke-DrishtiAuthMigrate -Config $cfg -ScriptRoot "C:\\R" -SuperuserConfig $su; "plain=returned" } catch { "plain=threw|$($script:calls.Count)|$($_.Exception.Message -replace \'\\s+\', \' \')" }',
+      '[IO.File]::WriteAllText((Join-Path $d "auth.env"), "GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:rt@10.0.0.205:5432/ckdrishti?sslmode=verify-full&sslrootcert=$([uri]::EscapeDataString($ca))`r`nGOTRUE_JWT_SECRET=s`r`n")',
+      '$script:calls.Clear(); try { Invoke-DrishtiAuthMigrate -Config $cfg -ScriptRoot "C:\\R" -SuperuserConfig $su; "tls=returned|$($script:calls -join \'|\')" } catch { "tls=threw|$($_.Exception.Message)" }',
       'Remove-Item Env:DRISHTI_AUTH_MIGRATOR_PASSWORD; Remove-Item -Recurse -Force $d',
     ])
+    expect(out).toMatch(/^plain=threw\|0\|auth\.env GOTRUE_DB_DATABASE_URL has no sslmode .*the migrator's password would go over a connection that does not check the server's certificate.*--set-db-ca-file.*Nothing was run\./m)
+    expect(out).toMatch(/^tls=returned\|sql\[postgres\]:ALTER ROLE drishti_auth_migrator LOGIN;\|migrate:postgres:\/\/drishti_auth_migrator:m\|/m)
+    expect(out).not.toMatch(/rt@/)
     const login = 'sql[postgres]:ALTER ROLE drishti_auth_migrator LOGIN;'
     const nologin = 'sql[postgres]:ALTER ROLE drishti_auth_migrator NOLOGIN;'
     const migrate = 'migrate:postgres://drishti_auth_migrator:m'
@@ -1035,7 +1154,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const id = psCommon([`(Read-DrishtiBackupKey -Path ${quote(path.join(dir, 'restore-a.key'))}).Id`]).trim()
     const manifest = (keyId: string) => JSON.stringify({ kind: 'drishti-backup', migration: '20261021000066', dump: { sha256: '0'.repeat(64), bytes: 10 }, encryption: { file: 'db.dump.enc', keyId } })
     writeFileSync(path.join(bk, 'manifest.json'), manifest(id))
-    const args = ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_enc', '-CreateDatabase', '-EncryptionKeyFile', path.join(dir, 'restore-a.key'), '-DryRun']
+    const args = ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_enc', '-CreateDatabase', '-EncryptionKeyFile', path.join(dir, 'restore-a.key'), '-DbUser', 'postgres', '-DbPasswordEnv', 'DRISHTI_DBA_PASSWORD', '-DryRun']
     const r = ps('restore.ps1', args)
     expect(r.status, r.out).toBe(0)
     order(r.out, [`would decrypt db.dump.enc (key id ${id}) into `, 'checking its HMAC while decrypting and then the dump\'s SHA-256 against the manifest, before anything else', 'would create the database drishti_restore_enc'])
@@ -1203,7 +1322,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
       const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'rr1', '-DryRun'])
       expect(r.status, r.out).toBe(0)
       order(r.out, ['would stop DrishtiPostgrest', 'would copy ', `would rewrite ${conf} from the configuration (pins: `, `${pinOf('pinned-a')} -> ${pinOf('pinned-a2')}`,
-        'keeping the previous one in', 'the roll back puts both back', 'would start', 'would wait (same time limit) for DrishtiPostgrest to answer http://127.0.0.1:3220/rest/v1/ on the loopback API site'])
+        'keeping the previous one in', 'the roll back puts both back', 'would start', 'would wait (its own time limit, 90 s, after the version check) for DrishtiPostgrest to answer http://127.0.0.1:3220/rest/v1/ on the loopback API site'])
       const sick = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'rr1h', '-DryRun', '-SimulateFailure', 'DataHealth'])
       expect(sick.status, sick.out).toBe(0)
       expect(sick.out).toMatch(/simulated: DrishtiAuth does not answer its health check/)
