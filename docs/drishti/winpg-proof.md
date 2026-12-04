@@ -118,11 +118,16 @@ Weaknesses versus supabase_vault, honestly:
 - The key file is readable by the PostgreSQL service account and therefore by **any superuser of that server** (and any role a
   superuser gives `pg_read_server_files`), i.e. by the administrators of the OTHER applications on 10.0.0.205. supabase_vault has the
   same property for its root key file, but there the server is Drishti's own.
-- Home-made crypto composition in PL/pgSQL (pgcrypto primitives, encrypt-then-MAC, HMAC key derivation). Reviewed only by its author;
-  the MAC comparison is not constant-time (a remote timing attack through SQL is not realistic, but it is not best practice).
-- One root key, no rotation function yet (rotation = decrypt all and re-encrypt under a new file in one transaction; not written).
-- Plaintext passes as a function argument: `log_statement = all` or `auto_explain` with parameters on the shared server would log NVR
-  passwords (equally true on Supabase). The DBA must keep `log_statement` at `none`/`ddl` for these roles.
+- Home-made crypto composition in PL/pgSQL (pgcrypto primitives, encrypt-then-MAC, HMAC key derivation). Reviewed only by its author
+  (DRAFT until the security review of section 8). Since DW-1 part 1 (`vault.sql` version 3) the MAC is compared without an early exit
+  (every byte is compared; constant-time as far as PL/pgSQL allows, not a guarantee of the language).
+- One root key at a time. Rotation exists since DW-1 part 1 (DRAFT, not reviewed): `vault.rotate_key(path)`, a superuser only,
+  decrypts every secret with the current key and encrypts it again under the new key file in one transaction (README.md, "Rotating the
+  Vault key"). A dump keeps the ciphertexts: restoring an older dump needs the key it was written with.
+- Plaintext passes as a function argument: through the data API it is a bind parameter, which the server logs with slow, sampled or
+  failing statements unless `log_parameter_max_length` and `log_parameter_max_length_on_error` are 0; `log_statement = all`, or
+  `auto_explain` with parameters, would log it too (equally true on Supabase). The DBA settings are in deployment-citykart.md section 6
+  item 3; `check.sql` checks them, including per-role and per-database overrides (DW-1 fix round 1).
 - The key holder role holds `pg_read_server_files` (any file the service account can read); its only objects are the fixed vault
   functions, and nobody can log in as it or become it.
 
@@ -151,17 +156,15 @@ cases). Raw results: ckpg\logs\int-b*.json.
 
 | # | Failing test(s) | Cause | Kind |
 |---|---|---|---|
-| 1 | inal-cleanup-db Y-R1 (1) | the test expects the audit row to name the role postgres; here the owner is ckdrishti_owner (patch P2) | proof setup: test fixture names Supabase's owner |
-| 2 | inal-fix-y-db M-3 (1) | its psql session (as the owner) runs SET ROLE authenticated; Supabase's postgres is a member of the API roles, ckdrishti_owner is not (only ADMIN, by design) | proof setup; a test-only need (grant the owner SET on the API roles in a TEST database) |
-| 3 | ccess-migration "revoked grant stays revoked ... for everybody" (1) | ccess_migrate_legacy_test refuses ("visible stores would change for person ...") because of a person left behind by the first, interrupted run of the day before | proof setup (left-over test data) |
+| 1 | `final-cleanup-db` Y-R1 (1) | the test expects the audit row to name the role postgres; here the owner is ckdrishti_owner (patch P2) | proof setup: test fixture names Supabase's owner |
+| 2 | `final-fix-y-db` M-3 (1) | its psql session (as the owner) runs SET ROLE authenticated; Supabase's postgres is a member of the API roles, ckdrishti_owner is not (only ADMIN, by design) | proof setup; a test-only need (grant the owner SET on the API roles in a TEST database) |
+| 3 | `access-migration` "revoked grant stays revoked ... for everybody" (1) | `access_migrate_legacy_test` refuses ("visible stores would change for person ...") because of a person left behind by the first, interrupted run of the day before | proof setup (left-over test data) |
 | 4 | contract-p2-5b stale-name scan (1), p2-5c-2-import same scan (1) | inventory_stale_name_scan() names mon_window_create, mon_worker_apply, mon_worker_snapshot (M-1 central monitoring) | **the same on the dev Supabase database** (read-only check): a repository issue of M-1, not of this layout |
 | 5 | contract-p2-5b code guard (1) | the grep of application code for the legacy shape finds one hit | not database related (reads the copy's source); same cause expected on the dev stack |
 | 6 | entry-points playback, fast playback, separate counts (3) | the fast-playback stream answers 502 through the fake go2rtc/remux path | **explained in DW-1 (section 11): test environment** (the test relies on `DEMO_VIDEO=1` from the dev `.env.local`; not a database difference) |
-| 7 | 
-vr-login-state-db "a new saved password starts again at once" (1) | the login gate answers differently after a new password is saved (expected efused) | **explained and fixed in DW-1 (section 11)**: a real difference of the Vault layer (`vault.update_secret` re-encrypted an unchanged password) |
+| 7 | `nvr-login-state-db` "a new saved password starts again at once" (1) | the login gate answers differently after a new password is saved (expected `refused`) | **explained and fixed in DW-1 (section 11)**: a real difference of the Vault layer (`vault.update_secret` re-encrypted an unchanged password) |
 
-Not run: ackup-restore.test.ts (dev container hard-coded; section 7 is the manual equivalent), unit tests, 
-pm run dev against the
+Not run: `backup-restore.test.ts` (dev container hard-coded; section 7 is the manual equivalent), unit tests, `npm run dev` against the
 stack (optional; skipped to keep within the time). Central monitoring results (central-*, monitor-*) were taken with the copy from
 before the M-1 fix round 5 and without migration 0066: they may change.
 
@@ -179,7 +182,7 @@ as today with `supabase_admin`. The key file must be backed up separately and en
 |---|---|
 | Migrations: make P1-P3 permanent (P1: create `supabase_vault` only when there is no `vault` schema; P2: a function naming the database owner instead of `'postgres'`, used by the role checks and `privilege_violations`; P3: drop `NOCREATEDB`). Re-test on the Supabase stack too | 1.5 |
 | Migration runner for plain PostgreSQL (the Supabase CLI `migration up` assumes its own roles): a small runner that applies pending files and records `supabase_migrations.schema_migrations`; update.ps1 / restore.ps1 to use it | 1.5 |
-| Review and finish `deploy/windows/postgres/*.sql` (DRAFT now): key rotation function, the key file ACL steps, a check script for the DBA | 1.5 |
+| Review and finish `deploy/windows/postgres/*.sql` (DRAFT now): key rotation function, the key file ACL steps, a check script for the DBA (written in DW-1 part 1, still DRAFT; the review remains) | 1.5 |
 | Supabase Auth: build pipeline for our patched exe (pinned source hash, `go mod verify`, our checksum), its env file, a service under DrishtiServiceHost; plan for upgrades | 1.5 |
 | PostgREST: service, env file, its DLLs | 0.5 |
 | Caddy routes `/auth/v1`, `/rest/v1` (instead of Kong) | 0.5 |
@@ -275,3 +278,57 @@ a second runner run: nothing to apply). Integration suite from a repository copy
 | central-monitoring-perf | **new finding, not fixed (lib/central is out of scope)**: the M-1 dashboard query exceeds its 1 s budget (3.5 s, then the 8 s statement timeout) with PostgreSQL's default `effective_cache_size` (4 GB); with the dev stack's value (128 MB) it takes 49 ms. A plan that depends on this setting is a risk on the CityKart server (default settings); to be looked at with M-1 |
 
 Raw results: ckpg\logs\int-dw1-*.json (outside the repository).
+
+## 12. DW-1 fix round 1 (2026-12-04): review DW1-R1 to R7, and the schema diffs
+
+What changed (all DRAFT, not run on a CityKart server):
+
+- **Owner of the objects, not of the database (R1).** `public.db_owner_role()` (0004, and migration 0067 for databases already
+  migrated) names the owner of `public.organizations` (created by 0001 as the applying login), no longer `datdba`; 0004 refuses to
+  run as anyone else, and the default privileges it sets are for that role. `inventory_write_guard` and `assets_endpoint_guard`
+  (from 0066) use the same owner. `scripts/db-migrate.mjs` refuses a login that is not that owner (before 0001: the database's owner),
+  before anything changes; `restore.ps1` in Runner mode creates the new database owned by the migration login and refuses the copy
+  unless `public.organizations` belongs to it. Dev stack (read only): `db_owner_role()` = `postgres` (= `datdba`, nothing else
+  changed; 0 privilege violations). Plain PostgreSQL cluster: `ckdrishti_owner`. Test: a disposable database on the dev cluster
+  whose tables changed owner (`tests/integration/dw1-runner-db.test.ts`): the function follows the table owner and the runner refuses
+  the database owner.
+- **Reviewed earlier texts (R2).** `scripts/lib/migration-accepted-edits.json`: the 26 files the dev and HO databases recorded with
+  an earlier text, by SHA-256 of the recorded statements; the runner reports each as `accepted edit`; no override flag. How to add an
+  entry: `deploy/windows/postgres/README.md`, "Reviewed earlier texts".
+- **Transactions (R5).** The runner refuses a pending file whose transaction control is not exactly one `BEGIN` first and one
+  `COMMIT` last (an unbalanced file, or one that commits partway), and a `CASE` inside a `BEGIN ATOMIC` body (how the Supabase CLI
+  splits it is not proven here; none of the 67 files has one). Each record is read back after its file.
+- **Dry run (R4).** `update.ps1 -DryRun` in Runner mode reads the runner's plan (read only) and fails when the runner would refuse.
+- **DBA logging (R3).** deployment-citykart.md section 6 item 3 and `check.sql` checks 11 to 19: `log_statement`,
+  `log_parameter_max_length` and `log_parameter_max_length_on_error` (0), duration and sampling logging, `log_min_error_statement`,
+  `auto_explain`, and the per-role and per-database overrides (`pg_db_role_setting`) of the database and every Drishti role.
+- **check.sql reports instead of stopping (R7).** The Vault is read one secret at a time before the checks (errors kept as a count
+  and the first message); a missing vault schema is a FAIL line.
+
+**Schema diff 1: the recorded earlier texts against the files now.** Two disposable databases on the dev cluster (`dw1_before`,
+`dw1_after`, dropped afterwards), both migrated with the runner: `dw1_before` from the 66 texts the dev database recorded plus 0067,
+`dw1_after` from the 67 files. `pg_dump -s -n public -n vault` differs in 5 functions and 1 new one: `access_review_keep` (the
+manager check `access_check_manager`, 0017), `access_legacy_camera_ids`, `access_legacy_device_ids`, `access_legacy_store_grants`,
+`access_legacy_store_ids`, `access_migrate_legacy` (archived stores, cameras and devices left out, 0019), and `mfa_factor_people`
+(0034). The other 23 listed files differ in comments only, or what they added is redefined by a later file (0022, 0023).
+So a database migrated from those three earlier texts ALONE lacks a permission check and a function: accepting its records would
+hide that. Those three entries therefore carry `requires`, a reviewed read-only condition (the manager check is in
+`access_review_keep`, the archived filters are in the five functions, `mfa_factor_people` exists) that the runner evaluates before
+it accepts the record; when it is false the runner refuses ("does not have what the file adds since then"). Proved: the runner's
+dry run refuses `dw1_before` for exactly 0017, 0019 and 0034, and plans nothing on `dw1_after` and on the dev database.
+
+**Schema diff 2: the dev database against a fresh apply.** `pg_dump -s -n public -n vault` of the dev database against `dw1_after`:
+no application object differs. The only lines are the Supabase platform's own default privileges for `supabase_admin` and its
+`GRANT USAGE ON SCHEMA public TO postgres`, which a database created by hand does not get. The corrections that were applied to the
+dev database by hand are all there; the HO database was not compared (no contact with HO in this work): if it lacks them, the
+runner refuses it (above) instead of accepting it.
+
+**Re-run on the throwaway PostgreSQL 17 cluster** (`ckdrishti` reset from its template, then the runner as `ckdrishti_owner`): 67
+migrations applied, level 0067, no patch; `db_owner_role()` = `ckdrishti_owner`; the runner signed in as the superuser refuses
+("applied by the owner of the application's objects (ckdrishti_owner ...), not postgres"). `check.sql`: first FAIL on check 15
+(`log_parameter_max_length` = -1, PostgreSQL's default), then, with `ALTER SYSTEM SET log_parameter_max_length = 0` on the throwaway
+cluster (what the DBA request asks for), `RESULT: every check passed` (one warn: `log_min_error_statement` = `error`). R7 proved
+on a disposable copy: with a damaged stored secret and two logging overrides (`ALTER ROLE authenticated IN DATABASE ... SET
+log_min_duration_statement = 0`, `ALTER DATABASE ... SET auto_explain.log_parameter_max_length = -1`) check.sql prints FAIL on
+checks 19 and 38 with the reason and ends `NOT READY` (exit code 3) instead of stopping; on a database without the vault schema check
+38 is a FAIL line too.

@@ -72,8 +72,20 @@ domain-joined).
 1. A new PostgreSQL instance, version **16 or later** (17 preferred, matching the proof), on 10.0.0.205: its own Windows service,
    data folder and port (for example 5433), UTF-8, time zone Asia/Kolkata, with the contrib extensions `pgcrypto` and `btree_gist`.
 2. Network: accepts connections from 10.0.1.98 only (`pg_hba.conf`, `scram-sha-256`), and the Windows firewall rule for that port.
-3. Logging: `log_statement` = `none` or `ddl` (never `all`; NVR passwords pass as function arguments); no `auto_explain` with
-   parameters.
+3. Logging. NVR passwords reach the database as function arguments, through the data API as bind parameters, which PostgreSQL writes
+   into its log with slow, sampled or failing statements. In `postgresql.conf` of this instance, and with NO per-role or per-database
+   override (`ALTER ROLE ... SET` / `ALTER DATABASE ... SET`, table `pg_db_role_setting`) for the database `ckdrishti` or any Drishti
+   role (`ckdrishti_owner`, `drishti_vault_keyholder`, `authenticator`, `anon`, `authenticated`, `service_role`, `drishti_auth`,
+   `app_web`, `media_service`, `monitor_worker`, `video_gateway`, `agent_service`, `fleet_signer`):
+   - `log_statement` = `none` or `ddl` (never `mod` or `all`);
+   - `log_parameter_max_length` = `0` and `log_parameter_max_length_on_error` = `0` (no bind parameters in any log line);
+   - `log_min_duration_statement` = `-1`, `log_min_duration_sample` = `-1`, `log_transaction_sample_rate` = `0` (no slow or sampled
+     statement logging; if the DBA needs it, the two parameter lengths above must stay 0);
+   - `log_min_error_statement` = `panic` preferred (the text of failing statements; parameters are already covered by the line above);
+   - `auto_explain` not loaded (`shared_preload_libraries`, `session_preload_libraries`, `local_preload_libraries`), or loaded with
+     `auto_explain.log_parameter_max_length` = `0`.
+   The read-only `deploy/windows/postgres/check.sql` (item 4) checks all of these, overrides included (checks 11 to 19), not only the
+   values of the session that runs it.
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md
    section 8): it creates `ckdrishti_owner` and the database `ckdrishti` in this instance. If `ckdrishti` was already made in the
    SHARED instance, it is not used for Drishti. The whole install order (bootstrap, Supabase Auth, the migrations with
