@@ -4,11 +4,14 @@
 
 Set-StrictMode -Version 2.0
 
-$script:DrishtiServiceNames = @('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')
+$script:DrishtiServiceNames = @('DrishtiPostgrest', 'DrishtiAuth', 'DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')
 # Stop the services people use first (no new video while the rest goes down), then the worker; go2rtc last. Start in reverse. The
-# TLS proxy (Caddy, final review C-I12) is the door: stopped first, started last.
-$script:DrishtiStopOrder = @('DrishtiProxy', 'DrishtiWeb', 'DrishtiGateway', 'DrishtiWorker', 'DrishtiGo2rtc')
-$script:DrishtiStartOrder = @('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')
+# TLS proxy (Caddy, final review C-I12) is the door: stopped first, started last. DW-2: the data API (PostgREST) and the sign-in service
+# (Supabase Auth), when this server runs them (a plain PostgreSQL server, no Supabase stack), are what the others call: started first,
+# stopped last.
+$script:DrishtiStopOrder = @('DrishtiProxy', 'DrishtiWeb', 'DrishtiGateway', 'DrishtiWorker', 'DrishtiGo2rtc', 'DrishtiAuth', 'DrishtiPostgrest')
+$script:DrishtiStartOrder = @('DrishtiPostgrest', 'DrishtiAuth', 'DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')
+$script:DrishtiDataServices = @('DrishtiPostgrest', 'DrishtiAuth')
 # The tables whose row counts a backup records and a restore must reproduce (same snapshot as the dump).
 $script:DrishtiCountTables = @(
   'public.organizations', 'public.profiles', 'public.regions', 'public.clusters', 'public.locations', 'public.assets', 'public.recorders',
@@ -68,8 +71,172 @@ function Get-DrishtiServiceDefinitions {
       Args = @('run', '--config', (Join-Path $Config.ConfigDir 'Caddyfile'), '--adapter', 'caddyfile')
       WorkDir = (Join-Path $Config.DataDir 'caddy'); EnvFile = (Join-Path $Config.ConfigDir 'proxy.env'); StopTimeoutSec = 10; DependsOn = @() }
   }
+  # DW-2: the data API and the sign-in service on this server (Drishti's own PostgreSQL instance elsewhere, no Supabase stack:
+  # docs/drishti/runbooks/install-citykart.md). Each program in its own folder (read and run by its own account only), its settings and
+  # secrets in its own env file (postgrest.env: PGRST_*; auth.env: GOTRUE_*), never on a command line. PostgREST reads only its
+  # environment (no argument); libpq.dll and the five DLLs it needs sit next to postgrest.exe, pinned by SHA-256 like the program
+  # (DataServices.Files). Supabase Auth runs `serve` only: its own migrations are a separate, explicit step (drishti-services.ps1
+  # -Action AuthMigrate, and update.ps1 when the pinned auth.exe changes).
+  if ($Config.ContainsKey('PostgrestExe') -and $Config.PostgrestExe) {
+    $defs += [pscustomobject]@{ Name = 'DrishtiPostgrest'; Display = 'CityKart Drishti data API (PostgREST)'; Exe = [string]$Config.PostgrestExe; Args = @()
+      WorkDir = (Split-Path -Parent ([string]$Config.PostgrestExe)); EnvFile = (Join-Path $Config.ConfigDir 'postgrest.env'); StopTimeoutSec = 10; DependsOn = @() }
+  }
+  if ($Config.ContainsKey('AuthExe') -and $Config.AuthExe) {
+    $defs += [pscustomobject]@{ Name = 'DrishtiAuth'; Display = 'CityKart Drishti sign-in service (Supabase Auth, Windows build)'; Exe = [string]$Config.AuthExe; Args = @('serve')
+      WorkDir = (Split-Path -Parent ([string]$Config.AuthExe)); EnvFile = (Join-Path $Config.ConfigDir 'auth.env'); StopTimeoutSec = 15; DependsOn = @() }
+  }
   $wanted = @($Config.Services)
   return @($defs | Where-Object { $wanted -contains $_.Name })
+}
+
+<#
+  DW-2 (pure): an env file's text as the service host reads it (DrishtiServiceHost.cs ReadEnvFile): KEY=VALUE lines, # comments and
+  blank lines skipped, the value trimmed and one pair of surrounding quotes removed. Returns an ordered hashtable. Nothing is printed.
+#>
+function ConvertFrom-DrishtiEnvText {
+  param([string]$Text = '')
+  $h = [ordered]@{}
+  foreach ($raw in ($Text -split "`r?`n")) {
+    $line = $raw.Trim()
+    if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
+    $eq = $line.IndexOf('=')
+    if ($eq -le 0) { continue }
+    $k = $line.Substring(0, $eq).Trim()
+    $v = $line.Substring($eq + 1).Trim()
+    if ($v.Length -ge 2 -and (($v[0] -eq '"' -and $v[$v.Length - 1] -eq '"') -or ($v[0] -eq "'" -and $v[$v.Length - 1] -eq "'"))) { $v = $v.Substring(1, $v.Length - 2) }
+    $h[$k] = $v
+  }
+  return $h
+}
+
+<# DW-2 (pure): a line of a program's output with a password in a connection address, or after password=, secret=, token=, hidden. #>
+function Hide-DrishtiSecretText {
+  param([string]$Text = '')
+  $t = $Text -replace '(?i)([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@\s]+@', '$1***@'
+  return ($t -replace '(?i)\b(password|passwd|pwd|secret|token|apikey)(\s*[=:]\s*)("[^"]*"|\S+)', '$1$2***')
+}
+
+<#
+  DW-2 (pure): which pinned program files of the data services (DataServices.Files: @{ File = 'postgrest\libpq.dll'; Sha256 = ... })
+  must be copied in from the approved folder. File is relative: the same path below DataServices.ApprovedDir (where the administrator
+  put the checked copies) and below InstallRoot (where the service runs it), and it must sit directly in the folder of a configured data
+  service. -Hash: a path -> its SHA-256 (lower case) or $null when it is missing. Per file: 'same' (the installed file is the pinned
+  one), 'copy' (the approved copy is the pinned one), or 'refuse' with the reason (the caller then changes nothing). The scripts never
+  download anything.
+#>
+function Get-DrishtiBinaryPlan {
+  param([object[]]$Files = @(), [Parameter(Mandatory)][string]$ApprovedDir, [Parameter(Mandatory)][string]$InstallRoot, [hashtable]$ServiceDirs = @{}, [Parameter(Mandatory)][scriptblock]$Hash)
+  $out = @()
+  foreach ($f in $Files) {
+    $rel = [string]$f.File
+    $pin = ([string]$f.Sha256).Trim().ToLowerInvariant()
+    $rec = [ordered]@{ File = $rel; Source = $null; Target = $null; Pin = $pin; Service = $null; Action = 'refuse'; Reason = $null }
+    if (-not $rel -or [IO.Path]::IsPathRooted($rel) -or $rel -match '(^|[\\/])\.\.([\\/]|$)' -or $rel -match '[:*?"<>|]') { $rec.Reason = "'$rel' is not a plain relative path"; $out += [pscustomobject]$rec; continue }
+    if ($pin -notmatch '^[0-9a-f]{64}$') { $rec.Reason = "the pin of $rel is not a SHA-256 (64 hexadecimal characters)"; $out += [pscustomobject]$rec; continue }
+    $rec.Source = Join-Path $ApprovedDir $rel
+    $rec.Target = Join-Path $InstallRoot $rel
+    $parent = [IO.Path]::GetFullPath((Split-Path -Parent $rec.Target)).TrimEnd('\')
+    foreach ($k in @($ServiceDirs.Keys)) { if ([IO.Path]::GetFullPath([string]$ServiceDirs[$k]).TrimEnd('\') -ieq $parent) { $rec.Service = $k } }
+    if (-not $rec.Service) { $rec.Reason = "$rel is not in the folder of a configured data service (PostgrestExe, AuthExe)"; $out += [pscustomobject]$rec; continue }
+    $installed = & $Hash $rec.Target
+    if ($installed -eq $pin) { $rec.Action = 'same'; $out += [pscustomobject]$rec; continue }
+    $approved = & $Hash $rec.Source
+    if ($approved -eq $pin) { $rec.Action = 'copy'; $out += [pscustomobject]$rec; continue }
+    $rec.Reason = if ($null -eq $approved) { "$($rec.Source) is missing (put the checked copy there; the scripts download nothing)" } else { "$($rec.Source) has SHA-256 $approved, not the pinned $pin" }
+    $out += [pscustomobject]$rec
+  }
+  return $out
+}
+
+<# DW-2: the data services' folders of this configuration (service name -> folder), for the services it runs. #>
+function Get-DrishtiDataServiceDirs {
+  param([Parameter(Mandatory)]$Config)
+  $dirs = @{}
+  if ($Config.ContainsKey('PostgrestExe') -and $Config.PostgrestExe -and @($Config.Services) -contains 'DrishtiPostgrest') { $dirs['DrishtiPostgrest'] = Split-Path -Parent ([string]$Config.PostgrestExe) }
+  if ($Config.ContainsKey('AuthExe') -and $Config.AuthExe -and @($Config.Services) -contains 'DrishtiAuth') { $dirs['DrishtiAuth'] = Split-Path -Parent ([string]$Config.AuthExe) }
+  return $dirs
+}
+
+<# DW-2: the plan of the configured data-service files (DataServices.Files) on this computer, read only (never through a link). #>
+function Get-DrishtiConfiguredBinaryPlan {
+  param([Parameter(Mandatory)]$Config)
+  if (-not ($Config.ContainsKey('DataServices') -and $Config.DataServices -and $Config.DataServices.Files)) { return @() }
+  $hash = { param($p) if ([IO.File]::Exists($p) -and -not ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)) { Get-DrishtiFileSha256 -Path $p } else { $null } }
+  return @(Get-DrishtiBinaryPlan -Files @($Config.DataServices.Files) -ApprovedDir ([string]$Config.DataServices.ApprovedDir) -InstallRoot ([string]$Config.InstallRoot) -ServiceDirs (Get-DrishtiDataServiceDirs -Config $Config) -Hash $hash)
+}
+
+<# DW-2: the variable that holds the application owner's password: Database.MigratePasswordEnv, else Database.PasswordEnv. #>
+function Get-DrishtiMigratePasswordEnv {
+  param([Parameter(Mandatory)]$Config)
+  $db = $Config.Database
+  if ($db.ContainsKey('MigratePasswordEnv') -and $db.MigratePasswordEnv) { return [string]$db.MigratePasswordEnv }
+  return [string]$db.PasswordEnv
+}
+
+<# DW-2: runs a child to its end, its output shown with any password hidden; the environment is given (never printed). Exit code. #>
+function Invoke-DrishtiQuietChild {
+  param([Parameter(Mandatory)][string]$FilePath, [string]$Arguments = '', [string]$WorkDir, [System.Collections.IDictionary]$Environment = @{})
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FilePath
+  $psi.Arguments = $Arguments
+  if ($WorkDir) { $psi.WorkingDirectory = $WorkDir }
+  foreach ($k in @($Environment.Keys)) { $psi.EnvironmentVariables[[string]$k] = [string]$Environment[$k] }
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $out = $p.StandardOutput.ReadToEndAsync()
+  $err = $p.StandardError.ReadToEndAsync()
+  $p.WaitForExit()
+  foreach ($l in (($out.Result + $err.Result) -split "`r?`n")) { if ($l) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
+  return $p.ExitCode
+}
+
+<#
+  DW-2: one psql script run as the application owner (Database.MigrateUser), the password from Database.MigratePasswordEnv (or
+  PasswordEnv) in that child's environment only. Used for the owner's grants on Auth's tables. Throws on a failure.
+#>
+function Invoke-DrishtiOwnerPsqlFile {
+  param([Parameter(Mandatory)]$Config, [string]$File, [string]$Command, [string]$Database, [switch]$DryRun)
+  if ([bool]$File -eq [bool]$Command) { throw 'Invoke-DrishtiOwnerPsqlFile needs -File or -Command (one of them).' }
+  $db = $Config.Database
+  $user = if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User }
+  $pwEnv = Get-DrishtiMigratePasswordEnv -Config $Config
+  $name = if ($Database) { $Database } else { [string]$db.Name }
+  Test-DrishtiDbName -Name $name
+  $what = if ($File) { "-f $File" } else { "-c <$($Command.Length) characters>" }
+  if ($DryRun) { Write-DrishtiStep -Kind plan -Message "would run: psql $what as $user (database $name; password from `$env:$pwEnv, passed as PGPASSWORD to the child only)"; return }
+  $pw = [Environment]::GetEnvironmentVariable($pwEnv)
+  if (-not $pw) { throw "Environment variable $pwEnv (the application owner's password) is not set." }
+  Write-DrishtiStep -Message "run: psql $what as $user (database $name)"
+  $argText = if ($File) { "-X -q -v ON_ERROR_STOP=1 -d $name -f `"$File`"" } else { "-X -q -v ON_ERROR_STOP=1 -d $name -c `"$($Command -replace '"', '\"')`"" }
+  $code = Invoke-DrishtiQuietChild -FilePath (Join-Path ([string]$db.PgBin) 'psql.exe') -Arguments $argText -Environment ([ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGPASSWORD = $pw })
+  if ($code -ne 0) { throw "psql $what failed (exit code $code)." }
+}
+
+<#
+  DW-2: Supabase Auth's own migrations (`auth.exe migrate`), with the settings of auth.env in that child's environment only (the
+  database address with Auth's password is in that file, readable by DrishtiAuth and the Administrators), output shown with any password
+  hidden; then the application owner's grants on Auth's tables (deploy/windows/postgres/bootstrap-owner-after-auth.sql, as
+  Database.MigrateUser), which a new Auth version's tables need too (the script only grants: safe to repeat).
+#>
+function Invoke-DrishtiAuthMigrate {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$ScriptRoot, [switch]$DryRun)
+  $exe = [string]$Config.AuthExe
+  $envFile = Join-Path $Config.ConfigDir 'auth.env'
+  $grants = Join-Path $ScriptRoot 'postgres\bootstrap-owner-after-auth.sql'
+  if ($DryRun) {
+    Write-DrishtiStep -Kind plan -Message "would run: $exe migrate (the settings of $envFile in its own environment only; output shown with passwords hidden)"
+    Invoke-DrishtiOwnerPsqlFile -Config $Config -File $grants -DryRun
+    return
+  }
+  if (-not (Test-Path -LiteralPath $exe)) { throw "$exe is missing: copy the pinned auth.exe in first (update.ps1 does, from DataServices.ApprovedDir)." }
+  if (-not (Test-Path -LiteralPath $envFile)) { throw "$envFile is missing: make it with node scripts/gen-secrets.mjs --production --data-services --out-dir $($Config.ConfigDir)." }
+  $settings = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($envFile))
+  Write-DrishtiStep -Message "run: $exe migrate (settings from $envFile)"
+  $code = Invoke-DrishtiQuietChild -FilePath $exe -Arguments 'migrate' -WorkDir (Split-Path -Parent $exe) -Environment $settings
+  if ($code -ne 0) { throw "Supabase Auth's migrations failed (exit code $code): see its lines above." }
+  Invoke-DrishtiOwnerPsqlFile -Config $Config -File $grants
 }
 
 function Get-DrishtiServiceAccount {
@@ -131,14 +298,23 @@ function New-DrishtiPgStartInfo {
     $i = if ($Interactive) { '-i ' } else { '' }
     $psi.Arguments = "exec $i$($db.Container) $Tool -U $($db.User) $Arguments"
   } else {
+    # DW-2: the password from the variable named by Database.PasswordEnv, or (a scheduled backup, where no person sets a variable)
+    # from Database.PassFile, a libpq password file in the locked configuration folder (Administrators only; never in the backup
+    # folder), named to the child as PGPASSFILE. Either way it never reaches a command line or a log.
     $pw = [Environment]::GetEnvironmentVariable([string]$db.PasswordEnv)
-    if (-not $pw) { throw "Environment variable $($db.PasswordEnv) (Database.PasswordEnv) is not set." }
+    $passFile = if ($db.ContainsKey('PassFile') -and $db.PassFile) { [string]$db.PassFile } else { $null }
+    if (-not $pw -and -not $passFile) { throw "Environment variable $($db.PasswordEnv) (Database.PasswordEnv) is not set (and no Database.PassFile is configured)." }
+    if (-not $pw) {
+      if (-not (Test-Path -LiteralPath $passFile)) { throw "Database.PassFile $passFile is missing." }
+      $pfProblems = @(Test-DrishtiPathAcl -Path $passFile -Secret -TrustOperator)
+      if ($pfProblems.Count -gt 0) { throw "Refused: others may read or change the password file ($($pfProblems -join '; ')). Run drishti-services.ps1 -Action RepairAcl." }
+    }
     $psi.FileName = Join-Path $db.PgBin "$Tool.exe"
     $psi.Arguments = $Arguments
     $psi.EnvironmentVariables['PGHOST'] = [string]$db.Host
     $psi.EnvironmentVariables['PGPORT'] = [string]$db.Port
     $psi.EnvironmentVariables['PGUSER'] = [string]$db.User
-    $psi.EnvironmentVariables['PGPASSWORD'] = $pw
+    if ($pw) { $psi.EnvironmentVariables['PGPASSWORD'] = $pw } else { $psi.EnvironmentVariables['PGPASSFILE'] = $passFile }
   }
   $psi.UseShellExecute = $false
   return $psi
@@ -823,7 +999,7 @@ function Get-DrishtiAclPlan {
   & $add $Config.LogDir @() @() @() $false
   foreach ($d in $Definitions) { & $add (Join-Path $Config.LogDir $d.Name) @() @($accounts[$d.Name]) @() $false }
   & $add $Config.BackupDir @() @() $web $true
-  if ($Config.ContainsKey('VaultKey') -and $Config.VaultKey -and $Config.VaultKey.KeyBackupDir) { & $add $Config.VaultKey.KeyBackupDir @() @() @() $true }
+  if ($Config.ContainsKey('VaultKey') -and $Config.VaultKey -is [hashtable] -and $Config.VaultKey.ContainsKey('KeyBackupDir') -and $Config.VaultKey.KeyBackupDir) { & $add $Config.VaultKey.KeyBackupDir @() @() @() $true }
   $go = @($Definitions | Where-Object { $_.Name -eq 'DrishtiGo2rtc' })
   if ($go.Count -gt 0 -and $Config.Go2rtcExe) { & $add (Split-Path -Parent $Config.Go2rtcExe) @($accounts['DrishtiGo2rtc']) @() @() $false }
   $proxy = @($Definitions | Where-Object { $_.Name -eq 'DrishtiProxy' })
@@ -832,6 +1008,13 @@ function Get-DrishtiAclPlan {
     & $add (Join-Path $Config.ConfigDir 'certs') @($accounts['DrishtiProxy']) @() @() $true
     & $add (Join-Path $Config.DataDir 'caddy') @() @($accounts['DrishtiProxy']) @() $true
   }
+  # DW-2: each data service's program folder (postgrest.exe and its pinned DLLs, auth.exe) read and run by its own account only; the
+  # approved folder (the checked copies update.ps1 copies in) by the Administrators only.
+  foreach ($n in $script:DrishtiDataServices) {
+    $one = @($Definitions | Where-Object { $_.Name -eq $n })
+    if ($one.Count -gt 0) { & $add $one[0].WorkDir @($accounts[$n]) @() @() $false }
+  }
+  if ($Config.ContainsKey('DataServices') -and $Config.DataServices -and $Config.DataServices.ApprovedDir) { & $add ([string]$Config.DataServices.ApprovedDir) @() @() @() $false }
   # A path below another one is locked after it (its reset would undo the child's own entries otherwise).
   $i = 0
   $ordered = @($plan.ToArray() | ForEach-Object { [pscustomobject]@{ Depth = ([IO.Path]::GetFullPath($_.Path).TrimEnd('\') -split '\\').Count; Index = $i++; Entry = $_ } } | Sort-Object Depth, Index | ForEach-Object { $_.Entry })
@@ -962,10 +1145,11 @@ function Get-DrishtiRunnerCommand {
   $psql = Join-Path ([string]$db.PgBin) 'psql.exe'
   $list = @($runner, '--psql', $psql, '--dir', (Join-Path $Release 'supabase\migrations'))
   if ($Plan) { $list += '--dry-run' }
+  $pwEnv = Get-DrishtiMigratePasswordEnv -Config $Config # DW-2: the owner's own variable when the client tools use another login
   return @{
-    FilePath = [string]$Config.NodeExe; Arguments = $list; PasswordEnv = [string]$db.PasswordEnv
+    FilePath = [string]$Config.NodeExe; Arguments = $list; PasswordEnv = $pwEnv
     Environment = [ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGDATABASE = $name }
-    Shown = "node $runner --psql $psql$(if ($Plan) { ' --dry-run' }) (PGHOST=$($db.Host) PGPORT=$($db.Port) PGUSER=$user PGDATABASE=$name; password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to the child only)"
+    Shown = "node $runner --psql $psql$(if ($Plan) { ' --dry-run' }) (PGHOST=$($db.Host) PGPORT=$($db.Port) PGUSER=$user PGDATABASE=$name; password from `$env:$pwEnv, passed as PGPASSWORD to the child only)"
   }
 }
 

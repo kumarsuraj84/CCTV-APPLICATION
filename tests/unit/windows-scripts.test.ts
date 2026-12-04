@@ -72,7 +72,8 @@ afterAll(() => {
 describe.skipIf(!windows)('Windows deployment scripts (P5.4; nothing installed, nothing changed)', () => {
   it('every script parses with the PowerShell parser', () => {
     const files = scripts()
-    expect(files.map((f) => path.basename(f)).sort()).toEqual(['Drishti.Common.ps1', ...TOP].sort())
+    // DW-2: plus the Supabase Auth build script (deploy/windows/auth; parsed here, never run by the tests).
+    expect(files.map((f) => path.basename(f)).sort()).toEqual(['Drishti.Common.ps1', 'build-auth.ps1', ...TOP].sort())
     const list = files.map((f) => `'${f.replace(/'/g, "''")}'`).join(',')
     const cmd = `$n=0; foreach ($f in @(${list})) { $t=$null; $e=$null; [System.Management.Automation.Language.Parser]::ParseFile($f,[ref]$t,[ref]$e) | Out-Null; foreach ($x in $e) { $n++; Write-Output "$f $($x.Extent.StartLineNumber): $($x.Message)" } }; Write-Output "errors=$n"`
     // Parsing only (nothing runs), one process for every script, the command on standard input.
@@ -652,6 +653,159 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     expect(r.out).toMatch(/live database/)
     expect(ps('restore.ps1', ['-ConfigPath', config, '-BackupPath', dir, '-TargetDatabase', 'copy1', '-DryRun']).out).toMatch(/needs -CreateDatabase/)
     expect(ps('restore.ps1', ['-ConfigPath', config, '-BackupPath', dir, '-TargetDatabase', 'postgres', '-AllowLiveDatabase', '-DropAfterVerify', '-DryRun']).out).toMatch(/never applies to the live database/)
+  })
+
+  // ── DW-2: PostgREST and Supabase Auth as services, pinned program files, the backup login, the NAS copy ──
+  const dataConfig = (name: string, extra = '') => {
+    const file = path.join(dir, `${name}.config.psd1`)
+    const ir = `${dir}\\Drishti`
+    writeFileSync(file, readFileSync(config, 'utf8')
+      .replace("Services = @('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb')", "Services = @('DrishtiPostgrest', 'DrishtiAuth', 'DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb')")
+      .replace(/  Database = @\{[^\n]*\n/, `  Database = @{ Mode = 'Direct'; PgBin = 'C:\\pg\\bin'; Host = '10.9.9.9'; Port = 5433; User = 'ckdrishti_backup'; PasswordEnv = 'DRISHTI_BACKUP_PASSWORD'; PassFile = '${ir}\\config\\backup.pgpass'; MigrateUser = 'ckdrishti_owner'; MigratePasswordEnv = 'DRISHTI_OWNER_PASSWORD'; Name = 'ckdrishti' }\n`)
+      .replace("  MigrationMode = 'DbUrl'", [
+        "  MigrationMode = 'Runner'",
+        `  PostgrestExe = '${ir}\\postgrest\\postgrest.exe'; AuthExe = '${ir}\\auth\\auth.exe'`,
+        `  DataServices = @{ ApprovedDir = '${dir}\\approved'; Files = @(@{ File = 'postgrest\\pin-a.txt'; Sha256 = '${createHash('sha256').update('pinned-a').digest('hex')}' }, @{ File = 'auth\\pin-b.txt'; Sha256 = '${createHash('sha256').update('pinned-b').digest('hex')}' }) }`,
+        `  Nas = @{ Path = '${dir}\\nas'; Days = 90; KeepAtLeast = 14 }`,
+        extra,
+      ].join('\r\n')))
+    return file
+  }
+
+  it('DW-2 install -WhatIf: DrishtiPostgrest and DrishtiAuth first, own accounts and program folders, env files read by their own service only, no secret on a command line', () => {
+    const file = dataConfig('data')
+    const r = ps('drishti-services.ps1', ['-Action', 'Install', '-ConfigPath', file, '-WhatIf'])
+    expect(r.status, r.out).toBe(0)
+    order(r.out, ['New-Service -Name DrishtiPostgrest', 'New-Service -Name DrishtiAuth', 'New-Service -Name DrishtiGo2rtc', 'New-Service -Name DrishtiWeb'])
+    for (const s of ['DrishtiPostgrest', 'DrishtiAuth']) {
+      expect(r.out).toContain(`sc.exe config ${s} start= delayed-auto obj= NT SERVICE\\${s}`)
+      expect(r.out).toMatch(new RegExp(`would lock \\S+\\\\logs\\\\${s}: .* NT SERVICE\\\\${s}:\\(OI\\)\\(CI\\)M`))
+    }
+    expect(r.out).toMatch(/would lock \S+\\Drishti\\postgrest: .* NT SERVICE\\DrishtiPostgrest:\(OI\)\(CI\)RX/)
+    expect(r.out).toMatch(/would lock \S+\\Drishti\\auth: .* NT SERVICE\\DrishtiAuth:\(OI\)\(CI\)RX/)
+    expect(r.out).toMatch(/would lock \S+\\config\\postgrest\.env: .* NT SERVICE\\DrishtiPostgrest:R/)
+    expect(r.out).toMatch(/would lock \S+\\config\\auth\.env: .* NT SERVICE\\DrishtiAuth:R/)
+    for (const l of r.out.split(/\r?\n/).filter((x) => /would lock \S+\\(Drishti\\postgrest|config\\postgrest\.env):/.test(x))) expect(l).not.toMatch(/Drishti(Auth|Web|Worker|Gateway|Go2rtc):/)
+    for (const l of r.out.split(/\r?\n/).filter((x) => /would lock \S+\\(Drishti\\auth|config\\auth\.env):/.test(x))) expect(l).not.toMatch(/Drishti(Postgrest|Web|Worker|Gateway|Go2rtc):/)
+    // The approved folder and the backup login's password file: the Administrators and SYSTEM only.
+    expect(r.out).toMatch(/would lock \S+\\approved: /)
+    expect(r.out).not.toMatch(/would lock \S+\\approved: [^\n]*NT SERVICE/)
+    expect(r.out).toMatch(/would lock \S+\\config\\backup\.pgpass: /)
+    expect(r.out).not.toMatch(/would lock \S+\\config\\backup\.pgpass: [^\n]*NT SERVICE/)
+    // The host's .conf names the env file and the program; the secrets never reach a command line.
+    const conf = psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '$d = @(Get-DrishtiServiceDefinitions -Config $c)', "ConvertTo-DrishtiHostConf -Definition ($d | Where-Object Name -eq 'DrishtiAuth') -Config $c", "ConvertTo-DrishtiHostConf -Definition ($d | Where-Object Name -eq 'DrishtiPostgrest') -Config $c"])
+    expect(conf).toMatch(/exe=\S+\\auth\\auth\.exe\r?\narg=serve\r?\nworkdir=\S+\\auth\r?\nenvfile=\S+\\config\\auth\.env/)
+    expect(conf).toMatch(/exe=\S+\\postgrest\\postgrest\.exe\r?\nworkdir=\S+\\postgrest\r?\nenvfile=\S+\\config\\postgrest\.env/)
+    expect(conf).not.toMatch(/PGRST_|GOTRUE_|password/i)
+    // Stop order: the data services last; start order: first.
+    const st = ps('drishti-services.ps1', ['-Action', 'Restart', '-ConfigPath', file, '-WhatIf'])
+    order(st.out, ['would stop DrishtiWeb', 'would stop DrishtiAuth', 'would stop DrishtiPostgrest', 'would start DrishtiPostgrest', 'would start DrishtiAuth', 'would start DrishtiWeb'])
+    expect(readdirSync(dir)).not.toContain('Drishti')
+  })
+
+  it("DW-2 AuthMigrate -WhatIf: auth.exe migrate with auth.env's settings in its own environment, then the owner's grants as the owner", () => {
+    const r = ps('drishti-services.ps1', ['-Action', 'AuthMigrate', '-ConfigPath', dataConfig('authmigrate'), '-WhatIf'])
+    expect(r.status, r.out).toBe(0)
+    order(r.out, ['would run: ', 'auth.exe migrate (the settings of ', 'auth.env in its own environment only', 'bootstrap-owner-after-auth.sql as ckdrishti_owner', 'password from $env:DRISHTI_OWNER_PASSWORD'])
+    expect(ps('drishti-services.ps1', ['-Action', 'AuthMigrate', '-ConfigPath', config, '-WhatIf']).out).toMatch(/AuthExe is not set/)
+  })
+
+  it('DW-2 decisions on made-up data: the pinned-file plan, the env-file reader, the password mask', () => {
+    const pin = (s: string) => createHash('sha256').update(s).digest('hex')
+    const out = psCommon([
+      `$h = @{ 'C:\\I\\pg\\same.dll' = '${pin('a')}'; 'C:\\A\\pg\\new.dll' = '${pin('b')}'; 'C:\\I\\pg\\new.dll' = '${pin('old')}'; 'C:\\A\\pg\\bad.dll' = '${pin('evil')}' }`,
+      '$hash = { param($p) if ($h.ContainsKey($p)) { $h[$p] } else { $null } }',
+      `$files = @(@{ File = 'pg\\same.dll'; Sha256 = '${pin('a')}' }, @{ File = 'pg\\new.dll'; Sha256 = '${pin('b')}' }, @{ File = 'pg\\bad.dll'; Sha256 = '${pin('b')}' }, @{ File = 'pg\\gone.dll'; Sha256 = '${pin('c')}' }, @{ File = '..\\x.dll'; Sha256 = '${pin('c')}' }, @{ File = 'pg\\short.dll'; Sha256 = 'abc' }, @{ File = 'other\\x.dll'; Sha256 = '${pin('c')}' })`,
+      "$plan = @(Get-DrishtiBinaryPlan -Files $files -ApprovedDir 'C:\\A' -InstallRoot 'C:\\I' -ServiceDirs @{ DrishtiPostgrest = 'C:\\I\\pg' } -Hash $hash)",
+      '$plan | ForEach-Object { "bin=$($_.File)|$($_.Action)|$($_.Service)|$($_.Reason)" }',
+      '$e = ConvertFrom-DrishtiEnvText -Text "# c`r`nA=1`r`n  B = \'two\' `r`nC=`"x=y`"`r`nnot a line`r`n"',
+      '"env=$($e.Keys -join \',\')|$($e[\'A\'])|$($e[\'B\'])|$($e[\'C\'])"',
+      '"mask=$(Hide-DrishtiSecretText -Text \'level=error msg=failed dsn=postgres://drishti_auth:S3cr3t-Value@10.0.0.205:5432/ckdrishti password=hunter22 token: abc\')"',
+    ])
+    expect(out).toMatch(/^bin=pg\\same\.dll\|same\|DrishtiPostgrest\|$/m)
+    expect(out).toMatch(/^bin=pg\\new\.dll\|copy\|DrishtiPostgrest\|$/m)
+    expect(out).toMatch(/^bin=pg\\bad\.dll\|refuse\|DrishtiPostgrest\|C:\\A\\pg\\bad\.dll has SHA-256 [0-9a-f]{64}, not the pinned/m)
+    expect(out).toMatch(/^bin=pg\\gone\.dll\|refuse\|DrishtiPostgrest\|C:\\A\\pg\\gone\.dll is missing \(put the checked copy there; the scripts download nothing\)/m)
+    expect(out).toMatch(/^bin=\.\.\\x\.dll\|refuse\|\|'\.\.\\x\.dll' is not a plain relative path/m)
+    expect(out).toMatch(/^bin=pg\\short\.dll\|refuse\|\|the pin of pg\\short\.dll is not a SHA-256/m)
+    expect(out).toMatch(/^bin=other\\x\.dll\|refuse\|\|other\\x\.dll is not in the folder of a configured data service/m)
+    expect(out).toMatch(/^env=A,B,C\|1\|two\|x=y$/m)
+    expect(out).toMatch(/^mask=level=error msg=failed dsn=postgres:\/\/drishti_auth:\*\*\*@10\.0\.0\.205:5432\/ckdrishti password=\*\*\* token: \*\*\*$/m)
+    expect(out).not.toMatch(/S3cr3t|hunter22/)
+  })
+
+  it('DW-2 update -DryRun: a missing or wrong approved program file is refused before anything else; the plan names each file', () => {
+    const file = dataConfig('upd')
+    const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
+    expect(r.status).not.toBe(0)
+    expect(r.out).toMatch(/program file postgrest\\pin-a\.txt: refuse \(\S+\\approved\\postgrest\\pin-a\.txt is missing/)
+    expect(r.out).toMatch(/Refused before anything was changed: /)
+    expect(r.out).not.toMatch(/reading the migration runner's plan|robocopy|would stop|npm ci/)
+    // With the checked copies in the approved folder (plain data files here): planned as copies; then the runner's plan is read (and
+    // refused here without the owner's password variable), still before anything is built or stopped.
+    mkdirSync(path.join(dir, 'approved', 'postgrest'), { recursive: true })
+    mkdirSync(path.join(dir, 'approved', 'auth'), { recursive: true })
+    writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
+    writeFileSync(path.join(dir, 'approved', 'auth', 'pin-b.txt'), 'pinned-b')
+    const r2 = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
+    expect(r2.out).toMatch(/program file postgrest\\pin-a\.txt: copy/)
+    expect(r2.out).toMatch(/program file auth\\pin-b\.txt: copy/)
+    order(r2.out, ['program file auth', "reading the migration runner's plan", 'Environment variable DRISHTI_OWNER_PASSWORD'])
+    expect(r2.out).not.toMatch(/robocopy|would stop|npm ci/)
+    rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
+  })
+
+  it('DW-2 backup -DryRun -CopyToNas: the NAS copy checked there by SHA-256, its own retention; never with the key folder; the CityKart example fits', () => {
+    const file = dataConfig('nas')
+    const r = ps('backup.ps1', ['-ConfigPath', file, '-Tag', 'nightly', '-CopyToNas', '-ApplyRetention', '-DryRun'])
+    expect(r.status, r.out).toBe(0)
+    expect(r.out).toMatch(/would copy \S+-nightly to \S+\\nas\\\d{8}-\d{6}-nightly \(robocopy, never through a link\), then check the dump's SHA-256 on the NAS/)
+    expect(r.out).toMatch(/would apply the retention on \S+\\nas \(older than 90 days, beyond the newest 14\)/)
+    // The NAS path may not be, contain or lie inside the key folder (or the local backup folder).
+    const bad = path.join(dir, 'nas-bad.config.psd1')
+    writeFileSync(bad, readFileSync(file, 'utf8').replace(`Path = '${dir}\\nas'`, `Path = '${dir}\\keys\\nas'`))
+    const b = ps('backup.ps1', ['-ConfigPath', bad, '-Tag', 'x', '-CopyToNas', '-DryRun'])
+    expect(b.status).not.toBe(0)
+    expect(b.out).toMatch(/Nas\.Path \(\S+\) must not be, contain or lie inside/)
+    expect(ps('backup.ps1', ['-ConfigPath', config, '-Tag', 'x', '-CopyToNas', '-DryRun']).out).toMatch(/-CopyToNas needs Nas\.Path/)
+    // VaultKey.Mode 'None' with no KeyBackupDir (the CityKart app server: the key stays on the database server) is a valid configuration
+    // under strict mode (the DW-2 rehearsal found a strict-mode error here).
+    const none = path.join(dir, 'nas-none.config.psd1')
+    writeFileSync(none, readFileSync(file, 'utf8').replace(/  VaultKey = @\{[^\n]*\n/, "  VaultKey = @{ Mode = 'None' }\n"))
+    const n = ps('backup.ps1', ['-ConfigPath', none, '-Tag', 'nightly', '-CopyToNas', '-DryRun'])
+    expect(n.status, n.out).toBe(0)
+    expect(n.out).toMatch(/would copy \S+-nightly to \S+\\nas\\/)
+    // The CityKart example: a plain PostgreSQL server (Direct + Runner), the six services, every program file pinned, no Docker.
+    const ck = psCommon([
+      `$c = Read-DrishtiConfig -Path ${quote(path.join(WIN, 'drishti.config.citykart.example.psd1'))}`,
+      'Assert-DrishtiConfigConsistent -Config $c -ForUpdate',
+      '"names=$((@(Get-DrishtiServiceDefinitions -Config $c) | ForEach-Object Name) -join \',\')"',
+      '"files=$(@($c.DataServices.Files).Count)|$(@($c.DataServices.Files | Where-Object { $_.Sha256 -match \'^[0-9a-f]{64}$\' }).Count)"',
+      '"dirs=$((Get-DrishtiDataServiceDirs -Config $c).Keys -join \',\')"',
+      '"db=$($c.Database.Host)|$($c.Database.Name)|$($c.Database.User)|$($c.Database.MigrateUser)|$($c.MigrationMode)|$($c.VaultKey.Mode)|$($c.Nas.Path)"',
+      '"docker=$($c.ContainsKey(\'DockerExe\'))"',
+    ])
+    expect(ck).toMatch(/^names=DrishtiWeb,DrishtiWorker,DrishtiGateway,DrishtiGo2rtc,DrishtiPostgrest,DrishtiAuth$/m)
+    expect(ck).toMatch(/^files=8\|8$/m)
+    expect(ck).toMatch(/^dirs=(DrishtiPostgrest,DrishtiAuth|DrishtiAuth,DrishtiPostgrest)$/m)
+    expect(ck).toMatch(/^db=10\.0\.0\.205\|ckdrishti\|ckdrishti_backup\|ckdrishti_owner\|Runner\|None\|\\\\10\.0\.0\.25\\ckapplications_data\\CKDRISHTI_DATA$/m)
+    expect(ck).toMatch(/^docker=False$/m)
+    rmSync(path.join(dir, 'backups'), { recursive: true, force: true })
+  })
+
+  it('DW-2 restore -DryRun on a plain PostgreSQL server: a superuser login for this run only, then the runner and check.sql on the result', () => {
+    const file = dataConfig('rs')
+    const bk = path.join(dir, 'bk-dw2')
+    mkdirSync(bk, { recursive: true })
+    const dump = Buffer.from('not a real dump')
+    writeFileSync(path.join(bk, 'db.dump'), dump)
+    writeFileSync(path.join(bk, 'manifest.json'), JSON.stringify({ kind: 'drishti-backup', migration: '20261021000066', dump: { sha256: createHash('sha256').update(dump).digest('hex'), bytes: dump.length } }))
+    const r = ps('restore.ps1', ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw2', '-CreateDatabase', '-SourcePath', ROOT, '-DbUser', 'postgres', '-DbPasswordEnv', 'DRISHTI_DBA_PASSWORD', '-ApplyMigrations', '-DryRun'])
+    expect(r.status, r.out).toBe(0)
+    order(r.out, ['would create the new database OWNED by ckdrishti_owner', 'PUBLIC may not connect; CONNECT for authenticator, drishti_auth, ckdrishti_backup', 'would connect as postgres (password from $env:DRISHTI_DBA_PASSWORD',
+      "would then run the release's migration runner on drishti_restore_dw2 (applying the missing migrations)", 'PGUSER=ckdrishti_owner', 'password from $env:DRISHTI_OWNER_PASSWORD',
+      'check.sql on drishti_restore_dw2 as postgres (-v owner=ckdrishti_owner; exit code 3 = a check failed)'])
+    rmSync(bk, { recursive: true, force: true })
   })
 })
 

@@ -17,6 +17,9 @@
      database's owner, privileges and per-database settings). An in-place `pg_restore --clean` is not used: on a Supabase database it
      fails (partitioned realtime tables), so the copy-and-swap is the only path, and a failure at any step leaves the live database as
      it was. Tested on disposable databases only (tests/integration/backup-restore.test.ts); never against the owner's live database.
+  DW-2 (MigrationMode Runner, a plain PostgreSQL server such as CityKart's 10.0.0.205): run by the DBA or with a superuser login
+  (-DbUser, -DbPasswordEnv, or Database.RestoreUser / RestorePasswordEnv); after the proof (and the swap) the release's runner (its
+  plan, or -ApplyMigrations with -SourcePath) and postgres\check.sql run on the result; a check that fails makes the restore fail.
   -ResultPath writes the proof as JSON (counts, levels, verdicts; no secret, no row value). -DryRun / -WhatIf: plan only.
   Exit code 0 when every check passed, 1 otherwise (and for the live path: the live database unchanged unless the swap was reported).
 
@@ -38,6 +41,15 @@ param(
   [string]$ExpectedMigration,
   [string]$SourcePath,
   [string]$ResultPath,
+  # DW-2 (a plain PostgreSQL server, Direct mode): a restore is a superuser task (deploy/windows/postgres/README.md). -DbUser and
+  # -DbPasswordEnv name the login for THIS run (the password read from that variable, handed to each client program as PGPASSWORD in
+  # its own environment only); without them Database.RestoreUser / Database.RestorePasswordEnv, else Database.User / PasswordEnv.
+  [ValidatePattern('^[a-z_][a-z0-9_]{0,62}$')][string]$DbUser,
+  [ValidatePattern('^[A-Za-z_][A-Za-z0-9_]{0,62}$')][string]$DbPasswordEnv,
+  # DW-2, MigrationMode Runner: after the proof (and the swap), the release's runner applies the missing migrations as the owner
+  # (MigrateUser; its password from Database.MigratePasswordEnv). Without it the runner only shows its plan.
+  [switch]$ApplyMigrations,
+  [switch]$SkipCheckSql,
   # Tests only, on a disposable database named drishti_restore*: makes the swap fail after one of its steps (re-review M-new-3).
   [ValidateSet('', 'AfterClose', 'AfterFirstRename')][string]$SimulateSwapFailure = '',
   [switch]$DryRun
@@ -50,7 +62,23 @@ $started = Get-Date
 $script:restoreFailed = $false
 
 $config = Read-DrishtiConfig -Path $ConfigPath
+# The configuration's own login (the backup login on a plain PostgreSQL server): it keeps CONNECT on a database this run creates.
+$configUser = if ($config.Database.ContainsKey('User')) { [string]$config.Database.User } else { '' }
+# DW-2: the login of this run (a copy of the configuration's database block: the file is never changed).
+$restoreUser = if ($DbUser) { $DbUser } elseif ($config.Database.ContainsKey('RestoreUser') -and $config.Database.RestoreUser) { [string]$config.Database.RestoreUser } else { $null }
+$restorePwEnv = if ($DbPasswordEnv) { $DbPasswordEnv } elseif ($config.Database.ContainsKey('RestorePasswordEnv') -and $config.Database.RestorePasswordEnv) { [string]$config.Database.RestorePasswordEnv } else { $null }
+if ($restoreUser -or $restorePwEnv) {
+  if ($config.Database.Mode -ne 'Direct') { throw '-DbUser / -DbPasswordEnv (Database.RestoreUser / RestorePasswordEnv) are for Database.Mode Direct.' }
+  $copy = @{}
+  foreach ($k in @($config.Database.Keys)) { $copy[$k] = $config.Database[$k] }
+  if ($restoreUser) { $copy['User'] = $restoreUser }
+  if ($restorePwEnv) { $copy['PasswordEnv'] = $restorePwEnv; $copy.Remove('PassFile') }
+  $config['Database'] = $copy
+}
 $db = $config.Database
+$migrationMode = if ($config.ContainsKey('MigrationMode')) { [string]$config.MigrationMode } else { '' }
+$isRunner = $migrationMode -eq 'Runner'
+$checkSql = Join-Path $PSScriptRoot 'postgres\check.sql'
 Test-DrishtiDbName -Name $TargetDatabase
 $live = if ($db.ContainsKey('Name')) { [string]$db.Name } else { 'postgres' }
 # Creating, dropping and renaming databases run from a connection to template1: never from a database that is being created or renamed.
@@ -82,14 +110,18 @@ function Get-DrishtiPendingAdvice {
 # DW-1 fix round 1 (R1): with the runner, the restored objects must belong to the migration login (the runner and public.db_owner_role()
 # take the owner from public.organizations). A new database is therefore created OWNED by that login (pg_restore then keeps the objects'
 # owners from the dump), and the proof below refuses a copy whose objects belong to someone else.
-$runnerOwner = if ([string]$config.MigrationMode -eq 'Runner') { if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User } } else { $null }
+$runnerOwner = if ($isRunner) { if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User } } else { $null }
 if ($runnerOwner -and $runnerOwner -notmatch '^[a-z_][a-z0-9_]*$') { throw "Database.MigrateUser '$runnerOwner' is not a plain lower-case role name." }
 $suffix = (Get-Date).ToString('yyyyMMddHHmmss')
 $work = if ($isLive) { "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_restored_$suffix" } else { $TargetDatabase }
 $kept = "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_before_restore_$suffix"
 
 if ($dry) {
-  if ($runnerOwner) { Write-DrishtiStep -Kind plan -Message "would create the new database OWNED by $runnerOwner (the migration login) and refuse the copy unless public.organizations belongs to $runnerOwner (the runner's owner)" }
+  if ($runnerOwner) {
+    Write-DrishtiStep -Kind plan -Message "would create the new database OWNED by $runnerOwner (the migration login) and refuse the copy unless public.organizations belongs to $runnerOwner (the runner's owner)"
+    $connectPlan = @('authenticator', 'drishti_auth') + @($configUser | Where-Object { $_ -match '^[a-z_][a-z0-9_]*$' -and $_ -ne $runnerOwner })
+    Write-DrishtiStep -Kind plan -Message "would set the new database's rights (not in a dump): PUBLIC may not connect; CONNECT for $($connectPlan -join ', ') (those that exist)"
+  }
   if ($CreateDatabase) { Write-DrishtiStep -Kind plan -Message "would create the database $TargetDatabase (from template0) and pg_restore --exit-on-error the dump into it" }
   else {
     if ($PreRestoreBackup) { Write-DrishtiStep -Kind plan -Message "would back up the live database first (backup.ps1 -Database $TargetDatabase -Tag before-restore)" }
@@ -97,6 +129,14 @@ if ($dry) {
   }
   Write-DrishtiStep -Kind plan -Message 'would compare the row counts, the migration level and the Vault (every secret, the canary, the root key hash)'
   if ($ExpectedMigration) { Write-DrishtiStep -Kind plan -Message "would compare the level with this release's ($ExpectedMigration); when it is lower: $(Get-DrishtiPendingAdvice)" }
+  if ($db.Mode -eq 'Direct') { Write-DrishtiStep -Kind plan -Message "would connect as $($db.User) (password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to each client program only)" }
+  if ($isRunner) {
+    $final = if ($isLive) { $TargetDatabase } else { $work }
+    $rel = if ($SourcePath) { $SourcePath } else { '<the release: -SourcePath>' }
+    $rc = Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $final -Plan:(-not $ApplyMigrations)
+    Write-DrishtiStep -Kind plan -Message "would then run the release's migration runner on $final$(if ($ApplyMigrations) { ' (applying the missing migrations)' } else { ' (its plan only; -ApplyMigrations applies)' }): $($rc.Shown)"
+    if (-not $SkipCheckSql) { Write-DrishtiStep -Kind plan -Message "would then run $checkSql on $final as $($db.User) (-v owner=$runnerOwner; exit code 3 = a check failed)" }
+  }
   if ($DropAfterVerify) { Write-DrishtiStep -Kind plan -Message "would drop $TargetDatabase afterwards" }
   return
 }
@@ -129,6 +169,16 @@ try {
     Invoke-DrishtiSql -Config $config -Database $maint -Sql "CREATE DATABASE $work TEMPLATE template0$ownerClause;" | Out-Null
     $created = $true
     Write-DrishtiStep -Message "created the database $work"
+    if ($runnerOwner) {
+      # DW-2 (a plain PostgreSQL server): database-level rights are not in a dump. As bootstrap.sql / bootstrap-owner.sql /
+      # backup-login.sql set them on the live database: PUBLIC may not connect or make temporary tables; the API logins and the
+      # configuration's own login (the backup login) may connect (only the roles that exist). check.sql checks this after the restore.
+      $connect = @('authenticator', 'drishti_auth') + @($configUser | Where-Object { $_ -match '^[a-z_][a-z0-9_]*$' -and $_ -ne $runnerOwner })
+      $list = ($connect | ForEach-Object { "'$_'" }) -join ', '
+      $sql = ('REVOKE CONNECT, TEMPORARY ON DATABASE {0} FROM PUBLIC; DO $do$ DECLARE r name; BEGIN FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ({1}) LOOP EXECUTE pg_catalog.format(''GRANT CONNECT ON DATABASE %I TO %I'', ''{0}'', r); END LOOP; END $do$;' -f $work, $list)
+      Invoke-DrishtiSql -Config $config -Database $maint -Sql $sql | Out-Null
+      Write-DrishtiStep -Message "database rights of ${work}: PUBLIC may not connect; CONNECT for $($connect -join ', ') (those that exist)"
+    }
   }
   if ($db.Mode -eq 'Container') {
     $inside = "/tmp/drishti-restore-$suffix.dump"
@@ -216,6 +266,30 @@ WHERE d.datname = '$TargetDatabase';
   if ($runnerOwner) { Write-DrishtiStep -Kind $(if ($ownerOk) { 'ok' } else { 'fail' }) -Message "owner of the restored objects (public.organizations): $(if ($objectOwner) { $objectOwner } else { 'none (no public.organizations)' })$(if ($ownerOk) { ', the migration login' } else { ", NOT the migration login ${runnerOwner}: the runner would refuse this database (restore a dump made from this server, or have the DBA change the owners)" })" }
   Write-DrishtiStep -Kind $(if ($result.vault.allDecrypt -and $result.vault.canaryOk) { 'ok' } else { 'fail' }) -Message "Vault: $($result.vault.decryptable) of $($result.vault.secrets) secrets decrypt; canary $(if ($result.vault.canaryOk) { 'ok' } else { 'NOT ok: the root key of this server is not the backup''s' })"
   Write-DrishtiStep -Kind $(if ($keyMatches -ne $false) { 'ok' } else { 'fail' }) -Message "Vault root key of this server: $(if ($null -eq $keyMatches) { 'not compared (not reachable from here)' } elseif ($keyMatches) { 'the one recorded in the backup' } else { 'NOT the one recorded in the backup' })"
+  # DW-2: on a plain PostgreSQL server the restore ends with the part-1 runner (its plan, or -ApplyMigrations) and check.sql, on the
+  # database that is now the result (the live name after the swap, or the new database of a rehearsal).
+  if ($isRunner -and $result['passed']) {
+    $final = if ($isLive) { $TargetDatabase } else { $work }
+    if ($SourcePath) {
+      try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Database $final -Plan:(-not $ApplyMigrations) }
+      catch { $result['passed'] = $false; Write-DrishtiStep -Kind fail -Message "the migration runner on ${final}: $($_.Exception.Message)" }
+    } else { Write-DrishtiStep -Kind warn -Message "no -SourcePath: the migration runner was not run on $final ($(Get-DrishtiPendingAdvice))" }
+    if (-not $SkipCheckSql) {
+      $psi = New-DrishtiPgStartInfo -Config $config -Tool psql -Arguments "-X -q -d $final -v owner=$runnerOwner -f `"$checkSql`""
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $p = [System.Diagnostics.Process]::Start($psi)
+      $o = $p.StandardOutput.ReadToEndAsync()
+      $e = $p.StandardError.ReadToEndAsync()
+      $p.WaitForExit()
+      # check.sql prints one line per check and no secret.
+      foreach ($l in (($o.Result + $e.Result) -split "`r?`n")) { if ($l.Trim()) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
+      $result['checkSql'] = $p.ExitCode
+      if ($p.ExitCode -ne 0) { $result['passed'] = $false; Write-DrishtiStep -Kind fail -Message "check.sql on $final did not pass (exit code $($p.ExitCode))$(if ($swapped) { "; the database as it was is kept as $kept" })" }
+      else { Write-DrishtiStep -Kind ok -Message "check.sql on ${final}: every check passed" }
+    }
+    if ($ResultPath) { $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResultPath -Encoding UTF8 }
+  }
   if (-not $result['passed']) {
     $script:restoreFailed = $true
     if ($isLive) { Write-DrishtiStep -Kind fail -Message "the restored copy did not pass its checks: the live database $TargetDatabase was NOT changed" }

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  CityKart Drishti: install, uninstall, start, stop, restart, show, audit or repair the Windows services (P5.4: four, five with the DrishtiProxy service).
+  CityKart Drishti: install, uninstall, start, stop, restart, show, audit or repair the Windows services (P5.4: four, five with the DrishtiProxy service; DW-2: plus DrishtiPostgrest and DrishtiAuth on a plain PostgreSQL server).
 
 .DESCRIPTION
   DrishtiGo2rtc (go2rtc on 127.0.0.1:1984), DrishtiWorker (monitoring), DrishtiGateway (video, 127.0.0.1:3412) and DrishtiWeb (the
@@ -23,6 +23,9 @@
   anybody else read; -Action RepairAcl applies the locks again; -Action Status shows the services, the health and the audit's verdict.
   Why not NSSM: it is a separate download and global install, and it keeps the environment (the secrets) in the registry; the host
   reads the service's ACL-protected env file instead (docs/drishti/runbooks/windows-services.md).
+  DW-2: DrishtiPostgrest (PostgREST, the data API) and DrishtiAuth (Supabase Auth, the Windows build of deploywindowsauth) when
+  the configuration sets PostgrestExe / AuthExe and lists them in Services: same host, own virtual account, own locked program folder,
+  settings and secrets in postgrest.env / auth.env (gen-secrets.mjs --data-services). -Action AuthMigrate runs Auth's own migrations.
   -WhatIf / -DryRun: says what would be done, changes nothing (no administrator rights needed).
 
 .EXAMPLE
@@ -33,9 +36,9 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('Install', 'Uninstall', 'Start', 'Stop', 'Restart', 'Status', 'Audit', 'RepairAcl')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('Install', 'Uninstall', 'Start', 'Stop', 'Restart', 'Status', 'Audit', 'RepairAcl', 'AuthMigrate')][string]$Action,
   [string]$ConfigPath = 'C:\Drishti\config\drishti.config.psd1',
-  [ValidateSet('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')][string[]]$Service,
+  [ValidateSet('DrishtiPostgrest', 'DrishtiAuth', 'DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb', 'DrishtiProxy')][string[]]$Service,
   [switch]$DryRun
 )
 
@@ -62,7 +65,7 @@ foreach ($d in $defs) { $byName[$d.Name] = $d }
 $inStartOrder = @($script:DrishtiStartOrder | Where-Object { $byName.ContainsKey($_) } | ForEach-Object { $byName[$_] })
 $inStopOrder = @($script:DrishtiStopOrder | Where-Object { $byName.ContainsKey($_) } | ForEach-Object { $byName[$_] })
 
-if (-not $dry -and @('Status', 'Audit') -notcontains $Action -and -not (Test-DrishtiAdministrator)) { throw 'Run this from an elevated PowerShell (Administrator), or add -WhatIf to see what it would do.' }
+if (-not $dry -and @('Status', 'Audit', 'AuthMigrate') -notcontains $Action -and -not (Test-DrishtiAdministrator)) { throw 'Run this from an elevated PowerShell (Administrator), or add -WhatIf to see what it would do.' }
 
 $bin = Join-Path $config.InstallRoot 'bin'
 $hostExe = Join-Path $bin 'DrishtiServiceHost.exe'
@@ -130,6 +133,9 @@ function Set-DrishtiFileLocks {
     }
   }
   if ($dry -or (Test-Path -LiteralPath $ConfigPath)) { Set-DrishtiAcl -Path $ConfigPath -IsFile -DryRun:$dry }
+  # DW-2: the backup login's password file (Database.PassFile, for the scheduled backup): the Administrators and SYSTEM only.
+  $pf = if ($config.Database.ContainsKey('PassFile') -and $config.Database.PassFile) { [string]$config.Database.PassFile } else { $null }
+  if ($pf -and ($dry -or (Test-Path -LiteralPath $pf))) { Set-DrishtiAcl -Path $pf -IsFile -DryRun:$dry }
 }
 
 function Copy-DrishtiScripts {
@@ -151,7 +157,11 @@ function Install-DrishtiService {
   $conf = Join-Path $servicesDir "$($d.Name).conf"
   $logs = Join-Path $config.LogDir $d.Name
   if (Get-Service -Name $d.Name -ErrorAction SilentlyContinue) { Write-DrishtiStep -Kind warn -Message "$($d.Name) is installed already: uninstall it first to change it (-Action RepairAcl renews its access rules)"; return }
-  if (-not $dry -and $d.Name -ne 'DrishtiProxy' -and -not (Test-Path -LiteralPath $d.EnvFile)) { throw "$($d.EnvFile) is missing: make it with node scripts/gen-secrets.mjs --production --out-dir $($config.ConfigDir)" }
+  if (-not $dry -and $d.Name -ne 'DrishtiProxy' -and -not (Test-Path -LiteralPath $d.EnvFile)) {
+    $more = if ($script:DrishtiDataServices -contains $d.Name) { ' --data-services' } else { '' }
+    throw "$($d.EnvFile) is missing: make it with node scripts/gen-secrets.mjs --production$more --out-dir $($config.ConfigDir)"
+  }
+  if ($script:DrishtiDataServices -contains $d.Name -and -not $dry -and -not (Test-Path -LiteralPath $d.Exe)) { throw "$($d.Exe) is missing: copy the pinned files in with update.ps1 (from DataServices.ApprovedDir; never downloaded), or by hand after checking their SHA-256 (install-citykart.md)." }
   if ($dry) { Write-DrishtiStep -Kind plan -Message "would write $conf (no secret: it names $($d.EnvFile))" }
   else { Set-Content -LiteralPath $conf -Value (ConvertTo-DrishtiHostConf -Definition $d -Config $config) -Encoding UTF8 -NoNewline }
   if ($d.Name -eq 'DrishtiProxy') {
@@ -199,6 +209,7 @@ function Get-DrishtiAuditProblems {
   }
   $problems += @(Test-DrishtiPathAcl -Path $hostExe)
   $problems += @(Test-DrishtiPathAcl -Path $ConfigPath -Secret)
+  if ($config.Database.ContainsKey('PassFile') -and $config.Database.PassFile) { $problems += @(Test-DrishtiPathAcl -Path ([string]$config.Database.PassFile) -Secret) }
   $go = @($allDefs | Where-Object { $_.Name -eq 'DrishtiGo2rtc' })
   if ($go.Count -gt 0) { $problems += @(Test-DrishtiPathAcl -Path (Join-Path $config.ConfigDir 'go2rtc.yaml') -ReadAccounts @(Get-DrishtiServiceAccount -Config $config -Name 'DrishtiGo2rtc') -Secret) }
   foreach ($d in $allDefs) {
@@ -210,7 +221,7 @@ function Get-DrishtiAuditProblems {
   # allowed path and the comparison are the pure Get-DrishtiAllowedLinks / Get-DrishtiLinkProblems, the same as the plan's.
   $allowed = @()
   try { if (Get-DrishtiCurrentRelease -InstallRoot $config.InstallRoot) { $allowed = @(Get-DrishtiAllowedLinks -InstallRoot $config.InstallRoot) } } catch { $problems += $_.Exception.Message }
-  $keyDir = if ($config.ContainsKey('VaultKey') -and $config.VaultKey -and $config.VaultKey.KeyBackupDir) { [string]$config.VaultKey.KeyBackupDir } else { $null }
+  $keyDir = if ($config.ContainsKey('VaultKey') -and $config.VaultKey -is [hashtable] -and $config.VaultKey.ContainsKey('KeyBackupDir') -and $config.VaultKey.KeyBackupDir) { [string]$config.VaultKey.KeyBackupDir } else { $null }
   foreach ($p in @($config.InstallRoot, $config.LogDir, $config.DataDir, $config.BackupDir, $keyDir) | Where-Object { $_ } | Select-Object -Unique) {
     if (-not (Test-Path -LiteralPath $p)) { continue }
     try { $problems += @(Get-DrishtiLinkProblems -Links @(Get-DrishtiReparsePoints -Path $p) -Allowed $allowed) }
@@ -282,6 +293,13 @@ switch ($Action) {
         elseif ($dry) { Write-DrishtiStep -Kind plan -Message "would run: sc.exe delete $($d.Name)" }
       }
     }
+  }
+  'AuthMigrate' {
+    # DW-2: Supabase Auth's own migrations (auth.exe migrate with the settings of auth.env, in that child only), then the owner's grants
+    # on Auth's tables (postgresootstrap-owner-after-auth.sql). Run once at install, before -Action Start, and by update.ps1 when the
+    # pinned auth.exe changes.
+    if (-not ($config.ContainsKey('AuthExe') -and $config.AuthExe)) { throw 'AuthExe is not set in the configuration: this computer runs no sign-in service.' }
+    Invoke-DrishtiAuthMigrate -Config $config -ScriptRoot $PSScriptRoot -DryRun:$dry
   }
   'Start' { Start-DrishtiServices }
   'Stop' { Stop-DrishtiServices }

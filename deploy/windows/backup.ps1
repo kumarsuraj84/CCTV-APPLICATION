@@ -21,6 +21,13 @@
   removes folders named like a backup whose manifest says kind drishti-backup and that contain no reparse point, with rmdir (which
   removes a link, never its target), and only when the backup folder itself cannot be changed by others.
 
+  DW-2 (Direct mode, a plain PostgreSQL server such as CityKart's 10.0.0.205): pg_dump runs from this server with PgBin's client
+  tools as Database.User, a backup login (deploy/windows/postgres/backup-login.sql: pg_read_all_data, BYPASSRLS, nothing else but
+  recording its own run); its password from the variable named by Database.PasswordEnv or, for the scheduled task, from
+  Database.PassFile (a libpq password file in the locked configuration folder). The Vault root key lives on the database server
+  (VaultKey.Mode 'None' here): the DBA backs it up there, encrypted, never into a dump folder. -CopyToNas copies the new backup to
+  Nas.Path and checks it there; -ApplyRetention then applies Nas.Days / Nas.KeepAtLeast on the NAS too.
+
   -DryRun / -WhatIf: says what would be done, writes and deletes nothing. -RetentionOnly: no dump, only the retention.
 
 .EXAMPLE
@@ -37,6 +44,9 @@ param(
   [switch]$IncludeConfig,
   [switch]$ApplyRetention,
   [switch]$RetentionOnly,
+  # DW-2: also copy the new backup to Nas.Path (checked there by SHA-256) and, with -ApplyRetention, apply Nas.Days / Nas.KeepAtLeast
+  # there. The nightly task (backup-restore.md) passes it; update.ps1's pre-update backup does not (an update never waits on the NAS).
+  [switch]$CopyToNas,
   # Final review C-I11: how a good backup of the live database is recorded for the Health page ('backup:test' for a test run).
   [ValidateSet('backup', 'backup:test')][string]$RecordAs = 'backup',
   [string]$ResultPath,
@@ -55,7 +65,7 @@ $root = if ($OutDir) { $OutDir } else { $config.BackupDir }
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 $folder = Join-Path $root "$stamp-$Tag"
 $dump = Join-Path $folder 'db.dump'
-$keyDir = if ($config.ContainsKey('VaultKey') -and $config.VaultKey -and $config.VaultKey.KeyBackupDir) { [string]$config.VaultKey.KeyBackupDir } else { $null }
+$keyDir = if ($config.ContainsKey('VaultKey') -and $config.VaultKey -is [hashtable] -and $config.VaultKey.ContainsKey('KeyBackupDir') -and $config.VaultKey.KeyBackupDir) { [string]$config.VaultKey.KeyBackupDir } else { $null }
 
 # Review M-8: the key copies (and the configuration copy) never live with the dumps.
 if ($keyDir) {
@@ -63,6 +73,18 @@ if ($keyDir) {
   $b = [IO.Path]::GetFullPath($keyDir).TrimEnd('\') + '\'
   if ($a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)) {
     throw "VaultKey.KeyBackupDir ($keyDir) must not be the backup folder ($root), or inside it, or contain it: whoever has both has every NVR password."
+  }
+}
+# DW-2: the NAS copy holds dumps only: never the key folder (nor inside it, nor around it), never the local backup folder itself.
+$nasRoot = $null
+if ($CopyToNas) {
+  if (-not ($config.ContainsKey('Nas') -and $config.Nas -and $config.Nas.Path)) { throw '-CopyToNas needs Nas.Path in the configuration (the share for the dumps, e.g. \\10.0.0.25\ckapplications_data\CKDRISHTI_DATA).' }
+  $nasRoot = [string]$config.Nas.Path
+  # Pure path arithmetic (nothing is opened on the NAS here).
+  $n = [IO.Path]::GetFullPath($nasRoot).TrimEnd('\') + '\'
+  foreach ($other in @($keyDir, $root) | Where-Object { $_ }) {
+    $o = [IO.Path]::GetFullPath($other).TrimEnd('\') + '\'
+    if ($n.StartsWith($o, [StringComparison]::OrdinalIgnoreCase) -or $o.StartsWith($n, [StringComparison]::OrdinalIgnoreCase)) { throw "Nas.Path ($nasRoot) must not be, contain or lie inside $other (the key folder never goes with the dumps; the NAS copy is a second place)." }
   }
 }
 if (-not $dry) { Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot }
@@ -173,18 +195,22 @@ if (-not $RetentionOnly) {
   }
 }
 
-if ($ApplyRetention -or $RetentionOnly) {
-  # Keep: every backup younger than Retention.Days, and always the newest Retention.KeepAtLeast whatever their age. Only folders this
-  # script made are ever considered: a plain folder (not a junction or link) named <yyyyMMdd-HHmmss>-<tag> whose manifest.json says
-  # kind drishti-backup; one that contains a reparse point anywhere is refused, never entered.
-  $days = 30; $keep = 7
-  if ($config.ContainsKey('Retention')) { $days = [int]$config.Retention.Days; $keep = [int]$config.Retention.KeepAtLeast }
-  if (-not (Test-Path -LiteralPath $root)) { return }
-  $rootProblems = @(Test-DrishtiPathAcl -Path $root -ReadAccounts $webReader -Secret -TrustOperator)
-  if ($rootProblems.Count -gt 0) { throw "Retention refused: others may change or read the backup folder ($($rootProblems -join '; ')). Run drishti-services.ps1 -Action RepairAcl." }
+<#
+  Keep: every backup younger than Days, and always the newest Keep whatever their age. Only folders this script made are ever
+  considered: a plain folder (not a junction or link) named <yyyyMMdd-HHmmss>-<tag> whose manifest.json says kind drishti-backup; one
+  that contains a reparse point anywhere is refused, never entered. -Nas (DW-2): the NAS copy, whose access rules the NAS team keeps
+  (they are not checked here as the local folder's are).
+#>
+function Invoke-DrishtiBackupRetention {
+  param([Parameter(Mandatory)][string]$Root, [int]$Days, [int]$Keep, [switch]$Nas)
+  if (-not (Test-Path -LiteralPath $Root)) { return }
+  if (-not $Nas) {
+    $rootProblems = @(Test-DrishtiPathAcl -Path $Root -ReadAccounts $webReader -Secret -TrustOperator)
+    if ($rootProblems.Count -gt 0) { throw "Retention refused: others may change or read the backup folder ($($rootProblems -join '; ')). Run drishti-services.ps1 -Action RepairAcl." }
+  }
   # Read only: one record per folder of the backup folder (never entering a link), then the pure decision (Get-DrishtiRetentionPlan).
   $folders = @()
-  foreach ($e in [IO.Directory]::GetDirectories($root)) {
+  foreach ($e in [IO.Directory]::GetDirectories($Root)) {
     $name = [IO.Path]::GetFileName($e)
     $isReparse = [bool]([IO.File]::GetAttributes($e) -band [IO.FileAttributes]::ReparsePoint)
     $kind = $null
@@ -198,15 +224,46 @@ if ($ApplyRetention -or $RetentionOnly) {
     }
     $folders += [pscustomobject]@{ Name = $name; IsReparse = $isReparse; ManifestKind = $kind; HasReparseBelow = $below }
   }
-  foreach ($d in (Get-DrishtiRetentionPlan -Folders $folders -Days $days -Keep $keep -Now (Get-Date))) {
-    $path = Join-Path $root $d.Name
-    if ($d.Action -eq 'skip-link') { Write-DrishtiStep -Kind warn -Message "skipped $($d.Name): a junction or link, not a backup"; continue }
+  $where = if ($Nas) { 'on the NAS' } else { '' }
+  foreach ($d in (Get-DrishtiRetentionPlan -Folders $folders -Days $Days -Keep $Keep -Now (Get-Date))) {
+    $path = Join-Path $Root $d.Name
+    if ($d.Action -eq 'skip-link') { Write-DrishtiStep -Kind warn -Message "skipped $($d.Name) ${where}: a junction or link, not a backup"; continue }
     if ($d.Action -eq 'keep-link') { Write-DrishtiStep -Kind warn -Message "kept ${path}: it contains a junction or link (not made by this script; look at it by hand)"; continue }
     if ($d.Action -ne 'remove') { continue }
-    if ($dry) { Write-DrishtiStep -Kind plan -Message "would remove the old backup $path (older than $days days, beyond the newest $keep)"; continue }
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would remove the old backup $path (older than $Days days, beyond the newest $Keep)"; continue }
     if ($PSCmdlet.ShouldProcess($path, 'remove old backup')) {
       & $script:CmdExe /d /c "rmdir /s /q `"$path`"" | Out-Host
-      if (Test-Path -LiteralPath $path) { Write-DrishtiStep -Kind warn -Message "could not remove $path" } else { Write-DrishtiStep -Message "removed the old backup $($d.Name)" }
+      if (Test-Path -LiteralPath $path) { Write-DrishtiStep -Kind warn -Message "could not remove $path" } else { Write-DrishtiStep -Message "removed the old backup $($d.Name) $where" }
     }
+  }
+}
+
+# DW-2: the copy to the NAS (Nas.Path, e.g. \\10.0.0.25\ckapplications_data\CKDRISHTI_DATA): the backup folder as written (db.dump and
+# manifest.json; never the Vault root key or the configuration, which stay in KeyBackupDir), then the dump's SHA-256 checked ON the NAS.
+# The account running this (the scheduled task's named account) must be able to write the share; nothing here stores its password.
+if ($CopyToNas -and -not $RetentionOnly) {
+  $nasTarget = Join-Path $nasRoot (Split-Path -Leaf $folder)
+  if ($dry) { Write-DrishtiStep -Kind plan -Message "would copy $folder to $nasTarget (robocopy, never through a link), then check the dump's SHA-256 on the NAS" }
+  else {
+    if (Test-Path -LiteralPath $nasTarget) { throw "$nasTarget exists already on the NAS: it was not made by this backup. The local backup $folder is good; nothing was copied." }
+    try {
+      Invoke-DrishtiCommand -FilePath $script:RobocopyExe -ArgumentList @($folder, $nasTarget, '/E', '/XJ', '/COPY:DT', '/R:2', '/W:10', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Display "robocopy $folder -> $nasTarget" -AllowExitCodes @(0, 1, 2, 3)
+      $nasSha = Get-DrishtiFileSha256 -Path (Join-Path $nasTarget 'db.dump')
+      if ($nasSha -ne $manifest.dump.sha256) { throw "the dump on the NAS has SHA-256 $nasSha, not $($manifest.dump.sha256)" }
+      if (-not (Test-Path -LiteralPath (Join-Path $nasTarget 'manifest.json'))) { throw 'manifest.json did not reach the NAS' }
+      Write-DrishtiStep -Kind ok -Message "copied to the NAS: $nasTarget (dump SHA-256 checked there)"
+    } catch { throw "The copy to the NAS failed: $($_.Exception.Message). The local backup $folder is good." }
+  }
+}
+
+if ($ApplyRetention -or $RetentionOnly) {
+  $days = 30; $keep = 7
+  if ($config.ContainsKey('Retention')) { $days = [int]$config.Retention.Days; $keep = [int]$config.Retention.KeepAtLeast }
+  Invoke-DrishtiBackupRetention -Root $root -Days $days -Keep $keep
+  if ($CopyToNas) {
+    $nasDays = if ($config.Nas.ContainsKey('Days')) { [int]$config.Nas.Days } else { $days }
+    $nasKeep = if ($config.Nas.ContainsKey('KeepAtLeast')) { [int]$config.Nas.KeepAtLeast } else { $keep }
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would apply the retention on $nasRoot (older than $nasDays days, beyond the newest $nasKeep)" }
+    else { Invoke-DrishtiBackupRetention -Root $nasRoot -Days $nasDays -Keep $nasKeep -Nas }
   }
 }

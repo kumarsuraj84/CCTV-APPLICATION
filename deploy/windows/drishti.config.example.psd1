@@ -26,6 +26,22 @@
 
   # Which services this computer runs (all four on a single server).
   Services    = @('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb')
+
+  # DW-2: a PLAIN PostgreSQL server (no Supabase stack: MigrationMode 'Runner' below) also needs the data API and the sign-in service
+  # on this computer, as services DrishtiPostgrest and DrishtiAuth (add them to Services). Their settings and secrets are in
+  # postgrest.env and auth.env (node scripts/gen-secrets.mjs --production --data-services). The programs are copied in by update.ps1
+  # from ApprovedDir (where an administrator put the checked copies; the scripts download nothing), each file pinned by SHA-256.
+  # Full example: drishti.config.citykart.example.psd1; build of auth.exe: deploy\windows\auth\README.md.
+  # PostgrestExe = 'C:\Drishti\postgrest\postgrest.exe'
+  # AuthExe      = 'C:\Drishti\auth\auth.exe'
+  # DataServices = @{
+  #   ApprovedDir = 'C:\Drishti\approved'
+  #   Files = @(
+  #     @{ File = 'postgrest\postgrest.exe'; Sha256 = 'c4155000dfb0befb59215b65d61a621bbaea1515f36a6e758fc504c7ca0dcbee' }
+  #     @{ File = 'postgrest\libpq.dll'; Sha256 = '66859f7f4b0eeb5ce50b7df8aaabb0b92c2073f584f49f15a3101f5fba167113' }
+  #     # ... the five other DLLs and auth.exe: see drishti.config.citykart.example.psd1
+  #   )
+  # }
   # Optional: a named account per service instead of the default virtual account "NT SERVICE\<name>" (for example a gMSA in the domain:
   # 'CITYKART\svc-drishti-web$'). Leave out to use the virtual accounts (recommended: nothing to create, no password).
   # Accounts  = @{ DrishtiWeb = 'CITYKART\svc-drishti-web$' }
@@ -57,6 +73,12 @@
     Port        = 5432
     MigrateUser = 'postgres'
     PasswordEnv = 'DRISHTI_DB_PASSWORD'
+    # DW-2 (Direct mode), all optional:
+    #   MigratePasswordEnv  the variable with MigrateUser's password when User (the client tools' login, e.g. a backup login) is
+    #                       another login; without it PasswordEnv is used for both.
+    #   PassFile            a libpq password file (host:port:db:user:password) in the locked ConfigDir, for the scheduled backup
+    #                       (no person sets a variable there); used when the PasswordEnv variable is not set.
+    #   RestoreUser / RestorePasswordEnv  the superuser login restore.ps1 uses (a restore is a superuser task on plain PostgreSQL).
   }
   # Migrations (review M-13). The pairs:
   #   Container + 'DbUrl'   production, a self-hosted Supabase in Docker here (this example).
@@ -89,4 +111,7 @@
   # Backups: every night (scheduled task, runbook backup-restore.md) and before every update. Kept RetentionDays, never fewer than
   # KeepAtLeast (the newest ones), whatever their age.
   Retention = @{ Days = 30; KeepAtLeast = 7 }
+  # DW-2: backup.ps1 -CopyToNas copies each new backup (dump and manifest only) to this share and checks it there; -ApplyRetention
+  # applies Days / KeepAtLeast there too. The account of the scheduled task must be able to write it (backup-restore.md).
+  # Nas = @{ Path = '\\nas\share\DRISHTI_DATA'; Days = 90; KeepAtLeast = 14 }
 }

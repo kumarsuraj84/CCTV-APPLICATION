@@ -9,7 +9,11 @@
                  the new id at /api/version and show "A new version is available: refresh"), copy public\ and .next\static\ next to
                  the standalone server, write release.json (build id, migration level it needs).
   3. Back up     backup.ps1 -Tag pre-update-<build id> (database dump + manifest; the Vault root key is checked by hash).
-  4. Stop        DrishtiWeb, DrishtiGateway, DrishtiWorker (in this order; go2rtc keeps running unless -RestartGo2rtc).
+  4. Stop        DrishtiWeb, DrishtiGateway, DrishtiWorker (in this order; go2rtc keeps running unless -RestartGo2rtc); DW-2: with
+                 MigrationMode Runner also DrishtiPostgrest (it reads the schema when it starts), and a data service whose pinned
+                 program files change (DataServices.Files, checked in the preflight: an approved copy that is missing or not the
+                 pinned SHA-256 is refused before anything changes). Those files are copied in (the old ones kept as .previous and put
+                 back on a roll back); a new auth.exe runs its own migrations (drishti-services.ps1 -Action AuthMigrate).
   5. Migrate     npx supabase migration up (forward migrations of the new release only; the password only in the child's environment);
                  with MigrationMode 'Runner' (a plain PostgreSQL server, DW-1): the release's scripts\db-migrate.mjs as the database
                  owner, which refuses a gap, a file out of order or a changed file. Its plan is read from the database in the
@@ -64,6 +68,10 @@ $appServices = @('DrishtiWeb', 'DrishtiGateway', 'DrishtiWorker')
 $workerExpected = -not ($config.ContainsKey('WorkerExpected') -and $config.WorkerExpected -eq $false)
 if (-not $workerExpected) { $appServices = @($appServices | Where-Object { $_ -ne 'DrishtiWorker' }) }
 if ($RestartGo2rtc) { $appServices += 'DrishtiGo2rtc' }
+# DW-2: on a plain PostgreSQL server (MigrationMode Runner) PostgREST is stopped for the migrations and started after them (it reads the
+# schema when it starts: plain PostgreSQL has no Supabase event trigger to tell it); Supabase Auth is stopped only when its pinned
+# program changes (below).
+if ([string]$config.MigrationMode -eq 'Runner') { $appServices = @('DrishtiPostgrest') + $appServices }
 $appServices = @($appServices | Where-Object { @($config.Services) -contains $_ })
 $everyService = @($config.Services)
 # Re-review 3 m-a: a roll back starts every service again, but never a worker kept stopped on purpose.
@@ -105,6 +113,19 @@ else {
     throw "Refused: the test fixture switch of database $dbName is on: it was seeded for tests (supabase/seed.sql), which a production database must never be. Nothing was changed. As the database owner: UPDATE public.test_fixture_switch SET honoured = false; then find out how the seed was applied (docs/drishti/runbooks/update-rollback.md section 1)."
   }
 }
+# DW-2: the pinned program files of the data services (DataServices.Files: postgrest.exe and its DLLs, auth.exe), copied in from the
+# approved folder (the scripts download nothing). A file whose approved copy is missing or not the pinned one is refused HERE, before
+# anything is built, stopped or changed.
+$binPlan = @(Get-DrishtiConfiguredBinaryPlan -Config $config)
+$binRefused = @($binPlan | Where-Object { $_.Action -eq 'refuse' })
+foreach ($b in $binPlan) { Write-DrishtiStep -Kind $(if ($b.Action -eq 'refuse') { 'fail' } else { 'plan' }) -Message "program file $($b.File): $($b.Action)$(if ($b.Reason) { " ($($b.Reason))" })" }
+if ($binRefused.Count -gt 0) {
+  if ($lock) { $lock.Dispose() }
+  throw "Refused before anything was changed: $(@($binRefused | ForEach-Object { $_.Reason }) -join '; ')"
+}
+$binCopies = @($binPlan | Where-Object { $_.Action -eq 'copy' })
+$authChanged = @($binCopies | Where-Object { $_.Service -eq 'DrishtiAuth' -and $_.Target -ieq [string]$config.AuthExe }).Count -gt 0
+foreach ($svc in @($binCopies | ForEach-Object { $_.Service } | Select-Object -Unique)) { if ($appServices -notcontains $svc) { $appServices = @($svc) + $appServices } }
 # DW-1: with the runner, its plan first (it reads the database only): a gap, a file out of order or a changed file is refused here,
 # before anything is built, backed up or stopped. Fix round 1 (R4): read for real in a dry run too (db-migrate.mjs --dry-run changes
 # nothing), so a dry run fails exactly when the real run would refuse.
@@ -151,6 +172,28 @@ function Get-DrishtiMigrationCommand {
   return @{ Args = @('supabase', 'migration', 'up', '--workdir', $release, '--db-url', $url); Password = [string]$db.PasswordEnv; Shown = "npx supabase migration up --workdir $release --db-url $url (password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to the child only)" }
 }
 
+<#
+  DW-2: copies the planned program files in (each target kept as <file>.previous first), then checks each copy against its pin. Run
+  while the data services are stopped. Restore-DrishtiBinaries puts the .previous files back (the roll back).
+#>
+function Copy-DrishtiBinaries {
+  foreach ($b in $binCopies) {
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would copy $($b.Source) -> $($b.Target) (the installed one kept as $($b.Target).previous; SHA-256 checked: $($b.Pin))"; continue }
+    if (Test-Path -LiteralPath $b.Target) { Copy-Item -LiteralPath $b.Target -Destination "$($b.Target).previous" -Force }
+    Copy-Item -LiteralPath $b.Source -Destination $b.Target -Force
+    $got = Get-DrishtiFileSha256 -Path $b.Target
+    if ($got -ne $b.Pin) { throw "$($b.Target) has SHA-256 $got after the copy, not the pinned $($b.Pin)." }
+    Write-DrishtiStep -Kind ok -Message "$($b.File) is the pinned $($b.Pin)"
+  }
+}
+function Restore-DrishtiBinaries {
+  foreach ($b in $binCopies) {
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would put $($b.Target).previous back"; continue }
+    $prev = "$($b.Target).previous"
+    if (Test-Path -LiteralPath $prev) { Copy-Item -LiteralPath $prev -Destination $b.Target -Force; Write-DrishtiStep -Kind ok -Message "$($b.File): the previous program put back" }
+  }
+}
+
 function Invoke-DrishtiMigrations {
   # DW-1: a plain PostgreSQL server: the release's own runner (Drishti.Common.ps1, Invoke-DrishtiRunner).
   if ([string]$config.MigrationMode -eq 'Runner') { Invoke-DrishtiRunner -Config $config -Release $release -DryRun:$dry; return }
@@ -172,7 +215,10 @@ function Set-DrishtiProductionMark {
   $fx = Get-DrishtiFixtureSwitch -Config $config -Database $dbName
   if (-not $fx.CanMark) { Write-DrishtiStep -Kind warn -Message 'the database has no production mark yet (migration 20261021000046 not applied)'; return }
   if (-not $fx.Production) {
-    Invoke-DrishtiSql -Config $config -Database $dbName -Sql 'UPDATE public.test_fixture_switch SET production = true WHERE NOT production;' | Out-Null
+    $markSql = 'UPDATE public.test_fixture_switch SET production = true WHERE NOT production;'
+    # DW-2: on a plain PostgreSQL server Database.User is the read-only backup login: the owner writes the mark.
+    if ([string]$config.MigrationMode -eq 'Runner') { Invoke-DrishtiOwnerPsqlFile -Config $config -Command $markSql -Database $dbName }
+    else { Invoke-DrishtiSql -Config $config -Database $dbName -Sql $markSql | Out-Null }
     Write-DrishtiStep -Kind ok -Message 'the database is marked as a production one (the test fixture switch stays off for good)'
   }
 }
@@ -287,6 +333,10 @@ function Get-DrishtiReleaseVerdict {
 try {
   Invoke-DrishtiServices -Action Stop -Names $appServices
   if ($SimulateFailure -eq 'Migrate') { throw 'simulated failure: the migrations' }
+  Copy-DrishtiBinaries
+  # A new Supabase Auth brings its own migrations (forward only: a roll back puts the old program back on the newer auth schema,
+  # which Auth versions tolerate within a minor series; a downgrade across one is restored from the step 3 backup).
+  if ($authChanged -or ($dry -and @($binCopies | Where-Object { $_.Service -eq 'DrishtiAuth' }).Count -gt 0)) { Invoke-DrishtiAuthMigrate -Config $config -ScriptRoot $PSScriptRoot -DryRun:$dry }
   Invoke-DrishtiMigrations
   $migrated = $dry -or ((Get-DrishtiDbLevel) -ne $levelBefore)
   Set-DrishtiProductionMark
@@ -337,6 +387,7 @@ try {
     } elseif ($migrated) {
       Write-DrishtiStep -Kind warn -Message 'WARNING: migrations were applied and -RollbackDatabase None: the OLD release is started on the NEW database level (only safe when the new migrations are additive; check the Health page "Database version")'
     }
+    if ($binCopies.Count -gt 0) { Restore-DrishtiBinaries }
     if ($databaseOk -and $switched) {
       if ($previous) { Set-DrishtiCurrent -Target $previous } elseif ($dry) { Set-DrishtiCurrent -Target '<the previous release>' } else { throw 'there is no earlier release to go back to (first installation)' }
     }
