@@ -5,15 +5,18 @@
 //   node scripts/db-migrate.mjs --psql "C:\Program Files\PostgreSQL\17\bin\psql.exe" [--dir supabase\migrations] [--dry-run]
 //
 // The connection comes from the environment only (PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSWORD): never a password on a command line.
-// Refuses, before anything changes: a login that is not the database's owner; a version the database applied that has no file (a
-// gap); a file older than the newest applied one that is not applied (out of order); an applied file whose statements changed; two
-// files with one version. Each file runs as one transaction with its record (the file's own BEGIN ... COMMIT, or one around it); the
-// first failure stops the run (the files before it stay applied and recorded). --dry-run reads the database and prints the plan only.
+// Refuses, before anything changes: a login that is not the application's owner (the owner of public.organizations; before migration
+// 0001, the database's owner); a version the database applied that has no file (a gap); a file older than the newest applied one that
+// is not applied (out of order); an applied file whose statements changed, unless that recorded text is listed as a reviewed earlier
+// version in scripts/lib/migration-accepted-edits.json (reported as an "accepted edit"); two files with one version; a pending file whose
+// transaction control is not one BEGIN first and one COMMIT last. Each file runs as one transaction with its record (the file's own
+// BEGIN ... COMMIT, or one around it), and the record is read back afterwards; the first failure stops the run (the files before it
+// stay applied and recorded). --dry-run reads the database and prints the plan only (exit code 1 when it would refuse).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyScript, BOOKKEEPING_SQL, planMigrations } from './lib/migration-runner.mjs'
+import { applyScript, BOOKKEEPING_SQL, ownerProblem, planMigrations } from './lib/migration-runner.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const argv = process.argv.slice(2)
@@ -47,16 +50,35 @@ function query(sql) {
   return r.stdout.replace(/\r?\n$/, '')
 }
 
-const who = query("SELECT pg_catalog.json_build_object('user', current_user, 'owner', pg_catalog.pg_get_userbyid(d.datdba), 'db', current_database(), 'version', pg_catalog.current_setting('server_version'), 'table', pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL) FROM pg_catalog.pg_database d WHERE d.datname = current_database()")
+// The reviewed earlier texts of applied files (fix round 1, R2): kept next to the runner, changed only with a review.
+const acceptedPath = path.join(here, 'lib', 'migration-accepted-edits.json')
+let accepted = {}
+try {
+  accepted = JSON.parse(readFileSync(acceptedPath, 'utf8')).accepted ?? {}
+} catch (e) {
+  fail(`${acceptedPath} cannot be read (${e.message}). Nothing was changed.`)
+}
+
+const who = query("SELECT pg_catalog.json_build_object('user', current_user, 'owner', pg_catalog.pg_get_userbyid(d.datdba), 'objectOwner', (SELECT pg_catalog.pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('public.organizations')), 'db', current_database(), 'version', pg_catalog.current_setting('server_version'), 'table', pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL) FROM pg_catalog.pg_database d WHERE d.datname = current_database()")
 const info = JSON.parse(who)
-say('info', `database ${info.db} (PostgreSQL ${info.version}), signed in as ${info.user}; owner ${info.owner}`)
-if (info.user !== info.owner) fail(`the migrations are applied by the database owner (${info.owner}), not ${info.user}: set PGUSER to the owner. Nothing was changed.`)
+say('info', `database ${info.db} (PostgreSQL ${info.version}), signed in as ${info.user}; application owner ${info.objectOwner ?? '(no public.organizations yet)'}, database owner ${info.owner}`)
+const notOwner = ownerProblem(info)
+if (notOwner) fail(`${notOwner}. Nothing was changed.`)
 const applied = info.table
   ? JSON.parse(query("SELECT coalesce(pg_catalog.json_agg(pg_catalog.json_build_object('version', m.version, 'name', m.name, 'statements', m.statements) ORDER BY m.version), '[]') FROM supabase_migrations.schema_migrations m"))
   : []
 const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort().map((name) => ({ name, text: readFileSync(path.join(dir, name), 'utf8') }))
-const plan = planMigrations(files, applied)
+const plan = planMigrations(files, applied, accepted)
 say('info', `${plan.applied} migration(s) applied, level ${plan.level ?? 'none'}; ${files.length} file(s) in ${dir}`)
+for (const a of plan.acceptedEdits) {
+  say('info', `accepted edit: ${a.file} (the database recorded a reviewed earlier text, sha256 ${a.sha256.slice(0, 12)}...; ${a.why || 'see migration-accepted-edits.json'})`)
+  // The earlier text lacks something the file now creates: the database must have it anyway (applied by hand), checked read-only.
+  if (a.requires) {
+    const r = psql(['-At'], `BEGIN READ ONLY;\nSELECT coalesce((${a.requires})::boolean, false)::text;\nROLLBACK;\n`)
+    const got = r.status === 0 ? r.stdout.trim() : `error: ${(r.stderr || '').trim()}`
+    if (got !== 'true') plan.problems.push(`${a.file}: the database recorded a reviewed earlier text but does not have what the file adds since then (the condition in migration-accepted-edits.json is not met: ${got || 'no answer'}); apply that part by hand after a review, or restore from a database that has it`)
+  }
+}
 if (plan.problems.length) {
   for (const p of plan.problems) say('fail', p)
   fail(`refused: ${plan.problems.length} problem(s) above. Nothing was changed.`)
@@ -85,6 +107,9 @@ for (const m of plan.pending) {
     for (const l of errs) say('fail', l.trim())
     fail(`${m.file} failed and was rolled back; ${n} migration(s) before it were applied and recorded. Nothing after it was run.`)
   }
+  // Fix round 1 (R5): read the record back in a new session; a transaction that never committed leaves none.
+  const back = query(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '${m.version}'`)
+  if (back.trim() !== '1') fail(`${m.file}: psql finished but the database has no record of it (the transaction did not commit); ${n} migration(s) before it were applied and recorded.`)
   n++
   say('ok', `${m.file} applied and recorded (${Date.now() - t0} ms)`)
 }

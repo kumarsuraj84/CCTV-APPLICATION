@@ -1,0 +1,190 @@
+{
+  "about": "Reviewed earlier texts of applied migrations that scripts/db-migrate.mjs accepts as equivalent to the file now (DW-1 fix round 1, review DW1-R2). Per version: the sha256 of the statements a database recorded (scripts/lib/migration-runner.mjs statementsHash: each statement with LF line endings followed by NUL). A new entry needs a review: how to add one is in deploy/windows/postgres/README.md. The runner reports each match as an accepted edit; there is no other override. An entry may carry \"requires\": a read-only SQL condition the database must meet (what the newer text adds), checked by scripts/db-migrate.mjs before it accepts the record.",
+  "accepted": {
+    "20261021000002": [
+      {
+        "file": "20261021000002_inventory_access.sql",
+        "sha256": "636215ec1ef5f6e1054faddc09a31d097e644e6633f1d7b675adc77b00c4e3b6",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000004": [
+      {
+        "file": "20261021000004_hardening.sql",
+        "sha256": "8d35347413169cf37cb38760130660872975674803b296aa6c12feac3e28e9ab",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000016": [
+      {
+        "file": "20261021000016_platform_owner_full_rights.sql",
+        "sha256": "4f835225802403fa3e0b6e82ae99d6fa6d1dd93fbb1c53c0cfa60b9d8148a3c9",
+        "why": "an earlier text (dev stack records): comments only changed after it was applied"
+      }
+    ],
+    "20261021000017": [
+      {
+        "file": "20261021000017_access_admin_fixes.sql",
+        "sha256": "b7e0ba9cba2585b7776e095d1454eacda46a785dd46e65e78f11c611d2db1a83",
+        "why": "an earlier text (dev stack records): access_review_keep was corrected in this file after it was applied and the correction applied to the database by hand; a database migrated from this text alone lacks it (schema diff, docs/drishti/winpg-proof.md section 12), so \"requires\" checks that it is there",
+        "requires": "pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_review_keep(uuid, uuid, uuid[], text)')) LIKE '%PERFORM public.access_check_manager(p_org, p_actor, v_g.user_id)%'"
+      }
+    ],
+    "20261021000019": [
+      {
+        "file": "20261021000019_p25_locations_recorders_access.sql",
+        "sha256": "a5f33ce66e8741ac8276bf8d3cddf0487085409711f3f639399df823cdf153ae",
+        "why": "an earlier text (dev stack records): five access_legacy/access_migrate functions and the location_status view were corrected in this file after it was applied and the corrections applied by hand; a database migrated from this text alone lacks it (schema diff, docs/drishti/winpg-proof.md section 12), so \"requires\" checks that it is there",
+        "requires": "pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_legacy_camera_ids(uuid, boolean)')) LIKE '%l.archived_at IS NULL%' AND pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_legacy_device_ids(uuid, boolean)')) LIKE '%r.created_asset%' AND pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_legacy_store_grants(uuid, boolean)')) LIKE '%s.archived_at IS NULL%' AND pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_legacy_store_ids(uuid, boolean)')) LIKE '%s.archived_at IS NULL%' AND pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.access_migrate_legacy(uuid, uuid[], boolean)')) LIKE '%c.archived_at IS NULL%'"
+      }
+    ],
+    "20261021000020": [
+      {
+        "file": "20261021000020_p25_inventory_extensions.sql",
+        "sha256": "060d01a9e89973fee62d8a19aca29f9d928e9252b143e5d6e866a9e38eee5bf9",
+        "why": "an earlier text (dev stack records): comments only changed after it was applied"
+      }
+    ],
+    "20261021000021": [
+      {
+        "file": "20261021000021_p25_inventory_migrate.sql",
+        "sha256": "527072b2eb80ac567747898f52b22cdcfe4a7f84a71cf4b3305689a8bd4bcbdf",
+        "why": "an earlier text (dev stack records): comments only changed after it was applied"
+      }
+    ],
+    "20261021000022": [
+      {
+        "file": "20261021000022_p25_review_fixes.sql",
+        "sha256": "31f58c564a1a2c7f729015bc57c485dc5059978cfbc44e70c2d277f0a874a932",
+        "why": "an earlier text (dev stack records): inventory_purge_test_org was added after it was applied and applied by hand (later redefined by 0024 and 0046; schema diff: docs/drishti/winpg-proof.md section 12)"
+      }
+    ],
+    "20261021000023": [
+      {
+        "file": "20261021000023_p25b_recorder_paths.sql",
+        "sha256": "1c8d0462510832ff840936762c892b5846b996012e142eb30316a2103ae49900",
+        "why": "an earlier text (dev stack records): inventory_refresh_statistics was added after it was applied and applied by hand (redefined by 0025; schema diff: docs/drishti/winpg-proof.md section 12)"
+      }
+    ],
+    "20261021000033": [
+      {
+        "file": "20261021000033_p26_service_roles.sql",
+        "sha256": "ab10145c294a35a5a999d5e4df10da16ccde2e9785dd9fe2b3de21e8c30fbffd",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000034": [
+      {
+        "file": "20261021000034_p31_mfa_sessions.sql",
+        "sha256": "c3d84f1e0c7f3f4144a157bcd753edf781951cd927325cbb802cd8fe61825531",
+        "why": "an earlier text (dev stack records): mfa_factor_people was added after it was applied and applied by hand; a database migrated from this text alone lacks it (schema diff, docs/drishti/winpg-proof.md section 12), so \"requires\" checks that it is there",
+        "requires": "pg_catalog.to_regprocedure('public.mfa_factor_people(uuid)') IS NOT NULL"
+      }
+    ],
+    "20261021000035": [
+      {
+        "file": "20261021000035_p26_review_fixes.sql",
+        "sha256": "9108439e7e30514cd60e9a3eba801990b0a890b0b4768577ef0eead159d9a243",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000036": [
+      {
+        "file": "20261021000036_p27_worker_lease.sql",
+        "sha256": "196ad1dd12a96ce17eedd496d6ce56daad9cae1632dd3f5ad9bd78c2802e7840",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000039": [
+      {
+        "file": "20261021000039_p27_review_fixes.sql",
+        "sha256": "c113b065ec7d478eb3a3679a4a5c6bc15ce39a57b9611eeb99510ab0f57daca0",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000044": [
+      {
+        "file": "20261021000044_release1_cleanups.sql",
+        "sha256": "27aa36d0091b2dbd80b25d78fa6fb73197b90e00caaa3e1ae4233111a4afb4d7",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000048": [
+      {
+        "file": "20261021000048_fx_nvr_login_rollout.sql",
+        "sha256": "f49649be4accf94ea29034e55f1514ff588e887d24ff4e843197f69a7dfab283",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000049": [
+      {
+        "file": "20261021000049_final_fix_y.sql",
+        "sha256": "96ca047aab11065306f26e92563a2a5972595c2c08c1128f6db870b6df980479",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000050": [
+      {
+        "file": "20261021000050_fx_nvr_login_round2.sql",
+        "sha256": "ceb66c57383053ca4aefb564e3947fa17384ef0145e15aef9609cd365f091870",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000051": [
+      {
+        "file": "20261021000051_final_cleanup.sql",
+        "sha256": "92bf0821a83e8eac807a773ee12337d2b7b8774c41870ea8f993d8f60a19a5b2",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000053": [
+      {
+        "file": "20261021000053_e1_endpoint_enrolment.sql",
+        "sha256": "31e04d2d45761acaa06887352807752cac387a9ab6bf3995152f45cba0114a41",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000054": [
+      {
+        "file": "20261021000054_e1_review_fixes.sql",
+        "sha256": "6ac1ba4b87ca0696d7eb6e8874e407c97fae220474fb74e6be4afe1731e93e0a",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000055": [
+      {
+        "file": "20261021000055_w1_branding.sql",
+        "sha256": "83bc6b37a9245d721f32dc1cd32498dd36698caece390dc760ced8d403ae4f0f",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000058": [
+      {
+        "file": "20261021000058_f1_fleet_changes.sql",
+        "sha256": "adb1199a9c2d5f5c6d6ee406a98a4837efb15b5df35044a6457b685db0a9cb76",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000059": [
+      {
+        "file": "20261021000059_f1_review_fixes.sql",
+        "sha256": "911fbc7270450f0a19ffd00e22a5cdddec83ed2f3dedee51d3dfec8b826c7915",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000060": [
+      {
+        "file": "20261021000060_f1_review_fixes_2.sql",
+        "sha256": "210d9762fbfdaf8f5323cae23558a425a9bc6c1a46880571a0c3fa6ea60f73bf",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ],
+    "20261021000061": [
+      {
+        "file": "20261021000061_m1_central_monitoring.sql",
+        "sha256": "0441570e4809e7e2cc61c0b42a720204f461719febfbaeae80cf45c434669474",
+        "why": "the text before DW-1 (dev stack records; review DW1-R2). DW-1 only made it run on plain PostgreSQL (the owner role instead of the name postgres, supabase_vault and NOCREATEDB conditional); migrations 20261021000066 and 20261021000067 bring a database migrated with this text to the same functions (schema diff: docs/drishti/winpg-proof.md section 11)"
+      }
+    ]
+  }
+}

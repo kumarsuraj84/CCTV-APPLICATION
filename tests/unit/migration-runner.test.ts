@@ -6,12 +6,12 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { applyScript, BOOKKEEPING_SQL, hasOwnTransaction, planMigrations, splitStatements } from '@/scripts/lib/migration-runner.mjs'
+import { applyScript, BOOKKEEPING_SQL, hasOwnTransaction, ownerProblem, planMigrations, splitStatements, statementsHash, transactionProblem } from '@/scripts/lib/migration-runner.mjs'
 
 type Planned = { version: string; name: string; file: string; statements: string[] }
-type Plan = { pending: Planned[]; applied: number; level: string | null; problems: string[] }
+type Plan = { pending: Planned[]; applied: number; level: string | null; problems: string[]; acceptedEdits: { version: string; file: string; sha256: string; why: string; requires: string | null }[] }
 const split = splitStatements as (sql: string) => string[]
-const plan = planMigrations as (files: { name: string; text: string }[], applied: { version: string; name?: string; statements: string[] | null }[]) => Plan
+const plan = planMigrations as (files: { name: string; text: string }[], applied: { version: string; name?: string; statements: string[] | null }[], accepted?: Record<string, { sha256: string; why: string; requires?: string }[]>) => Plan
 const script = applyScript as (m: Planned) => string
 
 const ROOT = path.resolve(__dirname, '../..')
@@ -106,6 +106,84 @@ describe('planMigrations: refuses before anything changes', () => {
     // Re-planning with what the runner would record: nothing left, nothing refused.
     const again = plan(files, p.pending.map((m) => ({ version: m.version, name: m.name, statements: m.statements })))
     expect(again).toMatchObject({ pending: [], problems: [] })
+  })
+})
+
+describe('fix round 1: the owner, the transaction shape, CASE in BEGIN ATOMIC, the reviewed earlier texts', () => {
+  const file = (version: string, name: string, text = 'BEGIN;\nSELECT 1;\nCOMMIT;\n') => ({ name: `${version}_${name}.sql`, text })
+
+  it('R1: the migration login must be the owner of public.organizations (the database owner only before it exists)', () => {
+    const owner = ownerProblem as (i: { user: string; owner: string; objectOwner: string | null }) => string | null
+    expect(owner({ user: 'ckdrishti_owner', owner: 'postgres', objectOwner: 'ckdrishti_owner' })).toBeNull()
+    expect(owner({ user: 'postgres', owner: 'postgres', objectOwner: 'ckdrishti_owner' })).toMatch(/owner of the application's objects \(ckdrishti_owner, the owner of public\.organizations\), not postgres: set PGUSER to ckdrishti_owner \(the database itself is owned by postgres/)
+    expect(owner({ user: 'ckdrishti_owner', owner: 'ckdrishti_owner', objectOwner: null })).toBeNull()
+    expect(owner({ user: 'someone', owner: 'ckdrishti_owner', objectOwner: null })).toMatch(/without public\.organizations is migrated by its owner \(ckdrishti_owner\), not someone/)
+  })
+
+  it('R5: a pending file must be one BEGIN first and one COMMIT last, or have no transaction control; anything else is refused', () => {
+    const tx = transactionProblem as (s: string[]) => string | null
+    expect(tx(split('BEGIN;\nSELECT 1;\nCOMMIT;'))).toBeNull()
+    expect(tx(split('SELECT 1;\nSELECT 2;'))).toBeNull()
+    expect(tx(split('START TRANSACTION;\nSELECT 1;\nEND;'))).toBeNull()
+    for (const bad of ['BEGIN;\nSELECT 1;', 'BEGIN;\nSELECT 1;\nCOMMIT;\nBEGIN;\nSELECT 2;\nCOMMIT;', 'SELECT 1;\nCOMMIT;', 'BEGIN;\nSAVEPOINT a;\nSELECT 1;\nCOMMIT;', 'BEGIN;\nSELECT 1;\nROLLBACK;', 'SELECT 0;\nBEGIN;\nSELECT 1;\nCOMMIT;']) {
+      expect(tx(split(bad)), bad).toMatch(/is not one BEGIN as the first statement and one COMMIT as the last/)
+    }
+    const p = plan([file('20260101000001', 'one'), file('20260101000002', 'open', 'BEGIN;\nCREATE TABLE t (x int);\n')], [])
+    expect(p.pending).toEqual([])
+    expect(p.problems.join('\n')).toMatch(/20260101000002_open\.sql: its transaction control is not one BEGIN/)
+    expect(() => script({ version: '20260101000002', name: 'open', file: '20260101000002_open.sql', statements: split('BEGIN;\nSELECT 1;') })).toThrow(/transaction control/)
+  })
+
+  it('R5: CASE inside BEGIN ATOMIC is one level more (as psqlscan counts it), and such a file is refused', () => {
+    const body = 'CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN x > 0 THEN 1 ELSE 0 END; SELECT 2; END;\nSELECT 3;'
+    expect(split(body)).toEqual(['CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN x > 0 THEN 1 ELSE 0 END; SELECT 2; END', 'SELECT 3'])
+    const p = plan([file('20260101000001', 'atomic', `BEGIN;\n${body}\nCOMMIT;`)], [])
+    expect(p.pending).toEqual([])
+    expect(p.problems.join('\n')).toMatch(/20260101000001_atomic\.sql: a CASE inside a BEGIN ATOMIC body: not supported/)
+    // Without CASE it is accepted.
+    expect(plan([file('20260101000001', 'atomic', 'BEGIN;\nCREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\nCOMMIT;')], []).problems).toEqual([])
+  })
+
+  it('R2: a recorded earlier text whose fingerprint is listed is an accepted edit; any other changed text is still refused', () => {
+    const hash = statementsHash as (s: string[]) => string
+    const old = split('BEGIN;\nSELECT 1; -- old comment\nCOMMIT;')
+    const recorded = [{ version: '20260101000001', name: 'one', statements: old }]
+    const files = [file('20260101000001', 'one', 'BEGIN;\nSELECT 1; -- new comment\nCOMMIT;'), file('20260101000002', 'two')]
+    expect(plan(files, recorded).problems.join('\n')).toMatch(/changed since it was applied/)
+    const ok = plan(files, recorded, { '20260101000001': [{ sha256: hash(old), why: 'comment only' }] })
+    expect(ok.problems).toEqual([])
+    expect(ok.acceptedEdits).toEqual([{ version: '20260101000001', file: '20260101000001_one.sql', sha256: hash(old), why: 'comment only', requires: null }])
+    // A condition the database must meet travels with the accepted edit (scripts/db-migrate.mjs evaluates it, read only).
+    expect(plan(files, recorded, { '20260101000001': [{ sha256: hash(old), why: 'code added', requires: 'SELECT true' }] }).acceptedEdits[0].requires).toBe('SELECT true')
+    expect(ok.pending.map((m) => m.version)).toEqual(['20260101000002'])
+    // A listed fingerprint of another version, or of another text, does not count.
+    expect(plan(files, recorded, { '20260101000002': [{ sha256: hash(old), why: '' }] }).problems.join('\n')).toMatch(/changed since it was applied/)
+    expect(plan(files, recorded, { '20260101000001': [{ sha256: hash(split('SELECT 9;')), why: '' }] }).problems.join('\n')).toMatch(/changed since it was applied/)
+    // The fingerprint ignores line endings and is stable.
+    expect(hash(['a\r\nb', 'c'])).toBe(hash(['a\nb', 'c']))
+    expect(hash(['ab', 'c'])).not.toBe(hash(['a', 'bc']))
+  })
+
+  it('R2: the committed list is well formed: known versions of this repository, 64-hex fingerprints, a reason each, none equal to the file now', () => {
+    const list = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'lib', 'migration-accepted-edits.json'), 'utf8')).accepted as Record<string, { file: string; sha256: string; why: string; requires?: string }[]>
+    const names = readdirSync(MIG)
+    expect(Object.keys(list).length).toBeGreaterThanOrEqual(26)
+    for (const [v, entries] of Object.entries(list)) {
+      const f = names.find((n) => n.startsWith(`${v}_`))
+      expect(f, v).toBeTruthy()
+      const now = (statementsHash as (s: string[]) => string)(split(readFileSync(path.join(MIG, f!), 'utf8')))
+      for (const e of entries) {
+        expect(e.sha256, v).toMatch(/^[0-9a-f]{64}$/)
+        expect(e.why.length, v).toBeGreaterThan(20)
+        expect(e.file).toBe(f)
+        expect(e.sha256, v).not.toBe(now)
+        // A condition is one read-only boolean expression: no statement separator, no writing keyword.
+        if (e.requires !== undefined) {
+          expect(e.requires, v).not.toMatch(/;/)
+          expect(e.requires, v).not.toMatch(/\b(insert|update|delete|create|alter|drop|grant|revoke|truncate|copy|set|do|call)\b/i)
+        }
+      }
+    }
   })
 })
 
