@@ -83,7 +83,9 @@ domain-joined).
      statement logging; if the DBA needs it, the two parameter lengths above must stay 0);
    - `log_min_error_statement` = `panic` preferred (the text of failing statements; parameters are already covered by the line above);
    - `auto_explain` not loaded (`shared_preload_libraries`, `session_preload_libraries`, `local_preload_libraries`), or loaded with
-     `auto_explain.log_parameter_max_length` = `0`.
+     `auto_explain.log_parameter_max_length` = `0`;
+   - `debug_print_parse`, `debug_print_rewritten` and `debug_print_plan` = `off` (a printed plan shows the bound values, passwords
+     included, whatever the parameter lengths above).
    The read-only `deploy/windows/postgres/check.sql` (item 4) checks all of these, overrides included (checks 11 to 19), not only the
    values of the session that runs it.
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md

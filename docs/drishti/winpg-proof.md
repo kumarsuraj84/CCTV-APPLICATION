@@ -228,7 +228,7 @@ review).
   endpoint guards; default privileges are set `FOR ROLE` the current owner. The edited old files (0002, 0004, 0033, 0035, 0036, 0039,
   0044, 0048-0051, 0053-0055, 0058-0061) are only those that could not run on plain PostgreSQL; the latest definitions are re-applied by
   **migration 0066** (`20261021000066_dw1_plain_postgres.sql`, rollback in `supabase/rollback`), so a database migrated with the old
-  texts (the dev stack, HO) ends with the same functions as a new one.
+  texts (the dev database) ends with the same functions as a new one.
 - P3: no `NOCREATEDB` in 0033, 0053 and 0058; a DO block sets it only on a role that has CREATEDB.
 - Proof that the Supabase result is unchanged: two disposable databases on the dev stack (old texts + 0066, against new texts + 0066,
   applied by the runner as `postgres`): `pg_dump -s` identical (except the random restrict keys), data identical after the uuids and
@@ -292,7 +292,7 @@ What changed (all DRAFT, not run on a CityKart server):
   changed; 0 privilege violations). Plain PostgreSQL cluster: `ckdrishti_owner`. Test: a disposable database on the dev cluster
   whose tables changed owner (`tests/integration/dw1-runner-db.test.ts`): the function follows the table owner and the runner refuses
   the database owner.
-- **Reviewed earlier texts (R2).** `scripts/lib/migration-accepted-edits.json`: the 26 files the dev and HO databases recorded with
+- **Reviewed earlier texts (R2).** `scripts/lib/migration-accepted-edits.json`: the 26 files the dev database recorded with
   an earlier text, by SHA-256 of the recorded statements; the runner reports each as `accepted edit`; no override flag. How to add an
   entry: `deploy/windows/postgres/README.md`, "Reviewed earlier texts".
 - **Transactions (R5).** The runner refuses a pending file whose transaction control is not exactly one `BEGIN` first and one
@@ -320,8 +320,8 @@ dry run refuses `dw1_before` for exactly 0017, 0019 and 0034, and plans nothing 
 **Schema diff 2: the dev database against a fresh apply.** `pg_dump -s -n public -n vault` of the dev database against `dw1_after`:
 no application object differs. The only lines are the Supabase platform's own default privileges for `supabase_admin` and its
 `GRANT USAGE ON SCHEMA public TO postgres`, which a database created by hand does not get. The corrections that were applied to the
-dev database by hand are all there; the HO database was not compared (no contact with HO in this work): if it lacks them, the
-runner refuses it (above) instead of accepting it.
+dev database by hand are all there. (There is no separate HO database: HO is a location inside this one database; fix round 2.) A
+database that lacks them is refused by the runner (above) instead of accepted.
 
 **Re-run on the throwaway PostgreSQL 17 cluster** (`ckdrishti` reset from its template, then the runner as `ckdrishti_owner`): 67
 migrations applied, level 0067, no patch; `db_owner_role()` = `ckdrishti_owner`; the runner signed in as the superuser refuses
@@ -332,3 +332,40 @@ on a disposable copy: with a damaged stored secret and two logging overrides (`A
 log_min_duration_statement = 0`, `ALTER DATABASE ... SET auto_explain.log_parameter_max_length = -1`) check.sql prints FAIL on
 checks 19 and 38 with the reason and ends `NOT READY` (exit code 3) instead of stopping; on a database without the vault schema check
 38 is a FAIL line too.
+
+## 13. DW-1 fix round 2 (2026-12-04): re-review DW1-N1 to N5
+
+- **N1, both texts pinned.** Each entry of `scripts/lib/migration-accepted-edits.json` now holds `sha256` (the recorded earlier text)
+  AND `fileSha256` (the file text it was reviewed against). The runner accepts the record only when both match; a file edited after
+  its review is refused ("changed since its accepted edit was reviewed"). A unit test pins every entry to the file on disk, so an edit
+  of a listed migration fails in development until its entry is reviewed again.
+- **N2, check.sql runs no owner code with superuser rights.** Names resolve in `pg_catalog` and `pg_temp` only. `vault._decrypt` and
+  `public.privilege_violations()` are called only from two temporary SECURITY DEFINER functions owned by the application owner, inside
+  the rolled-back transaction, so they run with the owner's rights; PostgreSQL refuses `SET ROLE` and `SET SESSION AUTHORIZATION`
+  inside a SECURITY DEFINER function, so that code cannot return to the superuser. A plain `SET LOCAL ROLE` was not used alone: the
+  session user stays the superuser, so any code it runs may `RESET ROLE` (shown below with the round-1 script). Before the Vault read,
+  the vault schema, `vault.secrets` and `vault._decrypt` must belong to the key holder, `_decrypt` must be SECURITY DEFINER with
+  `search_path=""`, and the owner may not create in the schema; otherwise check 38 is a FAIL line and nothing is called.
+  `privilege_violations()` is called only when the application owner owns it (otherwise a FAIL); the owner can of course still make its
+  own function answer 0 rows: it is the owner's own check, not a guarantee against the owner.
+  Proof on the throwaway cluster (disposable database `ckdrishti_n2`, dropped): the superuser dropped the vault schema; the owner then
+  created its own `vault` schema, `vault.secrets` and a non-definer `vault._decrypt`, and replaced `privilege_violations()` with a
+  SECURITY INVOKER function that reports who runs it and tries `RESET ROLE`, `SET SESSION AUTHORIZATION DEFAULT` and
+  `ALTER ROLE ckdrishti_owner SUPERUSER`. The round-1 check.sql ran both planted functions as `postgres` (superuser), and all three
+  escalations worked (inside its rolled-back transaction). The round-2 check.sql did not call the planted `_decrypt` (checks 34 to 38
+  FAIL, "not called"); the planted `privilege_violations()` ran as `ckdrishti_owner` (not superuser), and `RESET ROLE`, `SET SESSION
+  AUTHORIZATION` and `ALTER ROLE` were refused ("cannot set parameter "role" within security-definer function", "permission denied to
+  alter role"). Afterwards `ckdrishti_owner` is not a superuser.
+- **N3, no move of the current database.** There is no separate HO database (HO is a location in the one database). Moving a copy of
+  the current Supabase database onto the new instance is not supported in this release; the supported path is a fresh install, the
+  location list imported with the application's import, and the NVR logins entered again (`deploy/windows/postgres/README.md` step 7,
+  runbook). The list of reviewed earlier texts stays: it protects later updates of a database migrated from those texts.
+- **N4, requires checked by the runner.** The runner refuses a `requires` condition that is not one expression of string literals,
+  the allowed catalog functions, `AND`/`OR`/`NOT`/`LIKE`/`IS NULL`/`=`/`<>` and brackets (no `;`, `\`, `$`, quoted identifiers or
+  comments), in the plan and again before sending it; it sends `SET default_transaction_read_only = on` as its own command first.
+- **N5, debug output.** check.sql check 14: `debug_print_parse`, `debug_print_rewritten`, `debug_print_plan` off (server-wide); check
+  19 already covers per-role and per-database `debug_*` overrides. deployment-citykart section 6 item 3 lists them. The check of the
+  `supabase_vault` extension is now numbered 13 with the other extension check.
+
+Re-run on the throwaway PostgreSQL 17 cluster: `ckdrishti` reset, the runner applied 67 migrations as `ckdrishti_owner` (no patch),
+check.sql `RESULT: every check passed` (one warn, `log_min_error_statement`), privilege_violations() 0 rows with the owner's rights.

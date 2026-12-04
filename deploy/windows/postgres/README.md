@@ -40,32 +40,33 @@ database `ckdrishti`. Passwords are set with `\password` and never written in a 
    own owner does not count once the objects exist: after a restore made by another login, set `PGUSER` to the objects' owner.
    Later updates: `update.ps1` with `MigrationMode = 'Runner'` (docs/drishti/runbooks/windows-services.md); its dry run reads the
    same plan and fails when the runner would refuse.
+6. **DBA**: `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -f check.sql` must end with
+   `RESULT: every check passed`. Then PostgREST starts as `authenticator`.
+7. **The application's data**: this release supports only this fresh install. Moving a copy of the current (Supabase) database
+   onto the new instance is NOT supported: its NVR passwords are Supabase Vault ciphertexts that this Vault replacement cannot read,
+   and its objects belong to Supabase's `postgres` role. After the install, import the location list (locations, NVRs and cameras)
+   with the application's import, then enter the NVR logins again.
 
 ## Reviewed earlier texts (`scripts/lib/migration-accepted-edits.json`)
 
 The runner compares every recorded migration text with the file of the same version (line endings ignored), so that a database
 migrated from an older text is not reported as up to date by mistake. Some files were edited after they were applied to the
-development and HO databases (comments, and the reviewed DW-1 changes that keep a migrated database correct, docs/drishti/winpg-proof.md
-sections 11 and 12). Their earlier texts are listed, by version, as the SHA-256 of the recorded statements in
-`scripts/lib/migration-accepted-edits.json`; the runner accepts such a record and reports it as `accepted edit`. There is no flag to
-skip the check.
+development database (comments, and the reviewed DW-1 changes that keep a migrated database correct, docs/drishti/winpg-proof.md
+sections 11 and 12). Each such earlier text is listed under its version with two SHA-256 fingerprints (`statementsHash()` of
+`scripts/lib/migration-runner.mjs`: each statement with LF line endings followed by a NUL byte): `sha256`, of the statements the
+database recorded, and `fileSha256`, of the file text the entry was reviewed against. The runner accepts the record only when BOTH
+match, and reports it as `accepted edit`; a file edited after its review is refused as changed until its entry is reviewed again (a
+unit test fails in development first). There is no flag to skip the check. The list protects later updates of a database migrated
+from those earlier texts.
 
-- **Adding an entry** (review required, like a migration): only when the database that recorded the earlier text already has what the
-  new text creates (a schema comparison, as in winpg-proof section 12, or the change is comments only). Add
-  `{ "file": ..., "sha256": ..., "why": ... }` under the version, where `sha256` is `statementsHash()` of the recorded statements
-  (`scripts/lib/migration-runner.mjs`: each statement with LF line endings followed by a NUL byte), and commit it with the reason in
-  the commit message. When the newer text adds code (not only comments), the entry also gets `requires`: one read-only SQL condition
-  that is true only when the database has that code (as for 0017, 0019 and 0034); the runner evaluates it in a read-only transaction
-  and refuses the record when it is not true. A text not in the list is still refused.
-- **A dump of the development or HO database restored onto the new server** then passes the runner's check (its records are the
-  listed earlier texts; tested against the development database's records, `tests/integration/dw1-runner-db.test.ts`). It is NOT a
-  pure dump and restore otherwise: the stored NVR passwords are Supabase Vault ciphertexts, which this Vault replacement cannot read
-  (another format and key), so every NVR password and the other Vault secrets are entered again after such a move (check 38 of
-  `check.sql` fails until then), and Supabase's own roles and schemas in the dump are not wanted here. Restore with
-  `restore.ps1` in Runner mode: the new database is created owned by the migration login, and the copy is refused unless
-  `public.organizations` belongs to it.
-6. **DBA**: `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -f check.sql` must end with
-   `RESULT: every check passed`. Then PostgREST starts as `authenticator`.
+Adding or renewing an entry (review required, like a migration): only when the database that recorded the earlier text already has
+what the newer text creates (a schema comparison, as in winpg-proof section 12, or the change is comments only). Add
+`{ "file": ..., "sha256": ..., "fileSha256": ..., "why": ... }` under the version and commit it with the reason in the commit message.
+When the newer text adds code (not only comments), the entry also gets `requires`: one read-only condition that is true only when the
+database has that code (as for 0017, 0019 and 0034). The runner refuses a condition that is not a single expression of string
+literals, the catalog functions it allows (`pg_get_functiondef`, `to_regprocedure`, `to_regclass`, ...), `AND`/`OR`/`NOT`/`LIKE`/
+`IS NULL` and brackets (no `;`, no `\`, no `$`, no comments); it evaluates the condition in a read-only session and refuses the
+record when it is not true. A text not in the list is still refused.
 
 ## Rotating the Vault key
 

@@ -234,9 +234,10 @@ which runs the install scripts of every dependency, here as an Administrator: us
    the migrations as the owner (`MigrateUser`, needs `PgBin`; it must be the owner of `public.organizations`, not merely of the
    database) and refuses a gap, a file out of order, a changed file or a file that does not run as one transaction in the update's
    preflight, before anything changes; `-DryRun` reads the same plan and fails when the runner would refuse. A changed file whose
-   earlier text was reviewed is accepted from `scripts\lib\migration-accepted-edits.json` (adding an entry needs a review; a dump of
-   the development or HO database then passes this check, but its Vault secrets do not move: NVR passwords are entered again;
-   `deploy/windows/postgres/README.md`, "Reviewed earlier texts"). Then the Vault key location (`KeyBackupDir`, not inside `BackupDir`: backup.ps1 refuses that). For `DbUrl` the database
+   earlier text was reviewed is accepted from `scripts\lib\migration-accepted-edits.json` (each entry pins the recorded text and the
+   reviewed file; adding one needs a review; `deploy/windows/postgres/README.md`, "Reviewed earlier texts"). Moving a copy of the
+   current Supabase database onto that server is NOT supported in this release: a fresh install, then the location list imported with
+   the application's import and the NVR logins entered again (README step 7). Then the Vault key location (`KeyBackupDir`, not inside `BackupDir`: backup.ps1 refuses that). For `DbUrl` the database
    password is never written in the file or on a command line: set `$env:DRISHTI_DB_PASSWORD` (the name in `PasswordEnv`) in the
    elevated session before an update and remove it after; the scripts hand it to `pg_dump`, `pg_restore`, `psql` and the Supabase CLI
    as `PGPASSWORD` of that child process only.
