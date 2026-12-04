@@ -4,7 +4,7 @@
 --   psql -h <db host> -p <port> -U <superuser> -d ckdrishti -v owner=ckdrishti_owner -f check.sql
 --
 -- Run it as a superuser, connected to the application database, after step 5 of README.md (or after any change to the server). It
--- changes nothing (one transaction, rolled back; its only objects are temporary views and one temporary table of counts) and prints no secret: one line per check (ok / FAIL / warn) and a total;
+-- changes nothing (one transaction, rolled back; its only objects are temporary views, one temporary table of counts and two temporary functions) and prints no secret: one line per check (ok / FAIL / warn) and a total;
 -- psql exits with code 3 when a check failed. It reads the Vault key through the key holder's functions only to prove that the
 -- installed key decrypts the stored secrets; the key itself is never selected.
 \set ON_ERROR_STOP on
@@ -14,12 +14,21 @@
 \endif
 \pset footer off
 BEGIN;
+-- Fix round 2 (N2): this script runs as a superuser, so nothing in it may resolve to, or call as the superuser, an object the
+-- application owner can create or replace. Names resolve in pg_catalog and pg_temp only (the owner's schemas are never searched
+-- unqualified). The two pieces of application code it runs (the Vault's _decrypt and public.privilege_violations()) are called ONLY
+-- from temporary SECURITY DEFINER functions owned by the application owner, so they run with the owner's rights: inside a SECURITY
+-- DEFINER function PostgreSQL refuses SET ROLE / SET SESSION AUTHORIZATION, so the code cannot return to the superuser (a plain SET
+-- LOCAL ROLE would not do: a superuser session may RESET ROLE from any code it runs). Before each call the objects' owners and
+-- attributes are checked; when they are not as installed, the check is a FAIL line and nothing is called.
+SET LOCAL search_path = pg_catalog, pg_temp;
 
--- Fix round 1 (R7): the Vault is read here, one secret at a time, so a secret that does not decrypt (the wrong key file after a
--- restore) or a missing vault schema becomes a FAIL line in the table below instead of an error that stops the script. Only counts and
--- the first error message are kept (never a value).
-CREATE TEMP TABLE pg_temp.drishti_vault (secrets bigint, decrypt bigint, has_canary boolean, canary boolean, note text);
-DO $$
+-- Fix round 1 (R7): the Vault is read one secret at a time, so a secret that does not decrypt (the wrong key file after a restore) or
+-- a missing vault schema becomes a FAIL line in the table below instead of an error that stops the script. Only counts and the first
+-- error message are kept (never a value).
+CREATE TEMP TABLE drishti_vault (secrets bigint, decrypt bigint, has_canary boolean, canary boolean, note text);
+CREATE FUNCTION pg_temp.drishti_vault_read() RETURNS TABLE (secrets bigint, decrypt bigint, has_canary boolean, canary boolean, note text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   r record;
   n bigint := 0;
@@ -29,11 +38,6 @@ DECLARE
   first_err text;
   plain text;
 BEGIN
-  IF pg_catalog.to_regnamespace('vault') IS NULL OR pg_catalog.to_regclass('vault.secrets') IS NULL
-     OR pg_catalog.to_regprocedure('vault._decrypt(uuid, text)') IS NULL THEN
-    INSERT INTO pg_temp.drishti_vault VALUES (NULL, NULL, false, false, 'no vault schema, vault.secrets or vault._decrypt: run vault.sql (bootstrap.sql)');
-    RETURN;
-  END IF;
   FOR r IN EXECUTE 'SELECT s.id, s.name, s.secret FROM vault.secrets s ORDER BY s.id' LOOP
     n := n + 1;
     IF r.name = 'drishti_vault_canary' THEN has_can := true; END IF;
@@ -47,9 +51,35 @@ BEGIN
     END;
   END LOOP;
   plain := NULL;
-  INSERT INTO pg_temp.drishti_vault VALUES (n, ok, has_can, can, first_err);
+  RETURN QUERY SELECT n, ok, has_can, can, first_err;
 END
 $$;
+CREATE FUNCTION pg_temp.drishti_pv_count() RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN (SELECT count(*) FROM public.privilege_violations());
+END
+$$;
+ALTER FUNCTION pg_temp.drishti_vault_read() OWNER TO :"owner";
+ALTER FUNCTION pg_temp.drishti_pv_count() OWNER TO :"owner";
+REVOKE ALL ON FUNCTION pg_temp.drishti_vault_read(), pg_temp.drishti_pv_count() FROM PUBLIC;
+
+-- The Vault as installed: the schema, vault.secrets (a table) and vault._decrypt (SECURITY DEFINER with search_path '') belong to the
+-- key holder, and the application owner cannot create objects in the schema.
+SELECT coalesce((
+  SELECT pg_catalog.pg_get_userbyid(n.nspowner) = 'drishti_vault_keyholder'
+     AND NOT pg_catalog.has_schema_privilege(:'owner', n.oid, 'CREATE')
+     AND (SELECT c.relkind = 'r' AND pg_catalog.pg_get_userbyid(c.relowner) = 'drishti_vault_keyholder'
+          FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relname = 'secrets')
+     AND (SELECT p.prosecdef AND pg_catalog.pg_get_userbyid(p.proowner) = 'drishti_vault_keyholder' AND p.proconfig @> ARRAY['search_path=""']
+          FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('vault._decrypt(uuid, text)'))
+  FROM pg_catalog.pg_namespace n WHERE n.nspname = 'vault'), false) AS vault_as_installed \gset
+\if :vault_as_installed
+INSERT INTO drishti_vault SELECT * FROM pg_temp.drishti_vault_read();
+\else
+INSERT INTO drishti_vault VALUES (NULL, NULL, false, false,
+  'not called: the vault schema, vault.secrets or vault._decrypt is missing, or not owned by drishti_vault_keyholder as vault.sql installs it (or _decrypt is not SECURITY DEFINER with search_path '''', or the owner may create in the schema): run vault.sql (bootstrap.sql)');
+\endif
 
 -- Fix round 1 (R3): per-role and per-database settings (ALTER ROLE / ALTER DATABASE ... SET) that could log statements or their
 -- parameters, for this database or for every database, and for no role or a Drishti role.
@@ -107,6 +137,12 @@ SELECT * FROM (
          pg_catalog.concat_ws(' / ', nullif(pg_catalog.current_setting('shared_preload_libraries'), ''), nullif(pg_catalog.current_setting('session_preload_libraries'), ''),
                               'auto_explain.log_parameter_max_length=' || pg_catalog.current_setting('auto_explain.log_parameter_max_length', true))
   UNION ALL
+  SELECT 14, 'debug_print_parse, debug_print_rewritten, debug_print_plan off (a plan printed at LOG level shows the bound values, passwords included)',
+         CASE WHEN pg_catalog.current_setting('debug_print_parse') = 'off' AND pg_catalog.current_setting('debug_print_rewritten') = 'off'
+                   AND pg_catalog.current_setting('debug_print_plan') = 'off' THEN 'ok' ELSE 'FAIL' END,
+         pg_catalog.format('debug_print_parse=%s, debug_print_rewritten=%s, debug_print_plan=%s', pg_catalog.current_setting('debug_print_parse'),
+                           pg_catalog.current_setting('debug_print_rewritten'), pg_catalog.current_setting('debug_print_plan'))
+  UNION ALL
   SELECT 15, 'log_parameter_max_length = 0 (no bind parameters in the log lines of slow or sampled statements)',
          CASE WHEN pg_catalog.current_setting('log_parameter_max_length') = '0' THEN 'ok' ELSE 'FAIL' END, pg_catalog.current_setting('log_parameter_max_length')
   UNION ALL
@@ -136,7 +172,7 @@ SELECT * FROM (
          (SELECT pg_catalog.string_agg(e.extname || ' ' || e.extversion || ' in ' || n.nspname, ', ' ORDER BY e.extname)
           FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace)
   UNION ALL
-  SELECT 14, 'no supabase_vault extension next to the replacement',
+  SELECT 13, 'no supabase_vault extension next to the replacement',
          CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'supabase_vault') THEN 'FAIL' ELSE 'ok' END, NULL
   -- 2. The application owner and its database.
   UNION ALL
@@ -252,15 +288,23 @@ SELECT * FROM (
 
 SELECT n AS "#", result, check_name AS "check", coalesce(detail, '') AS detail FROM pg_temp.drishti_check ORDER BY n, check_name;
 
--- The level and the application's own privilege check, when the migrations are there.
+-- The level and the application's own privilege check, when the migrations are there. privilege_violations() belongs to the
+-- application owner (who may replace it): it is called only through pg_temp.drishti_pv_count(), with the owner's rights (fix round 2,
+-- N2), and only when the application owner owns it.
 SELECT pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL AS has_level,
-       pg_catalog.to_regprocedure('public.privilege_violations()') IS NOT NULL AS has_pv \gset
+       coalesce((SELECT pg_catalog.pg_get_userbyid(p.proowner) = :'owner' FROM pg_catalog.pg_proc p
+                 WHERE p.oid = pg_catalog.to_regprocedure('public.privilege_violations()')), false) AS has_pv,
+       pg_catalog.to_regprocedure('public.privilege_violations()') IS NOT NULL AS pv_exists \gset
 \if :has_level
 SELECT coalesce(max(version), 'none') AS "migration level", count(*) AS "applied" FROM supabase_migrations.schema_migrations;
 \endif
 \if :has_pv
-SELECT count(*) AS "privilege_violations()" FROM public.privilege_violations();
-SELECT count(*) > 0 AS pv_fail FROM public.privilege_violations() \gset
+SELECT pg_temp.drishti_pv_count() AS pv_rows \gset
+\echo 'privilege_violations() (run with the owner''s rights):' :pv_rows 'row(s)'
+SELECT :pv_rows > 0 AS pv_fail \gset
+\elif :pv_exists
+\echo 'privilege_violations() NOT called: it does not belong to the application owner' :'owner'
+\set pv_fail true
 \else
 \set pv_fail false
 \endif
