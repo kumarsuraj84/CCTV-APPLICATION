@@ -254,9 +254,13 @@ below version 5 and points here):
    deploy\windows\postgres\backup-login.sql`.
 3. `check.sql -v owner=ckdrishti_owner -v backup=ckdrishti_backup` must end `RESULT: every check passed`.
 4. TLS: step D0, then `Database.CaFile` in `drishti.config.psd1`. `gen-secrets --data-services` is not run again (it never
-   overwrites): add `?sslmode=verify-full&sslrootcert=<the CA file's path, URL-encoded>` to `PGRST_DB_URI` in `postgrest.env` and
-   `GOTRUE_DB_DATABASE_URL` in `auth.env` with an editor, then `drishti-services.ps1 -Action RepairAcl` (the data services may read
-   the CA file) and restart them. Check: `select usename, ssl from pg_stat_ssl join pg_stat_activity using (pid)` on the server shows
+   overwrites). Instead, in an elevated PowerShell on the app server (DW-2 fix round 2, RR2-N2):
+   `node scripts\gen-secrets.mjs --set-db-ca-file <Database.CaFile> --config-dir <InstallRoot>\config --dry-run`, then without
+   `--dry-run`. It sets `sslmode=verify-full&sslrootcert=<the CA file>` in `PGRST_DB_URI` (`postgrest.env`) and
+   `GOTRUE_DB_DATABASE_URL` (`auth.env`), keeping the logins and passwords, each file replaced atomically with its access rules, and
+   prints names only (no hand edit). Then `drishti-services.ps1 -Action RepairAcl` (the data services may read the CA file) and
+   restart them. `-Action Audit`, the update preflight and `AuthMigrate` refuse a remote database whose addresses lack these
+   settings. Check: `select usename, ssl from pg_stat_ssl join pg_stat_activity using (pid)` on the server shows
    `t` for `authenticator`, `drishti_auth` and the backup login.
 
 ## 6. Roll back

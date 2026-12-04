@@ -52,6 +52,9 @@ authentication failed"; the CLI's own `SUPABASE_DB_PASSWORD` would also work).
   `PGOPTIONS='-c event_triggers=off'`.
 - Every client connection uses TLS with `sslmode=verify-full` and `Database.CaFile` when the server is not this machine (the runner
   too); a superuser call adds the event-trigger option, the owner's and the backup login's never.
+- DW-2 fix round 2 (re-review 2, RR2-N2): when the database server is not on loopback, the preflight (and `-Action Audit`, and
+  `AuthMigrate`) refuses unless `PGRST_DB_URI` in `postgrest.env` and `GOTRUE_DB_DATABASE_URL` in `auth.env` have
+  `sslmode=verify-full` and `sslrootcert` = `Database.CaFile`; `gen-secrets --set-db-ca-file` sets them (`install-citykart.md` 5a).
 - Security fix rounds 3 and 4 (R2-N1, R3-N1): when the release changes `auth.exe`, the restore login (event triggers off) runs
   `ALTER ROLE drishti_auth_migrator LOGIN`, Auth's migrations run as `drishti_auth_migrator` (password in
   `$env:DRISHTI_AUTH_MIGRATOR_PASSWORD`, typed by the DBA, never in `auth.env`), `ALTER ROLE drishti_auth_migrator NOLOGIN` follows
@@ -65,7 +68,16 @@ authentication failed"; the CLI's own `SUPABASE_DB_PASSWORD` would also work).
   window as the program files, after keeping the old one with them (`program-backup\<build id>\services\<name>.conf`, kind
   `settings` in `replaced.json`). The roll back puts back the program files and the `.conf` together. A service whose files do not
   match its pins never shows Running: the host stops it (exit code 13 to the service manager) and it is not retried.
-- Before declaring success the update waits (within `HealthTimeoutSec`) for each data service it restarted to answer on the loopback
+- DW-2 fix round 2 (re-review 2, RR2-N1): Windows' recovery actions (restart after 5 s, 10 s, 60 s, set by `-Action Install`) still
+  queue a restart after exit code 13. So for its whole window the update sets every Drishti service it stops to `start= disabled`
+  (`sc.exe config`; its start type recorded first), and the roll back does the same for every service before it stops them: a
+  disabled service cannot be started, a queued restart included. The recorded start type is put back only when the release and the
+  database match: the new release switched in on the migrated database (just before its services start), or a completed roll back
+  (just before the previous release starts). After a roll back that could not be completed the services STAY disabled; the last
+  lines name the `sc.exe config <name> start= <type>` commands to run once section 3 is done. Outside an update, Windows may still
+  restart a refused service after exit code 13: the host checks the pins again before every start and refuses again, so the program
+  never runs; `-Action Audit` and the event log show it.
+- Before declaring success the update waits (its own limit `DataHealthTimeoutSec`, default 90 s, after the version check) for each data service it restarted to answer on the loopback
   API site: Auth `/auth/v1/health` and PostgREST `/rest/v1/` with 200; otherwise it rolls back.
 
 The services are stopped and started by calling `drishti-services.ps1` inside the same PowerShell (review C-1), and for `DbUrl`

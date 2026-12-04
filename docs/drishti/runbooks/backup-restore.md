@@ -117,7 +117,10 @@ DW2-R2), so a failing check leaves the live database exactly as it was. Commands
 **DW-2 security round.** Every connection to a database server that is not this machine uses TLS with the server's certificate and
 name checked (`Database.CaFile`: `PGSSLMODE=verify-full`, `PGSSLROOTCERT`; the scripts refuse a remote server without it). Every
 superuser call (the restore login) runs with `PGOPTIONS='-c event_triggers=off'` (PostgreSQL 17+; left out on 16, which does not know
-it), never the owner's or the backup login's. After the runner, on the restored copy and before any swap, in this order: `vault.sql`
+it), never the owner's or the backup login's. DW-2 fix round 2 (re-review 2, RR2-N4): on a plain PostgreSQL server (Direct mode,
+MigrationMode Runner) a restore without a superuser login (`Database.RestoreUser` / `RestorePasswordEnv`, or `-DbUser` /
+`-DbPasswordEnv`) is refused before anything is changed, because `check.sql` must run on the restored copy. Container mode is
+unchanged. After the runner, on the restored copy and before any swap, in this order: `vault.sql`
 (Vault version 5), `auth-ownership.sql -v owner=` (security fix round 3: Supabase Auth's objects to `drishti_auth_owner`), `backup-login.sql` (only at migration level 20261021000071 or later; else a warning), `check.sql -v owner= -v
 backup=`. The NAS copy is format `DRBKENC2`: the database, date, migration level, tag, folder name, counts and the dump's SHA-256 are
 inside the MAC; the restore refuses a `manifest.json` that differs from them, uses the authenticated values (never the folder's name
@@ -129,7 +132,10 @@ which never counts). DW-2 security round: the backup login writes nothing (`back
 table), so backup.ps1 records it through the app's own audited path, `public.backup_run_record` as `service_role` (migration
 20261021000072; the API with web.env's service_role key in Direct mode, psql as `service_role` on the Supabase stack); each call also
 writes an audit row `backup_recorded` (folder, dump SHA-256, size, migration level). If it fails, the backup is still good and the
-script warns. The Health page's "Last backup" check fails in production when
+script warns. DW-2 fix round 2 (re-review 2, RR2-N3; migration 20261021000073): the audit row records `recorded_via: service_role`
+and the values under `caller_supplied`; it does not claim the call came from backup.ps1. **Limit:** service_role is fully trusted by
+design and the web app's server holds its key too, so "Last backup" is a service_role assertion, not a proof that a backup exists.
+To prove one, look at the backup folder and the NAS copy (this section's checks; `restore.ps1` into a scratch database). The Health page's "Last backup" check fails in production when
 the last good one is older than 26 hours (final review C-I11): the nightly task has stopped working. An existing `KeyBackupDir` is
 checked (not a link; nobody else may read or write it) before the Vault root key or the configuration copy goes into it (review 2 m3). Fix round 4 (re-review 3 m-d): a missing key folder is created with its locked rules in the same call (never the parent's rules, not even for a moment), and the Vault key copy and the configuration copy are never written over a name that exists already (the backup refuses: somebody may have planted it); the configuration is copied with robocopy /XJ, never through a link. Verification status: verified by design and unit-tested; the behaviour on real folders (locks, junctions, hard links) is checked by the Windows lab suite on the production server before the install (`windows-services.md` section 7.0), not yet run there.
 
