@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -152,7 +152,7 @@ describe('production env skeleton (P5.4)', () => {
 describe('data services (DW-2)', () => {
   it('dataServiceSettings: the two env files, the keys and addresses, loopback only, one JWT secret', async () => {
     const { dataServiceSettings, DATA_SERVICE_PORTS } = await import('@/scripts/lib/prod-env.mjs')
-    const ds = dataServiceSettings({ jwtSecret: JWT, dbHost: '10.0.0.205', dbPort: 5432, dbName: 'ckdrishti', publicUrl: 'https://drishti.example.test' })
+    const ds = dataServiceSettings({ jwtSecret: JWT, dbHost: '10.0.0.205', dbPort: 5432, dbName: 'ckdrishti', dbCaFile: 'D:\\Drishti\\config\\db-ca.crt', publicUrl: 'https://drishti.example.test' })
     const rest = parse(ds.files['postgrest.env'])
     const auth = parse(ds.files['auth.env'])
     expect(rest.PGRST_JWT_SECRET).toBe(JWT)
@@ -161,8 +161,18 @@ describe('data services (DW-2)', () => {
     expect(auth.GOTRUE_API_HOST).toBe('127.0.0.1')
     expect(rest.PGRST_SERVER_PORT).toBe(String(DATA_SERVICE_PORTS.rest))
     expect(auth.GOTRUE_API_PORT).toBe(String(DATA_SERVICE_PORTS.auth))
-    expect(rest.PGRST_DB_URI).toMatch(/^postgres:\/\/authenticator:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti$/)
-    expect(auth.GOTRUE_DB_DATABASE_URL).toMatch(/^postgres:\/\/drishti_auth:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti$/)
+    // DW-2 security round: TLS with the server's certificate and name checked against the CA file (verify-full).
+    const tls = '?sslmode=verify-full&sslrootcert=D%3A%5CDrishti%5Cconfig%5Cdb-ca.crt'
+    expect(rest.PGRST_DB_URI).toMatch(/^postgres:\/\/authenticator:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti\?/)
+    expect(rest.PGRST_DB_URI.endsWith(tls)).toBe(true)
+    expect(auth.GOTRUE_DB_DATABASE_URL).toMatch(/^postgres:\/\/drishti_auth:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti\?/)
+    expect(auth.GOTRUE_DB_DATABASE_URL.endsWith(tls)).toBe(true)
+    // Security fix round 3 (R2-N1): auth.env holds only the runtime login drishti_auth (never the migrator), and never turns on Auth's
+    // index worker (it would create indexes on auth.users at start-up, which needs ownership).
+    expect(ds.files['auth.env']).not.toMatch(/GOTRUE_INDEX_WORKER/)
+    expect(ds.files['auth.env']).not.toMatch(/drishti_auth_migrator|drishti_auth_owner/)
+    expect(Object.values(auth).filter((v) => /^postgres(ql)?:\/\//.test(String(v)))).toEqual([auth.GOTRUE_DB_DATABASE_URL])
+    expect(decodeURIComponent(new URL(rest.PGRST_DB_URI).searchParams.get('sslrootcert') ?? '')).toBe('D:\\Drishti\\config\\db-ca.crt')
     expect(rest.PGRST_DB_URI.split(':')[2]).not.toBe(auth.GOTRUE_DB_DATABASE_URL.split(':')[2])
     expect(auth.GOTRUE_SITE_URL).toBe('https://drishti.example.test')
     expect(auth.GOTRUE_DISABLE_SIGNUP).toBe('true')
@@ -173,14 +183,20 @@ describe('data services (DW-2)', () => {
     expect(peekClaims(ds.set.SUPABASE_SERVICE_ROLE_KEY)?.role).toBe('service_role')
     expect(ds.logins).toEqual(['authenticator', 'drishti_auth'])
     // A generated JWT secret when none is given; plain values only for the host, port and name.
-    expect(dataServiceSettings({}).jwtSecret.length).toBeGreaterThanOrEqual(43)
-    expect(() => dataServiceSettings({ dbName: 'ck; drop' })).toThrow()
+    expect(dataServiceSettings({ dbHost: '127.0.0.1' }).jwtSecret.length).toBeGreaterThanOrEqual(43)
+    expect(() => dataServiceSettings({ dbHost: '127.0.0.1', dbName: 'ck; drop' })).toThrow()
     expect(() => dataServiceSettings({ dbHost: 'a b' })).toThrow()
+    // A database server that is not this machine needs the CA file; this machine (loopback) may go without TLS.
+    expect(() => dataServiceSettings({ dbHost: '10.0.0.205' })).toThrow(/CA file .*verify-full/)
+    expect(() => dataServiceSettings({})).toThrow(/--db-ca-file/)
+    expect(parse(dataServiceSettings({ dbHost: 'localhost' }).files['postgrest.env']).PGRST_DB_URI).not.toContain('sslmode')
+    expect(() => dataServiceSettings({ dbHost: '10.0.0.205', dbCaFile: 'db-ca.crt' })).toThrow(/full path/)
+    expect(() => dataServiceSettings({ dbHost: '10.0.0.205', dbCaFile: 'D:\\ca&sslmode=disable.crt' })).toThrow(/full path/)
   })
 
   it('the app files filled with them pass the production start-up check', async () => {
     const { dataServiceSettings } = await import('@/scripts/lib/prod-env.mjs')
-    const ds = dataServiceSettings({ jwtSecret: JWT, publicUrl: 'https://drishti.example.test' })
+    const ds = dataServiceSettings({ jwtSecret: JWT, dbHost: '127.0.0.1', publicUrl: 'https://drishti.example.test' })
     const files = productionEnvFiles({ jwtSecret: JWT, set: ds.set })
     const web = parse(files['web.env'])
     expect(web.SUPABASE_SERVICE_ROLE_KEY).toBe(ds.set.SUPABASE_SERVICE_ROLE_KEY)
@@ -191,7 +207,7 @@ describe('data services (DW-2)', () => {
   })
 
   it('the script writes six files with --data-services, prints names only, and never overwrites', () => {
-    const out = run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--public-url', 'https://drishti.example.test')
+    const out = run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--db-ca-file', 'D:/Drishti/config/db-ca.crt', '--public-url', 'https://drishti.example.test')
     for (const f of ['web.env', 'worker.env', 'gateway.env', 'go2rtc.env', 'postgrest.env', 'auth.env']) expect(existsSync(path.join(dir, f)), f).toBe(true)
     for (const f of ['web.env', 'postgrest.env', 'auth.env']) {
       for (const [k, v] of Object.entries(parse(readFileSync(path.join(dir, f), 'utf8')))) if (/SECRET|_KEY$|PASSWORD|_URI$|DATABASE_URL/.test(k) && v) expect(out, `${f} ${k}`).not.toContain(v)
@@ -206,7 +222,7 @@ describe('data services (DW-2)', () => {
   })
   it('fix round 1 (R5): --rotate-service-keys: new anon and service_role keys under the same JWT secret, in place, names and dates only', async () => {
     const { rotateApiKeysText, envValue } = await import('@/scripts/lib/prod-env.mjs')
-    run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--public-url', 'https://drishti.example.test')
+    run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--db-ca-file', 'D:/Drishti/config/db-ca.crt', '--public-url', 'https://drishti.example.test')
     const webFile = path.join(dir, 'web.env')
     const before = readFileSync(webFile, 'utf8')
     const old = parse(before)
@@ -236,6 +252,18 @@ describe('data services (DW-2)', () => {
     expect(() => rotateApiKeysText({ webEnv: 'A=1\r\n', jwtSecret: secret })).toThrow(/NEXT_PUBLIC_SUPABASE_ANON_KEY is missing or empty/)
     expect(() => rotateApiKeysText({ webEnv: after, jwtSecret: 'short' })).toThrow(/PGRST_JWT_SECRET/)
     expect(envValue('X="q"\nY=2', 'X')).toBe('q')
+    // Re-review RR1-N2: indentation and spaces around = are accepted (and kept); a missing or doubled line is refused.
+    const spaced = after.replace(/^NEXT_PUBLIC_SUPABASE_ANON_KEY=/m, '  NEXT_PUBLIC_SUPABASE_ANON_KEY = ').replace(/^SUPABASE_SERVICE_ROLE_KEY=/m, '\tSUPABASE_SERVICE_ROLE_KEY\t=')
+    const r2 = rotateApiKeysText({ webEnv: spaced, jwtSecret: secret, now: Math.floor(Date.now() / 1000) + 5 })
+    expect(r2.text).toMatch(/^ {2}NEXT_PUBLIC_SUPABASE_ANON_KEY =eyJ/m)
+    expect(r2.text).toMatch(/^\tSUPABASE_SERVICE_ROLE_KEY\t=eyJ/m)
+    expect(envValue(r2.text, 'SUPABASE_SERVICE_ROLE_KEY')).not.toBe(envValue(spaced, 'SUPABASE_SERVICE_ROLE_KEY'))
+    expect(envValue(r2.text, 'NEXT_PUBLIC_SUPABASE_ANON_KEY')).not.toBe(envValue(spaced, 'NEXT_PUBLIC_SUPABASE_ANON_KEY'))
+    const doubled = after + `SUPABASE_SERVICE_ROLE_KEY=${now.SUPABASE_SERVICE_ROLE_KEY}\r\n`
+    expect(() => rotateApiKeysText({ webEnv: doubled, jwtSecret: secret })).toThrow(/SUPABASE_SERVICE_ROLE_KEY is found 2 times in web.env: nothing was changed/)
+    // The rename: no temporary file is left in the configuration folder, and the rules of web.env were copied onto the new file.
+    expect(readdirSync(dir).filter((f) => /tmp|gen-secrets/.test(f))).toEqual([])
+    if (process.platform === 'win32') expect(readFileSync(record, 'utf8')).toMatch(/"copyAcl":"[^"]*web\.env\.tmp-\d+","from":"[^"]*web\.env"/)
     // Without postgrest.env the script refuses and changes nothing.
     rmSync(path.join(dir, 'postgrest.env'))
     expect(() => run('--rotate-service-keys', '--config-dir', dir)).toThrow()
