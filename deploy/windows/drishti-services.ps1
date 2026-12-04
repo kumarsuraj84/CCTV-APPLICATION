@@ -138,6 +138,12 @@ function Set-DrishtiFileLocks {
     }
   }
   if ($dry -or (Test-Path -LiteralPath $ConfigPath)) { Set-DrishtiAcl -Path $ConfigPath -IsFile -DryRun:$dry }
+  # DW-2 security round (SEC-3): the database server's CA certificate (not a secret): PostgREST and Auth read it for verify-full.
+  $caFile = if ($config.Database.ContainsKey('CaFile') -and $config.Database.CaFile) { [string]$config.Database.CaFile } else { $null }
+  if ($caFile -and ($dry -or (Test-Path -LiteralPath $caFile))) {
+    $readers = @($allDefs | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { Get-DrishtiServiceAccount -Config $config -Name $_.Name })
+    Set-DrishtiAcl -Path $caFile -ReadAccounts $readers -IsFile -DryRun:$dry
+  }
   # DW-2: the backup login's password file (Database.PassFile, for the scheduled backup): the Administrators and SYSTEM only.
   $pf = if ($config.Database.ContainsKey('PassFile') -and $config.Database.PassFile) { [string]$config.Database.PassFile } else { $null }
   if ($pf -and ($dry -or (Test-Path -LiteralPath $pf))) { Set-DrishtiAcl -Path $pf -IsFile -DryRun:$dry }
@@ -217,7 +223,18 @@ function Get-DrishtiAuditProblems {
   $go = @($allDefs | Where-Object { $_.Name -eq 'DrishtiGo2rtc' })
   if ($go.Count -gt 0) { $problems += @(Test-DrishtiPathAcl -Path (Join-Path $config.ConfigDir 'go2rtc.yaml') -ReadAccounts @(Get-DrishtiServiceAccount -Config $config -Name 'DrishtiGo2rtc') -Secret) }
   # DW-2 fix R6: the data services' program folders hold their pinned files and nothing else.
-  foreach ($n in @($allDefs | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) { $problems += @(Get-DrishtiServicePinProblems -Config $config -Name $n) }
+  # Re-review RR1-N1 and RR1-N4: against the settings file the host enforces (an extra file in the folder included), and the settings
+  # file against the configuration's approval (a difference means an update or an install has not written it: the host still enforces
+  # the old pins).
+  foreach ($n in @($allDefs | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) {
+    $eff = Get-DrishtiEffectivePins -Config $config -Name $n
+    $problems += @(Get-DrishtiServicePinProblems -Config $config -Name $n -Pins $eff.Pins -PinSource $eff.Source)
+  }
+  foreach ($c in @(Get-DrishtiHostConfPlan -Config $config | Where-Object { $_.Action -eq 'write' -and $_.Changes.Count -gt 0 })) {
+    $problems += "$($c.Path) holds other pins than DataServices.Files ($($c.Changes -join '; ')): run update.ps1 (it copies the approved files and rewrites the settings file together)"
+  }
+  $caFile = if ($config.Database.ContainsKey('CaFile') -and $config.Database.CaFile) { [string]$config.Database.CaFile } else { $null }
+  if ($caFile) { $problems += @(Test-DrishtiPathAcl -Path $caFile -ReadAccounts @($allDefs | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { Get-DrishtiServiceAccount -Config $config -Name $_.Name })) }
   foreach ($d in $allDefs) {
     $account = Get-DrishtiServiceAccount -Config $config -Name $d.Name
     $problems += @(Test-DrishtiPathAcl -Path $d.EnvFile -ReadAccounts @($account) -Secret)
@@ -281,7 +298,9 @@ function Start-DrishtiServices {
     if (-not $s) { throw "$($d.Name) is not installed" }
     # DW-2 fix R6: a data service starts only on its pinned program files (the host checks them again at every start of the program).
     if ($script:DrishtiDataServices -contains $d.Name -and $s.Status -ne 'Running') {
-      $pinProblems = @(Get-DrishtiServicePinProblems -Config $config -Name $d.Name)
+      # Re-review RR1-N1: against the pins its host enforces (the settings file), the one source of truth at run time.
+      $eff = Get-DrishtiEffectivePins -Config $config -Name $d.Name
+      $pinProblems = @(Get-DrishtiServicePinProblems -Config $config -Name $d.Name -Pins $eff.Pins -PinSource $eff.Source)
       if ($pinProblems.Count -gt 0) { throw "Refused to start $($d.Name): $($pinProblems -join '; ')" }
     }
     if ($s.Status -ne 'Running' -and $PSCmdlet.ShouldProcess($d.Name, 'start')) {
@@ -311,7 +330,14 @@ switch ($Action) {
   'RepairAcl' {
     Set-DrishtiFolderLocks
     Set-DrishtiFileLocks
-    if (-not $dry) { foreach ($n in @($inStartOrder | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) { foreach ($p in @(Get-DrishtiServicePinProblems -Config $config -Name $n)) { Write-DrishtiStep -Kind fail -Message $p } } }
+    if (-not $dry) {
+      foreach ($n in @($inStartOrder | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) {
+        $eff = Get-DrishtiEffectivePins -Config $config -Name $n
+        foreach ($p in @(Get-DrishtiServicePinProblems -Config $config -Name $n -Pins $eff.Pins -PinSource $eff.Source)) { Write-DrishtiStep -Kind fail -Message $p }
+      }
+      # RR1-N1: RepairAcl never rewrites a settings file (its pins change only together with the program files: update.ps1).
+      foreach ($c in @(Get-DrishtiHostConfPlan -Config $config | Where-Object { $_.Action -eq 'write' -and $_.Changes.Count -gt 0 })) { Write-DrishtiStep -Kind fail -Message "$($c.Path) holds other pins than DataServices.Files ($($c.Changes -join '; ')): run update.ps1" }
+    }
     Write-DrishtiStep -Kind ok -Message 'access rules applied again; -Action Audit checks them'
   }
   'Audit' {
@@ -333,8 +359,9 @@ switch ($Action) {
     }
   }
   'AuthMigrate' {
-    # DW-2: Supabase Auth's own migrations (auth.exe migrate with the settings of auth.env, in that child only), then the owner's grants
-    # on Auth's tables (postgres/bootstrap-owner-after-auth.sql). Run once at install, before -Action Start, and by update.ps1 when the
+    # DW-2, security fix round 3 (R2-N1): Supabase Auth's own migrations as drishti_auth_migrator ($env:DRISHTI_AUTH_MIGRATOR_PASSWORD,
+    # the DBA's, for this run only; the other settings of auth.env in that child only), then postgres/auth-ownership.sql as the
+    # superuser (Database.RestoreUser, event triggers off). Run once at install, before -Action Start, and by update.ps1 when the
     # pinned auth.exe changes.
     if (-not ($config.ContainsKey('AuthExe') -and $config.AuthExe)) { throw 'AuthExe is not set in the configuration: this computer runs no sign-in service.' }
     Invoke-DrishtiAuthMigrate -Config $config -ScriptRoot $PSScriptRoot -DryRun:$dry

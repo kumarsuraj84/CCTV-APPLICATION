@@ -190,12 +190,14 @@ function Get-DrishtiServicePins {
   the pinned one, or any other file in the folder (a planted DLL would be loaded by the program). Empty = every file is the pinned one.
 #>
 function Get-DrishtiServicePinProblems {
-  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name)
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name, [object[]]$Pins = $null, [string]$PinSource = 'DataServices.Files')
   $def = @(Get-DrishtiServiceDefinitions -Config $Config | Where-Object { $_.Name -eq $Name })
   if ($def.Count -eq 0) { return @() }
-  $pins = @(Get-DrishtiServicePins -Config $Config -Name $Name)
+  # Re-review RR1-N1: the pins the service host enforces are those of its settings file (Get-DrishtiEffectivePins); without -Pins
+  # those of the configuration (the approval an install or an update writes into that file).
+  $pins = if ($null -ne $Pins) { @($Pins) } else { @(Get-DrishtiServicePins -Config $Config -Name $Name) }
   $problems = @()
-  if (@($pins | Where-Object { $_.Path -ieq [string]$def[0].Exe }).Count -eq 0) { $problems += "$($def[0].Exe) is not pinned in DataServices.Files: $Name runs only pinned programs" }
+  if (@($pins | Where-Object { $_.Path -ieq [string]$def[0].Exe }).Count -eq 0) { $problems += "$($def[0].Exe) is not pinned in ${PinSource}: $Name runs only pinned programs" }
   foreach ($p in $pins) {
     if (-not [IO.File]::Exists($p.Path)) { $problems += "$($p.Path) is missing"; continue }
     if ([IO.File]::GetAttributes($p.Path) -band [IO.FileAttributes]::ReparsePoint) { $problems += "$($p.Path) is a link, not a file"; continue }
@@ -213,12 +215,163 @@ function Get-DrishtiServicePinProblems {
 }
 
 <#
-  DW-2 fix R1: encryption of a backup that leaves the server (the NAS copy). AES-256-CBC, then HMAC-SHA256 over everything written
-  before the tag (encrypt-then-MAC), streamed (a dump of any size). File: 'DRBKENC1' (8 bytes), IV (16), ciphertext, tag (32). The two
-  keys are derived from one 32-byte key file (64 hexadecimal characters, Nas.EncryptionKeyFile: in the locked configuration folder, and
-  its offline copy kept with the Vault key's offline copy, never with the dumps). The key id (16 hex) names the key, not the key itself.
+  Re-review RR1-N1 (Choice A): ONE source of truth for the pins at run time: the service's settings file
+  <InstallRoot>\services\<name>.conf, whose pin= lines the service host enforces before every start of the program. The configuration's
+  DataServices.Files is the approval: Install and update.ps1 write it into the settings file in the same stopped window in which they
+  copy the program files (update.ps1 keeps the previous settings file with the previous program files and its roll back puts both back),
+  so the files and the settings file always change together. Start and Audit check the files against the settings file.
 #>
-$script:DrishtiBackupMagic = [Text.Encoding]::ASCII.GetBytes('DRBKENC1')
+function Get-DrishtiServiceConfPath {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name)
+  return Join-Path (Join-Path ([string]$Config.InstallRoot) 'services') "$Name.conf"
+}
+function Read-DrishtiHostConfPins {
+  param([Parameter(Mandatory)][string]$Path)
+  $out = @()
+  foreach ($l in [IO.File]::ReadAllLines($Path)) {
+    if ($l -match '^pin=([0-9A-Fa-f]{64}) (.+)$') { $out += [pscustomobject]@{ Path = $Matches[2].Trim(); Sha256 = $Matches[1].ToLowerInvariant() } }
+  }
+  return $out
+}
+<# The pins the host of this service enforces now: its settings file's when it exists, else the configuration's (before an install). #>
+function Get-DrishtiEffectivePins {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name)
+  $conf = Get-DrishtiServiceConfPath -Config $Config -Name $Name
+  if ([IO.File]::Exists($conf)) { return [pscustomobject]@{ Source = $conf; Pins = @(Read-DrishtiHostConfPins -Path $conf) } }
+  return [pscustomobject]@{ Source = 'DataServices.Files'; Pins = @(Get-DrishtiServicePins -Config $Config -Name $Name) }
+}
+<#
+  RR1-N1 (read only, unit-tested): the settings files of the data services this configuration runs, as they must be written now
+  (ConvertTo-DrishtiHostConf: the pins of DataServices.Files): Name, Path, Text, Action ('write' when the file differs, 'same', or
+  'missing' before an install), and the pins that change ('<file>: <old> -> <new>').
+#>
+function Get-DrishtiHostConfPlan {
+  param([Parameter(Mandatory)]$Config)
+  $out = @()
+  foreach ($d in @(Get-DrishtiServiceDefinitions -Config $Config | Where-Object { $script:DrishtiDataServices -contains $_.Name })) {
+    $path = Get-DrishtiServiceConfPath -Config $Config -Name $d.Name
+    $text = ConvertTo-DrishtiHostConf -Definition $d -Config $Config
+    $old = if ([IO.File]::Exists($path)) { [IO.File]::ReadAllText($path) } else { $null }
+    $oldPins = if ($null -ne $old) { @(Read-DrishtiHostConfPins -Path $path) } else { @() }
+    $changes = @()
+    foreach ($p in @(Get-DrishtiServicePins -Config $Config -Name $d.Name)) {
+      $was = @($oldPins | Where-Object { $_.Path -ieq $p.Path })
+      $wasSha = if ($was.Count -gt 0) { $was[0].Sha256 } else { '(none)' }
+      if ($wasSha -ne $p.Sha256) { $changes += "$($p.Path): $wasSha -> $($p.Sha256)" }
+    }
+    foreach ($o in $oldPins) { if (@(Get-DrishtiServicePins -Config $Config -Name $d.Name | Where-Object { $_.Path -ieq $o.Path }).Count -eq 0) { $changes += "$($o.Path): $($o.Sha256) -> (no longer pinned)" } }
+    # 'missing': the service is not installed yet (drishti-services.ps1 -Action Install writes its settings file).
+    $action = if ($null -eq $old) { 'missing' } elseif ($old -ne $text) { 'write' } else { 'same' }
+    $out += [pscustomobject]@{ Name = $d.Name; Path = $path; Text = $text; Action = $action; Changes = $changes }
+  }
+  return $out
+}
+
+<#
+  Re-review RR1-N1: the health checks of the data services among Names, on the loopback API site (SUPABASE_URL of web.env, else
+  http://127.0.0.1:3220): Auth GET /auth/v1/health, PostgREST GET /rest/v1/ (the API description, with the anon key of web.env). Each:
+  Name, Url, Headers. The anon key is public (it is built into the pages) and never printed.
+#>
+function Get-DrishtiDataServiceHealthChecks {
+  param([Parameter(Mandatory)]$Config, [string[]]$Names = @())
+  $api = 'http://127.0.0.1:3220'
+  $anon = $null
+  $web = Join-Path ([string]$Config.ConfigDir) 'web.env'
+  if ([IO.File]::Exists($web)) {
+    try {
+      $envMap = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($web))
+      if ($envMap.Contains('SUPABASE_URL') -and $envMap['SUPABASE_URL']) { $api = ([string]$envMap['SUPABASE_URL']).TrimEnd('/') }
+      if ($envMap.Contains('NEXT_PUBLIC_SUPABASE_ANON_KEY')) { $anon = [string]$envMap['NEXT_PUBLIC_SUPABASE_ANON_KEY'] }
+    } catch { }
+  }
+  $h = @{}
+  if ($anon) { $h['apikey'] = $anon; $h['Authorization'] = "Bearer $anon" }
+  $out = @()
+  if ($Names -contains 'DrishtiAuth') { $out += [pscustomobject]@{ Name = 'DrishtiAuth'; Url = "$api/auth/v1/health"; Headers = $h } }
+  if ($Names -contains 'DrishtiPostgrest') { $out += [pscustomobject]@{ Name = 'DrishtiPostgrest'; Url = "$api/rest/v1/"; Headers = $h } }
+  return $out
+}
+
+<#
+  DW-2 security round, item 1: how backup.ps1 records a good backup for the Health page now that the backup login writes nothing
+  (backup-login.sql). Through the app's own audited path: public.backup_run_record (migration 20261021000072) as service_role, which
+  writes housekeeping_runs ('backup' / 'backup:test') and an audit row 'backup_recorded'.
+    Direct mode: POST <SUPABASE_URL of web.env>/rest/v1/rpc/backup_run_record with the service_role key of web.env (the locked
+      configuration folder; never printed): Kind 'api', Url, Headers, Body. No web.env or no key: Kind 'none' with the Reason.
+    Container mode (the Supabase stack on a development PC): the same function through psql as service_role (SET ROLE): Kind 'sql'.
+  Pure apart from reading web.env; unit-tested.
+#>
+function Get-DrishtiBackupRecordCall {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Task, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$DumpSha256, [Parameter(Mandatory)][int64]$DumpBytes, [string]$Migration)
+  if ($Task -notin @('backup', 'backup:test')) { throw "Unknown backup task '$Task'." }
+  if ($Folder -notmatch '^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,60}$') { throw "Not a backup folder name: '$Folder'." }
+  if ($DumpSha256 -notmatch '^[0-9a-f]{64}$') { throw 'The dump''s SHA-256 is not 64 lower-case hexadecimal characters.' }
+  if ($Migration -notmatch '^[0-9]{14}$') { return [pscustomobject]@{ Kind = 'none'; Reason = 'the backup has no migration level' } }
+  $test = $Task -eq 'backup:test'
+  if ($Config.Database.Mode -eq 'Container') {
+    $sql = "SET ROLE service_role; SELECT public.backup_run_record($(if ($test) { 'true' } else { 'false' }), '$Folder', '$DumpSha256', $DumpBytes, '$Migration'); RESET ROLE;"
+    return [pscustomobject]@{ Kind = 'sql'; Sql = $sql }
+  }
+  $web = Join-Path ([string]$Config.ConfigDir) 'web.env'
+  if (-not [IO.File]::Exists($web)) { return [pscustomobject]@{ Kind = 'none'; Reason = "$web is missing (the service_role key)" } }
+  $envMap = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($web))
+  $key = if ($envMap.Contains('SUPABASE_SERVICE_ROLE_KEY')) { [string]$envMap['SUPABASE_SERVICE_ROLE_KEY'] } else { '' }
+  if (-not $key) { return [pscustomobject]@{ Kind = 'none'; Reason = "$web has no SUPABASE_SERVICE_ROLE_KEY" } }
+  $api = if ($envMap.Contains('SUPABASE_URL') -and $envMap['SUPABASE_URL']) { ([string]$envMap['SUPABASE_URL']).TrimEnd('/') } else { 'http://127.0.0.1:3220' }
+  $body = [ordered]@{ p_test = $test; p_folder = $Folder; p_dump_sha256 = $DumpSha256; p_dump_bytes = $DumpBytes; p_migration = $Migration } | ConvertTo-Json -Compress
+  return [pscustomobject]@{ Kind = 'api'; Url = "$api/rest/v1/rpc/backup_run_record"; Headers = @{ apikey = $key; Authorization = "Bearer $key" }; Body = $body }
+}
+
+<#
+  Fix round 1 (R3) and RR1-N1, moved here to be tested on real files: an update keeps every file it replaces (program files and the data
+  services' settings files) in BackupDir and records it BEFORE the replacement (Existed, SHA-256 of the kept copy) in Records and
+  replaced.json there. Restore-DrishtiReplacedFiles puts back exactly those (each checked against its recorded SHA-256; a file that did
+  not exist before is removed), tries every one, and returns what could not be put back (empty = all back).
+#>
+function Save-DrishtiReplacedFile {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Records, [Parameter(Mandatory)][string]$BackupDir, [Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$RelName, [string]$Kind = 'program')
+  $existed = Test-Path -LiteralPath $Target -PathType Leaf
+  $entry = [ordered]@{ File = $RelName; Kind = $Kind; Target = $Target; Existed = $existed; Sha256 = $null; Kept = $null }
+  if ($existed) {
+    $kept = Join-Path $BackupDir $RelName
+    $keptDir = Split-Path -Parent $kept
+    if (-not (Test-Path -LiteralPath $keptDir)) { New-Item -ItemType Directory -Path $keptDir | Out-Null }
+    if (Test-Path -LiteralPath $kept) { throw "$kept exists already: it was not kept by this update." }
+    Copy-Item -LiteralPath $Target -Destination $kept
+    $entry.Sha256 = Get-DrishtiFileSha256 -Path $kept
+    $entry.Kept = $kept
+  }
+  $Records.Add([pscustomobject]$entry)
+  ConvertTo-Json -InputObject $Records.ToArray() -Depth 3 | Set-Content -LiteralPath (Join-Path $BackupDir 'replaced.json') -Encoding UTF8
+}
+function Restore-DrishtiReplacedFiles {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records)
+  $failed = @()
+  # Newest first: a file replaced twice ends with its first kept copy.
+  for ($i = $Records.Count - 1; $i -ge 0; $i--) {
+    $r = $Records[$i]
+    try {
+      if ($r.Existed) {
+        Copy-Item -LiteralPath $r.Kept -Destination $r.Target -Force
+        $got = Get-DrishtiFileSha256 -Path $r.Target
+        if ($got -ne $r.Sha256) { throw "it has SHA-256 $got after the copy, not the recorded $($r.Sha256)" }
+        Write-DrishtiStep -Kind ok -Message "$($r.File): the $($r.Kind) file it replaced is back (SHA-256 $($r.Sha256))"
+      } else {
+        if (Test-Path -LiteralPath $r.Target) { Remove-Item -LiteralPath $r.Target -Force }
+        Write-DrishtiStep -Kind ok -Message "$($r.File): removed (it did not exist before this update)"
+      }
+    } catch { $failed += "$($r.File): $($_.Exception.Message)" }
+  }
+  return ,$failed
+}
+
+<#
+  DW-2 fix R1: encryption of a backup that leaves the server (the NAS copy). AES-256-CBC, then HMAC-SHA256 over everything written
+  before the tag (encrypt-then-MAC), streamed (a dump of any size); the file format (DRBKENC2, with authenticated metadata) is described
+  at Protect-DrishtiBackupFile. The two keys are derived from one 32-byte key file (64 hexadecimal characters, Nas.EncryptionKeyFile: in
+  the locked configuration folder, and its offline copy kept with the Vault key's offline copy, never with the dumps). The key id (16
+  hex) names the key, not the key itself.
+#>
 function Read-DrishtiBackupKey {
   param([Parameter(Mandatory)][string]$Path)
   if (-not [IO.File]::Exists($Path)) { throw "The backup encryption key $Path is missing (backup.ps1 -CreateEncryptionKey makes it; a restore needs the offline copy)." }
@@ -244,8 +397,18 @@ function New-DrishtiBackupKeyText {
   return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
+<#
+  Re-review RR1-N3: format 2 authenticates the backup's metadata with the dump. File: 'DRBKENC2' (8 bytes), the length of the metadata
+  (4 bytes, little-endian), the metadata (UTF-8 JSON: the database, when the backup was made, the migration level, the backup folder's
+  name and the dump's file name, size, SHA-256 and row counts), IV (16), ciphertext, tag (32). The HMAC covers every byte before the
+  tag, so neither the metadata nor the dump can be changed or swapped without the key; a restore shows and uses these values, never the
+  NAS folder's name or the plain manifest.json. A file of format 1 (no authenticated metadata; only ever made in rehearsals) is refused.
+#>
+$script:DrishtiBackupMagic2 = [Text.Encoding]::ASCII.GetBytes('DRBKENC2')
 function Protect-DrishtiBackupFile {
-  param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][hashtable]$Key)
+  param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][hashtable]$Key, [Parameter(Mandatory)][System.Collections.IDictionary]$Metadata)
+  $metaBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Metadata -Depth 5 -Compress))
+  if ($metaBytes.Length -gt 65536) { throw 'The backup metadata is too large to authenticate (64 KB at most).' }
   $aes = [System.Security.Cryptography.Aes]::Create()
   $aes.KeySize = 256; $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC; $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
   $aes.Key = $Key.Enc
@@ -257,7 +420,7 @@ function Protect-DrishtiBackupFile {
   try {
     # The MAC stream passes every byte on to the file and hashes it; the file itself stays open for the tag (leaveOpen).
     $macStream = New-Object System.Security.Cryptography.CryptoStream($dst, $hmac, [System.Security.Cryptography.CryptoStreamMode]::Write, $true)
-    $header = [byte[]]($script:DrishtiBackupMagic + $aes.IV)
+    $header = [byte[]]($script:DrishtiBackupMagic2 + [BitConverter]::GetBytes([uint32]$metaBytes.Length) + $metaBytes + $aes.IV)
     $macStream.Write($header, 0, $header.Length)
     $encStream = New-Object System.Security.Cryptography.CryptoStream($macStream, $aes.CreateEncryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write)
     $src.CopyTo($encStream, 1048576)
@@ -274,27 +437,35 @@ function Protect-DrishtiBackupFile {
 
 <#
   Decrypts into a NEW file while the tag is computed in the same pass (the source is opened so nobody may write it meanwhile); the
-  result counts only when the tag matches: otherwise it is deleted and nothing else happens (a wrong key or a changed file).
+  result counts only when the tag matches: otherwise it is deleted and nothing else happens (a wrong key or a changed file). Returns the
+  AUTHENTICATED metadata (RR1-N3), only after the tag matched.
 #>
 function Unprotect-DrishtiBackupFile {
   param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][hashtable]$Key)
   $src = [IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
   $ok = $false
   try {
-    if ($src.Length -lt 56) { throw "$Source is not an encrypted Drishti backup (too short)." }
-    $header = New-Object byte[] 24
-    if ($src.Read($header, 0, 24) -ne 24) { throw "$Source could not be read." }
-    for ($i = 0; $i -lt 8; $i++) { if ($header[$i] -ne $script:DrishtiBackupMagic[$i]) { throw "$Source is not an encrypted Drishti backup (no DRBKENC1 header)." } }
+    if ($src.Length -lt 60) { throw "$Source is not an encrypted Drishti backup (too short)." }
+    $magic = New-Object byte[] 12
+    if ($src.Read($magic, 0, 12) -ne 12) { throw "$Source could not be read." }
+    $m = [Text.Encoding]::ASCII.GetString($magic, 0, 8)
+    if ($m -eq 'DRBKENC1') { throw "$Source is an encrypted backup of format 1, whose backup date and database are not authenticated (made before re-review RR1-N3, only in rehearsals): refused. Nothing was restored." }
+    if ($m -ne 'DRBKENC2') { throw "$Source is not an encrypted Drishti backup (no DRBKENC2 header)." }
+    $metaLen = [BitConverter]::ToUInt32($magic, 8)
+    if ($metaLen -lt 2 -or $metaLen -gt 65536 -or $src.Length -lt (12 + $metaLen + 16 + 32)) { throw "$Source is not an encrypted Drishti backup (its header is damaged)." }
+    $rest = New-Object byte[] ($metaLen + 16)
+    if ($src.Read($rest, 0, $rest.Length) -ne $rest.Length) { throw "$Source ended early." }
     $aes = [System.Security.Cryptography.Aes]::Create()
     $aes.KeySize = 256; $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC; $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
     $aes.Key = $Key.Enc
-    $aes.IV = [byte[]]$header[8..23]
+    $aes.IV = [byte[]]$rest[$metaLen..($metaLen + 15)]
     $hmac = New-Object System.Security.Cryptography.HMACSHA256 (, $Key.Mac)
-    $null = $hmac.TransformBlock($header, 0, 24, $null, 0)
+    $null = $hmac.TransformBlock($magic, 0, 12, $null, 0)
+    $null = $hmac.TransformBlock($rest, 0, $rest.Length, $null, 0)
     $dst = New-Object IO.FileStream($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     $dec = New-Object System.Security.Cryptography.CryptoStream($dst, $aes.CreateDecryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write, $true)
     try {
-      $remaining = $src.Length - 24 - 32
+      $remaining = $src.Length - 12 - $rest.Length - 32
       $buf = New-Object byte[] 1048576
       while ($remaining -gt 0) {
         $n = $src.Read($buf, 0, [int][Math]::Min([int64]$buf.Length, $remaining))
@@ -310,13 +481,37 @@ function Unprotect-DrishtiBackupFile {
       for ($i = 0; $i -lt 32; $i++) { $diff = $diff -bor ($tag[$i] -bxor $hmac.Hash[$i]) }
       if ($diff -ne 0) { throw "the encrypted backup $Source does not pass its integrity check (HMAC): a wrong key, or the file was changed. Nothing was restored." }
       $dec.FlushFinalBlock()
+      $meta = [Text.Encoding]::UTF8.GetString($rest, 0, [int]$metaLen) | ConvertFrom-Json
       $ok = $true
     } finally {
       try { $dec.Dispose() } catch { }
       $dst.Dispose(); $hmac.Dispose(); $aes.Dispose()
       if (-not $ok) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
     }
+    return $meta
   } finally { $src.Dispose() }
+}
+
+<#
+  RR1-N3 (pure, unit-tested): the authenticated metadata of a decrypted NAS copy against its plain manifest.json and the folder it was
+  found in. Returns @{ Problems (each a refusal: the manifest does not match what was authenticated); Renamed (the folder's name is
+  not the backup's own: the backup is shown and used with its true name and date) }.
+#>
+function Compare-DrishtiBackupMetadata {
+  param([Parameter(Mandatory)]$Metadata, [Parameter(Mandatory)]$Manifest, [Parameter(Mandatory)][string]$FolderName)
+  $problems = @()
+  foreach ($k in @('database', 'createdAt', 'migration', 'tag')) {
+    $a = [string]$Metadata.$k
+    $b = if ($Manifest.PSObject.Properties.Name -contains $k) { [string]$Manifest.$k } else { '' }
+    if ($a -ne $b) { $problems += "manifest.json says $k '$b', the authenticated backup '$a'" }
+  }
+  if ([string]$Metadata.dump.sha256 -ne [string]$Manifest.dump.sha256) { $problems += "manifest.json names another dump (SHA-256) than the authenticated backup" }
+  foreach ($p in $Metadata.counts.PSObject.Properties) {
+    $b = if ($Manifest.counts.PSObject.Properties.Name -contains $p.Name) { [string]$Manifest.counts.($p.Name) } else { '' }
+    if ([string]$p.Value -ne $b) { $problems += "manifest.json says $($p.Name) $b rows, the authenticated backup $($p.Value)" }
+  }
+  $renamed = [string]$Metadata.folder -ne $FolderName -and ([string]$Metadata.folder -ne ($FolderName -replace '\.partial$', ''))
+  return @{ Problems = $problems; Renamed = $renamed }
 }
 
 <# DW-2: the variable that holds the application owner's password: Database.MigratePasswordEnv, else Database.PasswordEnv. #>
@@ -364,33 +559,91 @@ function Invoke-DrishtiOwnerPsqlFile {
   if (-not $pw) { throw "Environment variable $pwEnv (the application owner's password) is not set." }
   Write-DrishtiStep -Message "run: psql $what as $user (database $name)"
   $argText = if ($File) { "-X -q -v ON_ERROR_STOP=1 -d $name -f `"$File`"" } else { "-X -q -v ON_ERROR_STOP=1 -d $name -c `"$($Command -replace '"', '\"')`"" }
-  $code = Invoke-DrishtiQuietChild -FilePath (Join-Path ([string]$db.PgBin) 'psql.exe') -Arguments $argText -Environment ([ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGPASSWORD = $pw })
+  $childEnv = [ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGPASSWORD = $pw }
+  # DW-2 security round: TLS as for every client (the owner is never a superuser: never the event-trigger option here).
+  $tls = Get-DrishtiPgClientEnv -Config (Get-DrishtiTlsOnlyConfig -Config $Config)
+  foreach ($k in @($tls.Keys)) { $childEnv[$k] = $tls[$k] }
+  $code = Invoke-DrishtiQuietChild -FilePath (Join-Path ([string]$db.PgBin) 'psql.exe') -Arguments $argText -Environment $childEnv
   if ($code -ne 0) { throw "psql $what failed (exit code $code)." }
 }
 
 <#
-  DW-2: Supabase Auth's own migrations (`auth.exe migrate`), with the settings of auth.env in that child's environment only (the
-  database address with Auth's password is in that file, readable by DrishtiAuth and the Administrators), output shown with any password
-  hidden; then the application owner's grants on Auth's tables (deploy/windows/postgres/bootstrap-owner-after-auth.sql, as
-  Database.MigrateUser), which a new Auth version's tables need too (the script only grants: safe to repeat).
+  Security fix round 3 (re-review 2, R2-N1), pure and unit-tested: the environment of `auth.exe migrate`. auth.env's settings, with the
+  database address's login replaced by the migration login drishti_auth_migrator (its password the DBA's, from a variable set for this
+  run only; never written to auth.env, which holds only the runtime login drishti_auth), the host, port, database and TLS settings
+  kept. The optional index worker (GOTRUE_INDEX_WORKER_ENSURE_USER_SEARCH_INDEXES_EXIST) is never passed on. Refuses an auth.env whose
+  address is not the runtime login's.
+#>
+function Get-DrishtiAuthMigrateSettings {
+  param([Parameter(Mandatory)][string]$AuthEnvText, [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$Password)
+  $settings = ConvertFrom-DrishtiEnvText -Text $AuthEnvText
+  $url = if ($settings.Contains('GOTRUE_DB_DATABASE_URL')) { [string]$settings['GOTRUE_DB_DATABASE_URL'] } else { '' }
+  if ($url -notmatch '^postgres(?:ql)?://drishti_auth:[^@/]*@(.+)$') { throw 'auth.env: GOTRUE_DB_DATABASE_URL must be the address of the runtime login drishti_auth (postgres://drishti_auth:...@host:port/db): nothing was run.' }
+  $rest = $Matches[1]
+  if ($User -notmatch '^[a-z_][a-z0-9_]*$') { throw "Not a plain login name: '$User'." }
+  $out = [ordered]@{}
+  foreach ($k in @($settings.Keys)) { if ($k -notlike 'GOTRUE_INDEX_WORKER*') { $out[$k] = $settings[$k] } }
+  $out['GOTRUE_DB_DATABASE_URL'] = "postgres://${User}:$([uri]::EscapeDataString($Password))@$rest"
+  return $out
+}
+
+<#
+  DW-2, security fix round 3 (re-review 2, R2-N1): Supabase Auth's own migrations, then the ownership of its objects.
+    1. `auth.exe migrate` as the migration login (Database.AuthMigratorUser, default drishti_auth_migrator; its password from the
+       variable Database.AuthMigratorPasswordEnv, default DRISHTI_AUTH_MIGRATOR_PASSWORD, set by the DBA for this run only), with the
+       other settings of auth.env in that child's environment only, output shown with any password hidden.
+    2. postgres\auth-ownership.sql AS A SUPERUSER (the restore login, Database.RestoreUser / RestorePasswordEnv, or -SuperuserConfig;
+       event triggers off): Auth's objects to drishti_auth_owner, DML-only rights for drishti_auth. Safe to repeat.
+  bootstrap-owner-after-auth.sql is no longer run (it only refuses now). Both the login and the superuser are checked before step 1.
 #>
 function Invoke-DrishtiAuthMigrate {
-  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$ScriptRoot, [switch]$DryRun)
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$ScriptRoot, [switch]$DryRun, $SuperuserConfig = $null)
+  $db = $Config.Database
   $exe = [string]$Config.AuthExe
   $envFile = Join-Path $Config.ConfigDir 'auth.env'
-  $grants = Join-Path $ScriptRoot 'postgres\bootstrap-owner-after-auth.sql'
+  $ownership = Join-Path $ScriptRoot 'postgres\auth-ownership.sql'
+  $migrator = if ($db.ContainsKey('AuthMigratorUser') -and $db.AuthMigratorUser) { [string]$db.AuthMigratorUser } else { 'drishti_auth_migrator' }
+  $migratorEnv = if ($db.ContainsKey('AuthMigratorPasswordEnv') -and $db.AuthMigratorPasswordEnv) { [string]$db.AuthMigratorPasswordEnv } else { 'DRISHTI_AUTH_MIGRATOR_PASSWORD' }
+  $owner = if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User }
+  $dbName = if ($db.ContainsKey('Name') -and $db.Name) { [string]$db.Name } else { 'postgres' }
+  $suUser = if ($SuperuserConfig) { [string]$SuperuserConfig.Database.User } elseif ($db.ContainsKey('RestoreUser') -and $db.RestoreUser) { [string]$db.RestoreUser } else { '<Database.RestoreUser>' }
   if ($DryRun) {
-    Write-DrishtiStep -Kind plan -Message "would run: $exe migrate (the settings of $envFile in its own environment only; output shown with passwords hidden)"
-    Invoke-DrishtiOwnerPsqlFile -Config $Config -File $grants -DryRun
+    Write-DrishtiStep -Kind plan -Message "would switch $migrator on (ALTER ROLE $migrator LOGIN, as the superuser $suUser with event triggers off) for the migrate only, and off again right after it (ALTER ROLE $migrator NOLOGIN, also when the migrate fails)"
+    Write-DrishtiStep -Kind plan -Message "would run: $exe migrate as $migrator (password from `$env:$migratorEnv, set by the DBA for this run; the other settings of $envFile in its own environment only; output shown with passwords hidden)"
+    Write-DrishtiStep -Kind plan -Message "would then run $ownership on $dbName as the superuser $suUser with event triggers off (-v owner=$owner): Supabase Auth's objects to drishti_auth_owner"
     return
   }
   if (-not (Test-Path -LiteralPath $exe)) { throw "$exe is missing: copy the pinned auth.exe in first (update.ps1 does, from DataServices.ApprovedDir)." }
   if (-not (Test-Path -LiteralPath $envFile)) { throw "$envFile is missing: make it with node scripts/gen-secrets.mjs --production --data-services --out-dir $($Config.ConfigDir)." }
-  $settings = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($envFile))
-  Write-DrishtiStep -Message "run: $exe migrate (settings from $envFile)"
-  $code = Invoke-DrishtiQuietChild -FilePath $exe -Arguments 'migrate' -WorkDir (Split-Path -Parent $exe) -Environment $settings
-  if ($code -ne 0) { throw "Supabase Auth's migrations failed (exit code $code): see its lines above." }
-  Invoke-DrishtiOwnerPsqlFile -Config $Config -File $grants
+  $pw = [Environment]::GetEnvironmentVariable($migratorEnv)
+  if (-not $pw) { throw "The variable $migratorEnv (the password of $migrator, the DBA's) is not set in this PowerShell: Supabase Auth's migrations run as that login, never as auth.env's (install-citykart.md). Nothing was run." }
+  $su = $SuperuserConfig
+  if (-not $su) {
+    if (-not ($db.ContainsKey('RestoreUser') -and $db.RestoreUser -and $db.ContainsKey('RestorePasswordEnv') -and $db.RestorePasswordEnv)) { throw 'auth-ownership.sql runs as a superuser after auth migrate: Database.RestoreUser and RestorePasswordEnv are needed (or the DBA runs both steps: install-citykart.md). Nothing was run.' }
+    if (-not [Environment]::GetEnvironmentVariable([string]$db.RestorePasswordEnv)) { throw "The variable $($db.RestorePasswordEnv) (the superuser's password) is not set: auth-ownership.sql could not run after auth migrate. Nothing was run." }
+    $su = New-DrishtiSuperuserConfig -Config $Config -User ([string]$db.RestoreUser) -PasswordEnv ([string]$db.RestorePasswordEnv) -Probe
+  }
+  $settings = Get-DrishtiAuthMigrateSettings -AuthEnvText ([IO.File]::ReadAllText($envFile)) -User $migrator -Password $pw
+  if ($migrator -notmatch '^[a-z_][a-z0-9_]{0,62}$') { throw "Database.AuthMigratorUser '$migrator' is not a plain role name. Nothing was run." }
+  # Security re-review 3 / fix round 4: the migration login is NOLOGIN except while auth migrate runs (bootstrap.sql A2d). Order:
+  # ALTER ROLE ... LOGIN, the migrate, ALTER ROLE ... NOLOGIN ALWAYS (try/finally, also when the migrate fails or throws), then
+  # auth-ownership.sql. Both ALTERs as the superuser ($su: New-DrishtiSuperuserConfig, so PGOPTIONS event_triggers=off).
+  $loginSql = "ALTER ROLE $migrator LOGIN;"
+  $nologinSql = "ALTER ROLE $migrator NOLOGIN;"
+  Write-DrishtiStep -Message "run: $loginSql on $dbName as $($su.Database.User) (event triggers off; for this migrate only)"
+  Invoke-DrishtiSql -Config $su -Database $dbName -Sql $loginSql | Out-Null
+  $code = 1
+  try {
+    Write-DrishtiStep -Message "run: $exe migrate as $migrator (the other settings from $envFile)"
+    $code = Invoke-DrishtiQuietChild -FilePath $exe -Arguments 'migrate' -WorkDir (Split-Path -Parent $exe) -Environment $settings
+  } finally {
+    try { Invoke-DrishtiSql -Config $su -Database $dbName -Sql $nologinSql | Out-Null; Write-DrishtiStep -Message "run: $nologinSql (the migration login switched off again$(if ($code -ne 0) { ', after the failed migrate' }))" }
+    catch { Write-DrishtiStep -Kind fail -Message "could not switch $migrator off again: the DBA runs $nologinSql ($($_.Exception.Message))"; if ($code -eq 0) { throw } }
+  }
+  if ($code -ne 0) { throw "Supabase Auth's migrations failed (exit code $code): see its lines above. $migrator is NOLOGIN again." }
+  Write-DrishtiStep -Message "run: psql -f $ownership on $dbName as $($su.Database.User) (event triggers off; -v owner=$owner)"
+  Invoke-DrishtiSuperuserPsqlFile -Config $su -File $ownership -Database $dbName -Variables ([ordered]@{ owner = $owner }) | Out-Null
+  Write-DrishtiStep -Kind ok -Message "Supabase Auth's objects belong to drishti_auth_owner; drishti_auth has DML rights only"
 }
 
 function Get-DrishtiServiceAccount {
@@ -471,9 +724,149 @@ function New-DrishtiPgStartInfo {
     $psi.EnvironmentVariables['PGPORT'] = [string]$db.Port
     $psi.EnvironmentVariables['PGUSER'] = [string]$db.User
     if ($pw) { $psi.EnvironmentVariables['PGPASSWORD'] = $pw } else { $psi.EnvironmentVariables['PGPASSFILE'] = $passFile }
+    # DW-2 security round: TLS with the server's certificate checked, and (a superuser login only) event triggers off.
+    $extra = Get-DrishtiPgClientEnv -Config $Config
+    foreach ($k in @($extra.Keys)) { $psi.EnvironmentVariables[[string]$k] = [string]$extra[$k] }
   }
   $psi.UseShellExecute = $false
   return $psi
+}
+
+<# DW-2 security round: the database block reduced to what TLS needs (mode, host, CA file): for the owner's and the runner's children. #>
+function Get-DrishtiTlsOnlyConfig {
+  param([Parameter(Mandatory)]$Config)
+  $db = $Config.Database
+  return @{ Database = @{ Mode = [string]$db.Mode; Host = [string]$db.Host; CaFile = $(if ($db.ContainsKey('CaFile')) { [string]$db.CaFile } else { '' }) } }
+}
+
+<# DW-2 security round: this machine's own loopback address (the only server a client may reach without TLS). #>
+function Test-DrishtiLoopbackHost {
+  param([string]$Name)
+  return @('127.0.0.1', 'localhost', '::1', '[::1]') -contains ([string]$Name).ToLowerInvariant()
+}
+
+# DW-2 security round: the migration level from which deploy/windows/postgres/backup-login.sql runs (it refuses before), and the Vault
+# version (vault.sql, the comment on schema vault) this release needs (security re-review 1, R1-N1: version 5).
+$script:DrishtiBackupLoginLevel = '20261021000071'
+$script:DrishtiVaultVersionNeeded = 5
+
+<#
+  DW-2 security round (security review 1, SEC-3 and SEC-4): the libpq settings of one client child besides its login, as an ordered
+  dictionary of environment variables (never printed; none of them is a secret).
+  - Direct mode: TLS with the database server's certificate checked against Database.CaFile, the certificate of the CA that signed it
+    (PGSSLMODE=verify-full: the name in -h / Host must be in the certificate; PGSSLROOTCERT). A server that is not this machine's
+    loopback address is refused without Database.CaFile (no plain or unchecked connection to another server).
+  - A superuser login (Database.Superuser, set only on the copies New-DrishtiSuperuserConfig makes for the restore login): also
+    PGOPTIONS='-c event_triggers=off' (Database.SuperuserOptions: '' on PostgreSQL 16, which has no such setting and no login
+    triggers). Never for the owner, the backup login or a service login (a non-superuser may not set it).
+  - Container mode (the development stack in Docker): nothing; it works without TLS as before.
+#>
+function Get-DrishtiPgClientEnv {
+  param([Parameter(Mandatory)]$Config, [switch]$Superuser)
+  $db = $Config.Database
+  $e = [ordered]@{}
+  if ($db.Mode -ne 'Direct') { return $e }
+  $ca = if ($db.ContainsKey('CaFile') -and $db.CaFile) { [string]$db.CaFile } else { $null }
+  if ($ca) {
+    if (-not (Test-Path -LiteralPath $ca -PathType Leaf)) { throw "Database.CaFile $ca is missing (the certificate of the CA that signed the database server's certificate: install-citykart.md)." }
+    $e['PGSSLMODE'] = 'verify-full'
+    $e['PGSSLROOTCERT'] = $ca
+  } elseif (-not (Test-DrishtiLoopbackHost -Name ([string]$db.Host))) {
+    throw "Database.CaFile is not set: the connection to the database server $($db.Host) must use TLS with its certificate checked (sslmode=verify-full; install-citykart.md). Only a server on this machine's loopback address is reached without it."
+  }
+  if ($Superuser -or ($db.ContainsKey('Superuser') -and $db.Superuser)) {
+    $opt = if ($db.ContainsKey('SuperuserOptions')) { [string]$db.SuperuserOptions } else { '-c event_triggers=off' }
+    if ($opt) { $e['PGOPTIONS'] = $opt }
+  }
+  return $e
+}
+
+<#
+  DW-2 security round: a copy of the configuration whose database login is the restore login (a superuser: Database.RestoreUser,
+  its password from the variable Database.RestorePasswordEnv; the backup login's password file is not used), marked Superuser so
+  that every client child of it runs with event triggers off (security review 1, SEC-4). -Probe connects once (to template1) to find
+  out whether the server knows the setting: PostgreSQL 16 does not (and has no login triggers), so there the option is left out.
+  The configuration file and the given hashtable are never changed.
+#>
+function New-DrishtiSuperuserConfig {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$PasswordEnv, [switch]$Probe)
+  $copy = @{}
+  foreach ($k in @($Config.Database.Keys)) { $copy[$k] = $Config.Database[$k] }
+  $copy['User'] = $User
+  $copy['PasswordEnv'] = $PasswordEnv
+  $copy.Remove('PassFile')
+  $copy['Superuser'] = $true
+  $copy['SuperuserOptions'] = '-c event_triggers=off'
+  $c = @{}
+  foreach ($k in @($Config.Keys)) { $c[$k] = $Config[$k] }
+  $c['Database'] = $copy
+  if ($Probe) { Resolve-DrishtiSuperuserOptions -Config $c }
+  return $c
+}
+
+<# DW-2 security round: the probe of New-DrishtiSuperuserConfig -Probe, on such a copy (changes only its in-memory SuperuserOptions). #>
+function Resolve-DrishtiSuperuserOptions {
+  param([Parameter(Mandatory)]$Config)
+  $copy = $Config.Database
+  if ($copy.Mode -ne 'Direct' -or -not ($copy.ContainsKey('Superuser') -and $copy.Superuser)) { return }
+  try { Invoke-DrishtiSql -Config $Config -Database 'template1' -Sql 'SELECT 1;' | Out-Null }
+  catch {
+    $m = $_.Exception.Message
+    if ($m -match 'unrecognized configuration parameter "?event_triggers') {
+      $copy['SuperuserOptions'] = ''
+      $v = (Invoke-DrishtiSql -Config $Config -Database 'template1' -Sql 'SHOW server_version_num;')[0]
+      if ([int]$v -ge 170000) { throw "the server is PostgreSQL $v but does not know event_triggers: refused." }
+    } elseif ($m -match 'permission denied to set parameter "?event_triggers') {
+      throw "the login $($copy.User) is not a superuser (it may not switch event triggers off): this is a superuser task (Database.RestoreUser)."
+    } else { throw }
+  }
+}
+
+<#
+  DW-2 security round: one file of deploy/windows/postgres run as the SUPERUSER of a New-DrishtiSuperuserConfig copy (event triggers
+  off, TLS), with psql variables (-v name=value: plain role names and paths only, checked here). The output is shown with any
+  password hidden. Throws with the exit code on a failure (check.sql: 3 = a check failed). Returns the exit code otherwise.
+#>
+function Invoke-DrishtiSuperuserPsqlFile {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][string]$Database, [System.Collections.IDictionary]$Variables = @{}, [switch]$NoThrow)
+  if (-not ($Config.Database.ContainsKey('Superuser') -and $Config.Database.Superuser)) { throw "Invoke-DrishtiSuperuserPsqlFile needs the restore login's configuration (New-DrishtiSuperuserConfig)." }
+  Test-DrishtiDbName -Name $Database
+  $vars = ''
+  foreach ($k in @($Variables.Keys)) {
+    $v = [string]$Variables[$k]
+    if ($k -notmatch '^[a-z_]+$' -or $v -notmatch '^[A-Za-z0-9_:/\\. -]+$') { throw "psql variable $k has a value that is not a plain name or path." }
+    $vars += " -v $k=`"$v`""
+  }
+  $psi = New-DrishtiPgStartInfo -Config $Config -Tool psql -Arguments "-X -q -d $Database$vars -f `"$File`""
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $o = $p.StandardOutput.ReadToEndAsync()
+  $e = $p.StandardError.ReadToEndAsync()
+  $p.WaitForExit()
+  foreach ($l in (($o.Result + $e.Result) -split "`r?`n")) { if ($l.Trim()) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
+  if ($p.ExitCode -ne 0 -and -not $NoThrow) { throw "$([IO.Path]::GetFileName($File)) failed on $Database (exit code $($p.ExitCode)): see its lines above." }
+  return $p.ExitCode
+}
+
+<# DW-2 security round: the Vault version of a database (the "version <n>" at the end of the comment vault.sql puts on schema vault), 0 when none. #>
+function Get-DrishtiVaultVersion {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Database)
+  $t = (Invoke-DrishtiSql -Config $Config -Database $Database -Sql "SELECT coalesce(pg_catalog.substring(pg_catalog.obj_description(pg_catalog.to_regnamespace('vault'), 'pg_namespace'), 'version ([0-9]+)`$'), '0');")[0]
+  return [int]$t
+}
+
+<#
+  DW-2 security round: the path of the Vault root key file as the installed vault._key() reads it (the literal vault.sql wrote into its
+  body; not a secret: README.md SEC-7), or $null. vault.sql needs it again when it is run after a restore.
+#>
+function Get-DrishtiVaultKeyPath {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Database)
+  # Invoke-DrishtiSql returns its lines as ONE array (return ,...): flatten it, or -join gives 'System.String[]' (rehearsal, round 3).
+  $lines = Invoke-DrishtiSql -Config $Config -Database $Database -Sql "SELECT coalesce((SELECT pg_catalog.replace(p.prosrc, chr(10), ' ') FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('vault._key()')), '');"
+  $src = @($lines | ForEach-Object { $_ }) -join ' '
+  if ($src -match "_read_key\('((?:[^']|'')+)'\)") { return $Matches[1].Replace("''", "'") }
+  return $null
 }
 
 <# Runs a client tool to its end; throws with its error output (never the environment) when it fails. #>
@@ -1302,10 +1695,15 @@ function Get-DrishtiRunnerCommand {
   $list = @($runner, '--psql', $psql, '--dir', (Join-Path $Release 'supabase\migrations'))
   if ($Plan) { $list += '--dry-run' }
   $pwEnv = Get-DrishtiMigratePasswordEnv -Config $Config # DW-2: the owner's own variable when the client tools use another login
+  # DW-2 security round: TLS for the runner's psql as for every client (the owner: never the event-trigger option).
+  $envMap = [ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGDATABASE = $name }
+  $tls = Get-DrishtiPgClientEnv -Config (Get-DrishtiTlsOnlyConfig -Config $Config)
+  foreach ($k in @($tls.Keys)) { $envMap[$k] = $tls[$k] }
+  $tlsShown = if ($tls.Contains('PGSSLMODE')) { " PGSSLMODE=verify-full PGSSLROOTCERT=$($tls['PGSSLROOTCERT'])" } else { '' }
   return @{
     FilePath = [string]$Config.NodeExe; Arguments = $list; PasswordEnv = $pwEnv
-    Environment = [ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGDATABASE = $name }
-    Shown = "node $runner --psql $psql$(if ($Plan) { ' --dry-run' }) (PGHOST=$($db.Host) PGPORT=$($db.Port) PGUSER=$user PGDATABASE=$name; password from `$env:$pwEnv, passed as PGPASSWORD to the child only)"
+    Environment = $envMap
+    Shown = "node $runner --psql $psql$(if ($Plan) { ' --dry-run' }) (PGHOST=$($db.Host) PGPORT=$($db.Port) PGUSER=$user PGDATABASE=$name$tlsShown; password from `$env:$pwEnv, passed as PGPASSWORD to the child only)"
   }
 }
 
@@ -1360,11 +1758,14 @@ function Get-DrishtiRetentionPlan {
   answer; the database is below the level the release needs. Otherwise a public health other than 'ok' is a problem of the server.
 #>
 function Get-DrishtiReleaseVerdictFrom {
-  param([bool]$VersionAnswered, [string[]]$NotRunning = @(), [bool]$GatewayChecked, [bool]$GatewayAnswered, [string]$DbLevel, [string]$Expected, [string]$PublicStatus, [string]$VersionUrl = '/api/version', [string]$BuildId = '', [string]$LogDir = '')
+  param([bool]$VersionAnswered, [string[]]$NotRunning = @(), [bool]$GatewayChecked, [bool]$GatewayAnswered, [string]$DbLevel, [string]$Expected, [string]$PublicStatus, [string]$VersionUrl = '/api/version', [string]$BuildId = '', [string]$LogDir = '', [string[]]$DataUnhealthy = @())
   $reasons = @()
   if (-not $VersionAnswered) { $reasons += "$VersionUrl did not answer with build $BuildId" }
   foreach ($n in $NotRunning) { $reasons += "$n is not running (its start-up self-check may have refused: see its log in $LogDir)" }
   if ($GatewayChecked -and -not $GatewayAnswered) { $reasons += 'the gateway does not answer its /g/health' }
+  # Re-review RR1-N1: a data service (PostgREST, Auth) that does not answer its health check on the loopback API site is a broken
+  # release (its program files or settings), however its Windows service shows.
+  foreach ($u in $DataUnhealthy) { $reasons += $u }
   # Re-review 3 m-b: a database that does not answer is a problem of the server (the web app and the checks depend on it), never a
   # broken release: a roll back would restore into a database that does not answer.
   # Re-review 4 o-4: what else was seen is named too (it may only be the outage's effect).

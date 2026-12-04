@@ -22,8 +22,9 @@
   removes a link, never its target), and only when the backup folder itself cannot be changed by others.
 
   DW-2 (Direct mode, a plain PostgreSQL server such as CityKart's 10.0.0.205): pg_dump runs from this server with PgBin's client
-  tools as Database.User, a backup login (deploy/windows/postgres/backup-login.sql: pg_read_all_data, BYPASSRLS, nothing else but
-  recording its own run); its password from the variable named by Database.PasswordEnv or, for the scheduled task, from
+  tools as Database.User, a backup login (deploy/windows/postgres/backup-login.sql: pg_read_all_data, BYPASSRLS, it writes nothing;
+  the run is recorded through the API as service_role, Get-DrishtiBackupRecordCall), over TLS with verify-full when Database.CaFile
+  is set (a remote server needs it); its password from the variable named by Database.PasswordEnv or, for the scheduled task, from
   Database.PassFile (a libpq password file in the locked configuration folder). The Vault root key lives on the database server
   (VaultKey.Mode 'None' here): the DBA backs it up there, encrypted, never into a dump folder. -CopyToNas copies the new backup to
   Nas.Path and checks it there; -ApplyRetention then applies Nas.Days / Nas.KeepAtLeast on the NAS too.
@@ -220,12 +221,24 @@ if (-not $RetentionOnly) {
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $folder 'manifest.json') -Encoding UTF8
     Write-DrishtiStep -Kind ok -Message "backup written: $folder ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $migration, $($counts['public.cameras']) cameras, $($counts['vault.secrets']) Vault secrets)"
     if ($ResultPath) { @{ folder = $folder; manifest = $manifest } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResultPath -Encoding UTF8 }
-    # Final review C-I11: the Health page's "Last backup" (housekeeping_runs, migration 0047), for the live database only.
+    # Final review C-I11: the Health page's "Last backup" (housekeeping_runs), for the live database only. DW-2 security round, item
+    # 1: the backup login writes nothing (backup-login.sql), so the run is recorded through the app's own audited path:
+    # public.backup_run_record as service_role (migration 20261021000072; audit row 'backup_recorded'): the API with web.env's
+    # service_role key in Direct mode, psql as service_role on the Supabase stack. A failure only warns: the backup itself is good.
     $liveName = if ($db.ContainsKey('Name')) { [string]$db.Name } else { 'postgres' }
     if ($dbName -eq $liveName) {
       try {
-        Invoke-DrishtiSql -Config $config -Database $dbName -Sql "INSERT INTO public.housekeeping_runs AS h (task, last_run_at, last_removed, db_role) VALUES ('$RecordAs', now(), 0, 'backup.ps1') ON CONFLICT (task) DO UPDATE SET last_run_at = EXCLUDED.last_run_at, last_removed = 0, db_role = EXCLUDED.db_role, runs = h.runs + 1;" | Out-Null
-      } catch { Write-DrishtiStep -Kind warn -Message "the backup is good, but it could not be recorded for the Health page (migration 20261021000047 not applied?)" }
+        $call = Get-DrishtiBackupRecordCall -Config $config -Task $RecordAs -Folder (Split-Path -Leaf $folder) -DumpSha256 $manifest.dump.sha256 -DumpBytes $manifest.dump.bytes -Migration $migration
+        if ($call.Kind -eq 'api') {
+          $r = Invoke-RestMethod -Method Post -Uri $call.Url -Headers $call.Headers -ContentType 'application/json' -Body $call.Body -TimeoutSec 30 -UseBasicParsing
+          Write-DrishtiStep -Kind ok -Message "recorded for the Health page as '$r' (through the API, audited as backup_recorded)"
+        } elseif ($call.Kind -eq 'sql') {
+          Invoke-DrishtiSql -Config $config -Database $dbName -Sql $call.Sql | Out-Null
+          Write-DrishtiStep -Kind ok -Message "recorded for the Health page as '$RecordAs' (as service_role, audited as backup_recorded)"
+        } else {
+          Write-DrishtiStep -Kind warn -Message "the backup is good, but it could not be recorded for the Health page: $($call.Reason)"
+        }
+      } catch { Write-DrishtiStep -Kind warn -Message "the backup is good, but it could not be recorded for the Health page (is the API up, migration 20261021000072 applied?): $(Hide-DrishtiSecretText -Text $_.Exception.Message)" }
     }
   }
 }
@@ -290,11 +303,18 @@ if ($CopyToNas -and -not $RetentionOnly) {
     try {
       Set-DrishtiAcl -Path $stage
       $enc = Join-Path $stage 'db.dump.enc'
-      Protect-DrishtiBackupFile -Source $dump -Destination $enc -Key $nasKey
+      # Re-review RR1-N3: what a restore must be able to trust (the database, the date, the level, the folder's own name, the dump and
+      # its row counts) is authenticated with the dump, inside db.dump.enc; manifest.json beside it is only a readable copy.
+      $meta = [ordered]@{
+        database = $manifest.database; createdAt = $manifest.createdAt; tag = $manifest.tag; migration = $manifest.migration
+        folder = (Split-Path -Leaf $folder); serverVersion = $manifest.serverVersion; counts = $manifest.counts
+        dump = [ordered]@{ file = 'db.dump'; bytes = $manifest.dump.bytes; sha256 = $manifest.dump.sha256 }; vaultKeySha256 = $manifest.vaultKey.sha256
+      }
+      Protect-DrishtiBackupFile -Source $dump -Destination $enc -Key $nasKey -Metadata $meta
       $encSha = Get-DrishtiFileSha256 -Path $enc
       $nasManifest = [ordered]@{}
       foreach ($k in $manifest.Keys) { $nasManifest[$k] = $manifest[$k] }
-      $nasManifest['encryption'] = [ordered]@{ scheme = 'AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC), DRBKENC1'; file = 'db.dump.enc'; bytes = (Get-Item -LiteralPath $enc).Length; sha256 = $encSha; keyId = $nasKey.Id }
+      $nasManifest['encryption'] = [ordered]@{ scheme = 'AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC), DRBKENC2 (metadata authenticated)'; file = 'db.dump.enc'; bytes = (Get-Item -LiteralPath $enc).Length; sha256 = $encSha; keyId = $nasKey.Id }
       $nasManifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Encoding UTF8
       Write-DrishtiStep -Message "encrypted the dump for the NAS (key id $($nasKey.Id))"
       Invoke-DrishtiCommand -FilePath $script:RobocopyExe -ArgumentList @($stage, $nasPartial, '/E', '/XJ', '/COPY:DT', '/R:2', '/W:10', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Display "robocopy $stage -> $nasPartial" -AllowExitCodes @(0, 1, 2, 3)

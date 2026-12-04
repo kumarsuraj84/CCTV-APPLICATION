@@ -77,18 +77,24 @@ $restoreUser = if ($DbUser) { $DbUser } elseif ($config.Database.ContainsKey('Re
 $restorePwEnv = if ($DbPasswordEnv) { $DbPasswordEnv } elseif ($config.Database.ContainsKey('RestorePasswordEnv') -and $config.Database.RestorePasswordEnv) { [string]$config.Database.RestorePasswordEnv } else { $null }
 if ($restoreUser -or $restorePwEnv) {
   if ($config.Database.Mode -ne 'Direct') { throw '-DbUser / -DbPasswordEnv (Database.RestoreUser / RestorePasswordEnv) are for Database.Mode Direct.' }
-  $copy = @{}
-  foreach ($k in @($config.Database.Keys)) { $copy[$k] = $config.Database[$k] }
-  if ($restoreUser) { $copy['User'] = $restoreUser }
   # Fix round 1 (R4): only this in-memory COPY loses PassFile (so the restore login's password comes from its variable, not from the
   # backup login's password file); the password file itself, and the configuration file, are never changed or deleted by this script.
-  if ($restorePwEnv) { $copy['PasswordEnv'] = $restorePwEnv; $copy.Remove('PassFile') }
-  $config['Database'] = $copy
+  # DW-2 security round (SEC-4): the copy is marked as the superuser's, so EVERY client child of this restore (psql, pg_restore, the
+  # proof, vault.sql, backup-login.sql, check.sql) runs with event triggers off; the runner (the owner) never does.
+  $suUser = if ($restoreUser) { $restoreUser } else { [string]$config.Database.User }
+  $suEnv = if ($restorePwEnv) { $restorePwEnv } else { [string]$config.Database.PasswordEnv }
+  $config = New-DrishtiSuperuserConfig -Config $config -User $suUser -PasswordEnv $suEnv
 }
+$isSuperuserRun = [bool]($config.Database.ContainsKey('Superuser') -and $config.Database.Superuser)
 $db = $config.Database
 $migrationMode = if ($config.ContainsKey('MigrationMode')) { [string]$config.MigrationMode } else { '' }
 $isRunner = $migrationMode -eq 'Runner'
 $checkSql = Join-Path $PSScriptRoot 'postgres\check.sql'
+$vaultSql = Join-Path $PSScriptRoot 'postgres\vault.sql'
+$backupLoginSql = Join-Path $PSScriptRoot 'postgres\backup-login.sql'
+$authOwnershipSql = Join-Path $PSScriptRoot 'postgres\auth-ownership.sql'
+# The backup login (the configuration's own login on a plain PostgreSQL server): backup-login.sql and check.sql -v backup=.
+$backupLogin = if ($configUser -match '^[a-z_][a-z0-9_]*$') { $configUser } else { 'ckdrishti_backup' }
 Test-DrishtiDbName -Name $TargetDatabase
 $live = if ($db.ContainsKey('Name')) { [string]$db.Name } else { 'postgres' }
 # Creating, dropping and renaming databases run from a connection to template1: never from a database that is being created or renamed.
@@ -127,9 +133,16 @@ if ($encrypted) {
     try {
       Set-DrishtiAcl -Path $decDir
       $plain = Join-Path $decDir 'db.dump'
-      Unprotect-DrishtiBackupFile -Source $encDump -Destination $plain -Key $backupKey
+      $authMeta = Unprotect-DrishtiBackupFile -Source $encDump -Destination $plain -Key $backupKey
       $dump = $plain
       Write-DrishtiStep -Kind ok -Message "decrypted the backup (key id $($backupKey.Id)); its HMAC is correct"
+      # Re-review RR1-N3: the backup's own (authenticated) name, date, database and level are shown and used; manifest.json must agree.
+      $cmp = Compare-DrishtiBackupMetadata -Metadata $authMeta -Manifest $manifest -FolderName (Split-Path -Leaf $BackupPath)
+      if ($cmp.Problems.Count -gt 0) { throw "Refused: manifest.json beside the encrypted backup does not match the backup itself ($($cmp.Problems -join '; ')). The authenticated backup is $($authMeta.folder) of database $($authMeta.database), made $($authMeta.createdAt), level $($authMeta.migration). Nothing was restored." }
+      Write-DrishtiStep -Kind ok -Message "authenticated: backup $($authMeta.folder) of database $($authMeta.database), made $($authMeta.createdAt), migration level $($authMeta.migration)"
+      if ($cmp.Renamed) { Write-DrishtiStep -Kind warn -Message "this folder is named $(Split-Path -Leaf $BackupPath), but the backup in it is $($authMeta.folder), made $($authMeta.createdAt): it is restored as what it is (its true date), not as the folder's name says" }
+      # From here on the counts, the level and the dump's SHA-256 come from the authenticated metadata.
+      $manifest = [pscustomobject]@{ kind = 'drishti-backup'; database = $authMeta.database; createdAt = $authMeta.createdAt; tag = $authMeta.tag; migration = $authMeta.migration; counts = $authMeta.counts; dump = $authMeta.dump; vaultKey = [pscustomobject]@{ sha256 = $authMeta.vaultKeySha256 }; folder = $authMeta.folder }
     } catch {
       if (Test-Path -LiteralPath $decDir) { & $script:CmdExe /d /c "rmdir /s /q `"$decDir`"" | Out-Null }
       throw
@@ -145,10 +158,12 @@ function Remove-DrishtiDecrypted {
     else { Write-DrishtiStep -Message 'removed the decrypted dump' }
   }
 }
+# RR1-N3: the backup's own name (the authenticated one for a NAS copy, set above), else the folder's.
+$backupName = if ($manifest.PSObject.Properties.Name -contains 'folder' -and $manifest.folder) { [string]$manifest.folder } else { Split-Path -Leaf $BackupPath }
 if (-not ($dry -and $encrypted)) {
   $sha = Get-DrishtiFileSha256 -Path $dump
   if ($sha -ne $manifest.dump.sha256) { Remove-DrishtiDecrypted; throw 'The dump does not match its manifest (SHA-256 differs): the file is damaged or was changed. Nothing was restored.' }
-  Write-DrishtiStep -Kind ok -Message "backup $((Split-Path -Leaf $BackupPath)): dump intact ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $($manifest.migration))"
+  Write-DrishtiStep -Kind ok -Message "backup $($backupName): dump intact ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $($manifest.migration))"
 }
 if (-not $ExpectedMigration -and $SourcePath) { $ExpectedMigration = Get-DrishtiExpectedMigration -SourcePath $SourcePath }
 # DW-1: what applies a release's missing migrations depends on the server: the Supabase CLI, or on a plain PostgreSQL server the release's
@@ -186,7 +201,9 @@ if ($dry) {
     $rel = if ($SourcePath) { $SourcePath } else { '<the release (-SourcePath)>' }
     $rc = Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $work -Plan:(-not $ApplyMigrations)
     Write-DrishtiStep -Kind plan -Message "would then run the release's migration runner on the restored copy $work, BEFORE any swap$(if ($ApplyMigrations) { ' (applying the missing migrations)' } else { ' (its plan only; -ApplyMigrations applies)' }): $($rc.Shown)"
-    if (-not $SkipCheckSql) { Write-DrishtiStep -Kind plan -Message "would then run $checkSql on the restored copy $work, BEFORE any swap, as $($db.User) (-v owner=$runnerOwner; exit code 3 = a check failed)" }
+    if ($isSuperuserRun) {
+      Write-DrishtiStep -Kind plan -Message "would then run, on the restored copy $work, BEFORE any swap, as the superuser $($db.User) with event triggers off (PGOPTIONS, PostgreSQL 17+): $vaultSql (-v owner=$runnerOwner -v key_path=<the path in the installed vault._key()>), then $authOwnershipSql (-v owner=${runnerOwner}: Supabase Auth's objects to drishti_auth_owner), then $backupLoginSql (-v owner=$runnerOwner -v backup=$backupLogin; only at migration level $($script:DrishtiBackupLoginLevel) or later)$(if (-not $SkipCheckSql) { ", then $checkSql (-v owner=$runnerOwner -v backup=$backupLogin; exit code 3 = a check failed)" })"
+    } else { Write-DrishtiStep -Kind plan -Message "would NOT run vault.sql, auth-ownership.sql, backup-login.sql or check.sql:this restore does not run as a superuser (Database.RestoreUser / RestorePasswordEnv)" }
   }
   if ($isLive) { Write-DrishtiStep -Kind plan -Message "only when every check passed: swap $TargetDatabase -> $kept (kept), $work -> $TargetDatabase (services stopped); otherwise $work is dropped and $TargetDatabase is not changed" }
   if ($DropAfterVerify) { Write-DrishtiStep -Kind plan -Message "would drop $TargetDatabase afterwards" }
@@ -194,6 +211,8 @@ if ($dry) {
 }
 
 if (-not $encrypted) { Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot }
+# DW-2 security round (SEC-4): whether the server knows event_triggers (PostgreSQL 17+); the first connection already has it off.
+if ($isSuperuserRun) { Resolve-DrishtiSuperuserOptions -Config $config }
 $lock = $null
 if ($isLive -and -not $UnderUpdateLock) { $lock = Enter-DrishtiLock -Config $config -What "restore of $TargetDatabase" }
 if ($isLive -and -not $SkipServiceCheck) {
@@ -290,29 +309,71 @@ WHERE d.datname = '$TargetDatabase';
   # RESTORED COPY before any swap; the swap happens only when both pass.
   $runnerResult = 'not run'
   $checkResult = $null
+  # Set here, outside the Runner branch: the result JSON names them on every path (strict mode; Container mode never runs them).
+  $vaultResult = 'not run'
+  $backupLoginResult = 'not run'
+  $authOwnershipResult = 'not run'
   if ($isRunner -and $ok) {
     if ($SourcePath) {
       try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Database $work -Plan:(-not $ApplyMigrations); $runnerResult = 'passed' }
       catch { $ok = $false; $runnerResult = 'failed'; Write-DrishtiStep -Kind fail -Message "the migration runner on the restored copy ${work}: $($_.Exception.Message)" }
     } else { Write-DrishtiStep -Kind warn -Message "no -SourcePath: the migration runner was not run on $work ($(Get-DrishtiPendingAdvice))" }
-    if ($ok -and -not $SkipCheckSql) {
-      $psi = New-DrishtiPgStartInfo -Config $config -Tool psql -Arguments "-X -q -d $work -v owner=$runnerOwner -f `"$checkSql`""
-      # Security review 1 (SEC-4): check.sql runs as the superuser and stops on PostgreSQL 17+ unless event triggers are off for its
-      # session (postgres/README.md); the setting exists from 17 on only, so it is set for this child alone and only there.
-      $verLines = Invoke-DrishtiSql -Config $config -Database $work -Sql 'SHOW server_version_num;'
-      $verNum = [int]("$(@($verLines) | ForEach-Object { $_ } | Where-Object { "$_".Trim() } | Select-Object -First 1)".Trim())
-      if ($verNum -ge 170000) { $psi.EnvironmentVariables['PGOPTIONS'] = '-c event_triggers=off' }
-      $psi.RedirectStandardOutput = $true
-      $psi.RedirectStandardError = $true
-      $p = [System.Diagnostics.Process]::Start($psi)
-      $o = $p.StandardOutput.ReadToEndAsync()
-      $e = $p.StandardError.ReadToEndAsync()
-      $p.WaitForExit()
-      # check.sql prints one line per check and no secret.
-      foreach ($l in (($o.Result + $e.Result) -split "`r?`n")) { if ($l.Trim()) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
-      $checkResult = $p.ExitCode
-      if ($p.ExitCode -ne 0) { $ok = $false; Write-DrishtiStep -Kind fail -Message "check.sql on the restored copy $work did not pass (exit code $($p.ExitCode))" }
-      else { Write-DrishtiStep -Kind ok -Message "check.sql on the restored copy ${work}: every check passed" }
+    # DW-2 security round (items 4 and 5): after a restore, in this order on the restored copy (before any swap), as the superuser with
+    # event triggers off: vault.sql (the Vault functions of THIS release's version, the key path of the installed vault._key()), then
+    # auth-ownership.sql (security fix round 3: Supabase Auth's objects to drishti_auth_owner), then backup-login.sql (only at
+    # migration level 0071 or later: it refuses below), then check.sql with -v owner and -v backup.
+    $vaultResult = 'not run'
+    $backupLoginResult = 'not run'
+    $authOwnershipResult = 'not run'
+    if ($ok -and -not $isSuperuserRun) {
+      Write-DrishtiStep -Kind warn -Message "this restore does not run as a superuser (Database.RestoreUser / RestorePasswordEnv): vault.sql, auth-ownership.sql, backup-login.sql and check.sql were not run on $work (postgres/README.md)"
+    }
+    if ($ok -and $isSuperuserRun) {
+      $keyPath = if ($db.ContainsKey('VaultKeyPath') -and $db.VaultKeyPath) { [string]$db.VaultKeyPath } else { $null }
+      if (-not $keyPath) { try { $keyPath = Get-DrishtiVaultKeyPath -Config $config -Database $live } catch { $keyPath = $null } }
+      if (-not $keyPath) { try { $keyPath = Get-DrishtiVaultKeyPath -Config $config -Database $work } catch { $keyPath = $null } }
+      if (-not $keyPath) {
+        $ok = $false; $vaultResult = 'failed'
+        Write-DrishtiStep -Kind fail -Message "the Vault root key's path could not be read from vault._key() of ${live} or ${work}: set Database.VaultKeyPath (the path the DBA gave bootstrap.sql)"
+      } else {
+        try {
+          Write-DrishtiStep -Message "run: psql -f $vaultSql on $work as $($db.User) (event triggers off; -v owner=$runnerOwner -v key_path=$keyPath)"
+          Invoke-DrishtiSuperuserPsqlFile -Config $config -File $vaultSql -Database $work -Variables ([ordered]@{ owner = $runnerOwner; key_path = $keyPath }) | Out-Null
+          $vaultResult = "version $(Get-DrishtiVaultVersion -Config $config -Database $work)"
+          Write-DrishtiStep -Kind ok -Message "vault.sql on the restored copy ${work}: the Vault is $vaultResult"
+        } catch { $ok = $false; $vaultResult = 'failed'; Write-DrishtiStep -Kind fail -Message "vault.sql on the restored copy ${work}: $($_.Exception.Message)" }
+      }
+      # Security fix round 3 (R2-N1): a dump restored by this login leaves Supabase Auth's objects to it (check 72): auth-ownership.sql
+      # gives them back to drishti_auth_owner and DML-only rights to drishti_auth, before backup-login.sql and check.sql.
+      if ($ok) {
+        try {
+          Write-DrishtiStep -Message "run: psql -f $authOwnershipSql on $work as $($db.User) (event triggers off; -v owner=$runnerOwner)"
+          Invoke-DrishtiSuperuserPsqlFile -Config $config -File $authOwnershipSql -Database $work -Variables ([ordered]@{ owner = $runnerOwner }) | Out-Null
+          $authOwnershipResult = 'passed'
+          Write-DrishtiStep -Kind ok -Message "auth-ownership.sql on the restored copy ${work}: Supabase Auth's objects belong to drishti_auth_owner"
+        } catch { $ok = $false; $authOwnershipResult = 'failed'; Write-DrishtiStep -Kind fail -Message "auth-ownership.sql on the restored copy ${work}: $($_.Exception.Message)" }
+      }
+      if ($ok) {
+        $workLevel = (Invoke-DrishtiSql -Config $config -Database $work -Sql "SELECT coalesce(max(version), '') FROM supabase_migrations.schema_migrations;")[0]
+        if ([string]$workLevel -ge $script:DrishtiBackupLoginLevel) {
+          try {
+            Write-DrishtiStep -Message "run: psql -f $backupLoginSql on $work as $($db.User) (event triggers off; -v owner=$runnerOwner -v backup=$backupLogin)"
+            Invoke-DrishtiSuperuserPsqlFile -Config $config -File $backupLoginSql -Database $work -Variables ([ordered]@{ owner = $runnerOwner; backup = $backupLogin }) | Out-Null
+            $backupLoginResult = 'passed'
+            Write-DrishtiStep -Kind ok -Message "backup-login.sql on the restored copy ${work}: the backup login $backupLogin reads through drishti_backup_reader"
+          } catch { $ok = $false; $backupLoginResult = 'failed'; Write-DrishtiStep -Kind fail -Message "backup-login.sql on the restored copy ${work}: $($_.Exception.Message)" }
+        } else {
+          $backupLoginResult = "skipped (level $workLevel, below $($script:DrishtiBackupLoginLevel))"
+          Write-DrishtiStep -Kind warn -Message "backup-login.sql was not run on ${work}: its migration level $workLevel is below $($script:DrishtiBackupLoginLevel) (it refuses there). Apply the migrations (-ApplyMigrations with -SourcePath), then the DBA runs it (postgres/README.md step 5b)"
+        }
+      }
+      if ($ok -and -not $SkipCheckSql) {
+        Write-DrishtiStep -Message "run: psql -f $checkSql on $work as $($db.User) (event triggers off; -v owner=$runnerOwner -v backup=$backupLogin)"
+        # check.sql prints one line per check and no secret.
+        $checkResult = Invoke-DrishtiSuperuserPsqlFile -Config $config -File $checkSql -Database $work -Variables ([ordered]@{ owner = $runnerOwner; backup = $backupLogin }) -NoThrow
+        if ($checkResult -ne 0) { $ok = $false; Write-DrishtiStep -Kind fail -Message "check.sql on the restored copy $work did not pass (exit code $checkResult)" }
+        else { Write-DrishtiStep -Kind ok -Message "check.sql on the restored copy ${work}: every check passed" }
+      }
     }
   }
 
@@ -337,9 +398,9 @@ WHERE d.datname = '$TargetDatabase';
   }
 
   $result = [ordered]@{
-    backup = (Split-Path -Leaf $BackupPath); target = $TargetDatabase; live = $isLive; swapped = $swapped; keptAs = $(if ($swapped) { $kept } else { $null }); swapState = $swapState
+    backup = $backupName; backupFolder = (Split-Path -Leaf $BackupPath); backupCreatedAt = [string]$manifest.createdAt; authenticated = [bool]$encrypted; target = $TargetDatabase; live = $isLive; swapped = $swapped; keptAs = $(if ($swapped) { $kept } else { $null }); swapState = $swapState
     preRestoreBackup = [bool]($isLive -and $PreRestoreBackup); dumpSha256Ok = $true; encrypted = $encrypted
-    checksBeforeSwap = $true; proofPassed = $proofOk; runner = $runnerResult; checkSql = $checkResult
+    checksBeforeSwap = $true; proofPassed = $proofOk; runner = $runnerResult; vaultSql = $vaultResult; authOwnershipSql = $authOwnershipResult; backupLoginSql = $backupLoginResult; checkSql = $checkResult
     counts = $countRows; allCountsEqual = $allEqual
     migration = [ordered]@{ backup = $manifest.migration; restored = $level; expected = $ExpectedMigration; equalToBackup = ($level -eq $manifest.migration); pending = [bool]($ExpectedMigration -and $level -lt $ExpectedMigration) }
     vault = [ordered]@{ secrets = [int64]$vaultRow[0]; decryptable = [int64]$vaultRow[1]; allDecrypt = ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]); canaryOk = ($canary -eq 't') }

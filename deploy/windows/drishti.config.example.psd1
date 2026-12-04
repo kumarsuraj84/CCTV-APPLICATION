@@ -79,6 +79,13 @@
     #   PassFile            a libpq password file (host:port:db:user:password) in the locked ConfigDir, for the scheduled backup
     #                       (no person sets a variable there); used when the PasswordEnv variable is not set.
     #   RestoreUser / RestorePasswordEnv  the superuser login restore.ps1 uses (a restore is a superuser task on plain PostgreSQL).
+    #                       restore.ps1 and update.ps1's checks run it with PGOPTIONS='-c event_triggers=off' (PostgreSQL 17+).
+    #   CaFile              DW-2 security round: the CA file (PEM) that signed the database server's certificate. Every client tool
+    #                       then connects with sslmode=verify-full (TLS, the server's certificate and name checked); the data services'
+    #                       addresses get it from gen-secrets --db-ca-file. Needed when Host is not this machine (the scripts refuse
+    #                       a remote Direct server without it); not used in Container mode.
+    #   VaultKeyPath        the path of the Vault root key file on the database server (as given to bootstrap.sql); restore.ps1 reads
+    #                       it from vault._key() when this is not set.
   }
   # Migrations (review M-13). The pairs:
   #   Container + 'DbUrl'   production, a self-hosted Supabase in Docker here (this example).

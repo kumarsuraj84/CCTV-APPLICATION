@@ -59,6 +59,10 @@
     Host        = '10.0.0.205'
     Port        = 5432
     Name        = 'ckdrishti'
+    # DW-2 security round: TLS to the database server, its certificate and name (10.0.0.205) checked against this CA file
+    # (sslmode=verify-full). The DBA gives the CA certificate (PEM; public, no key); gen-secrets --db-ca-file puts the same path into
+    # postgrest.env and auth.env. drishti-services.ps1 -Action RepairAcl lets the data services read it.
+    CaFile      = 'D:\Citykart_Applications\Citykart_Drishti_App\config\db-ca.crt'
     # The client tools' login (backup.ps1, the update's checks): the backup login of deploy/windows/postgres/backup-login.sql.
     User        = 'ckdrishti_backup'
     PasswordEnv = 'DRISHTI_BACKUP_PASSWORD'
@@ -67,7 +71,8 @@
     # The migrations' login: the database owner (the runner refuses any other); its password in its own variable.
     MigrateUser        = 'ckdrishti_owner'
     MigratePasswordEnv = 'DRISHTI_OWNER_PASSWORD'
-    # A restore is a superuser task (the DBA's login, its password in the DBA's own session only).
+    # A restore is a superuser task (the DBA's login, its password in the DBA's own session only). Every superuser call of the
+    # scripts runs with PGOPTIONS='-c event_triggers=off' (never the owner's or the services' logins).
     RestoreUser        = 'postgres'
     RestorePasswordEnv = 'DRISHTI_DBA_PASSWORD'
   }
