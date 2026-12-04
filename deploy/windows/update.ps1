@@ -12,8 +12,9 @@
   4. Stop        DrishtiWeb, DrishtiGateway, DrishtiWorker (in this order; go2rtc keeps running unless -RestartGo2rtc).
   5. Migrate     npx supabase migration up (forward migrations of the new release only; the password only in the child's environment);
                  with MigrationMode 'Runner' (a plain PostgreSQL server, DW-1): the release's scripts\db-migrate.mjs as the database
-                 owner, which refuses a gap, a file out of order or a changed file. Its plan is read in the preflight (step 1), before
-                 anything is built, stopped or changed.
+                 owner, which refuses a gap, a file out of order or a changed file. Its plan is read from the database in the
+                 preflight (step 1), before anything is built, stopped or changed, also in a -DryRun (it only reads): a dry run fails
+                 when the real run would refuse (and needs the password variable to read it).
   6. Switch      <InstallRoot>\app\current -> the new release (a directory junction; the old target is remembered).
   7. Start       DrishtiWorker, DrishtiGateway, DrishtiWeb.
   8. Check       /api/version = the new build id and /api/health = ok, within HealthTimeoutSec.
@@ -105,12 +106,16 @@ else {
   }
 }
 # DW-1: with the runner, its plan first (it reads the database only): a gap, a file out of order or a changed file is refused here,
-# before anything is built, backed up or stopped.
+# before anything is built, backed up or stopped. Fix round 1 (R4): read for real in a dry run too (db-migrate.mjs --dry-run changes
+# nothing), so a dry run fails exactly when the real run would refuse.
 if ([string]$config.MigrationMode -eq 'Runner') {
-  try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Plan -DryRun:$dry }
+  try {
+    if ($dry) { Write-DrishtiStep -Message "reading the migration runner's plan from the database (read only, also in a dry run)" }
+    Invoke-DrishtiRunner -Config $config -Release $SourcePath -Plan
+  }
   catch {
     if ($lock) { $lock.Dispose() }
-    throw "Refused before anything was changed: $($_.Exception.Message)"
+    throw "Refused before anything was changed: $($_.Exception.Message)$(if ($dry) { ' (dry run: the runner''s plan could not be read or would refuse, so the real run would refuse here too)' })"
   }
 }
 if (-not $dry -and $drive) {

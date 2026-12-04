@@ -79,11 +79,17 @@ function Get-DrishtiPendingAdvice {
   if ($mode -eq 'Runner') { return "apply them with the release's runner as the database owner: $((Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $TargetDatabase).Shown)" }
   return 'run npx supabase migration up for this database next'
 }
+# DW-1 fix round 1 (R1): with the runner, the restored objects must belong to the migration login (the runner and public.db_owner_role()
+# take the owner from public.organizations). A new database is therefore created OWNED by that login (pg_restore then keeps the objects'
+# owners from the dump), and the proof below refuses a copy whose objects belong to someone else.
+$runnerOwner = if ([string]$config.MigrationMode -eq 'Runner') { if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User } } else { $null }
+if ($runnerOwner -and $runnerOwner -notmatch '^[a-z_][a-z0-9_]*$') { throw "Database.MigrateUser '$runnerOwner' is not a plain lower-case role name." }
 $suffix = (Get-Date).ToString('yyyyMMddHHmmss')
 $work = if ($isLive) { "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_restored_$suffix" } else { $TargetDatabase }
 $kept = "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_before_restore_$suffix"
 
 if ($dry) {
+  if ($runnerOwner) { Write-DrishtiStep -Kind plan -Message "would create the new database OWNED by $runnerOwner (the migration login) and refuse the copy unless public.organizations belongs to $runnerOwner (the runner's owner)" }
   if ($CreateDatabase) { Write-DrishtiStep -Kind plan -Message "would create the database $TargetDatabase (from template0) and pg_restore --exit-on-error the dump into it" }
   else {
     if ($PreRestoreBackup) { Write-DrishtiStep -Kind plan -Message "would back up the live database first (backup.ps1 -Database $TargetDatabase -Tag before-restore)" }
@@ -119,7 +125,8 @@ try {
   $exists = Invoke-DrishtiSql -Config $config -Database $maint -Sql "SELECT count(*) FROM pg_database WHERE datname = '$work';"
   if ([int]$exists[0] -ne 0) { throw "The database $work exists already: choose a new name (nothing was changed)." }
   if ($PSCmdlet.ShouldProcess($work, 'create database')) {
-    Invoke-DrishtiSql -Config $config -Database $maint -Sql "CREATE DATABASE $work TEMPLATE template0;" | Out-Null
+    $ownerClause = if ($runnerOwner) { " OWNER `"$runnerOwner`"" } else { '' }
+    Invoke-DrishtiSql -Config $config -Database $maint -Sql "CREATE DATABASE $work TEMPLATE template0$ownerClause;" | Out-Null
     $created = $true
     Write-DrishtiStep -Message "created the database $work"
   }
@@ -142,7 +149,9 @@ try {
     $level = ($s.Query("SELECT coalesce(max(version), '') FROM supabase_migrations.schema_migrations;"))[0]
     $vaultRow = ($s.Query('SELECT count(*), count(*) FILTER (WHERE decrypted_secret IS NOT NULL) FROM vault.decrypted_secrets;'))[0].Split('|')
     $canary = ($s.Query("SELECT coalesce(bool_or(decrypted_secret = '$($script:DrishtiVaultCanary)'), false) FROM vault.decrypted_secrets WHERE name = 'drishti_vault_canary';"))[0]
+    $objectOwner = ($s.Query("SELECT coalesce(pg_catalog.pg_get_userbyid(c.relowner), '') FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('public.organizations') UNION ALL SELECT '' LIMIT 1;"))[0]
   } finally { $s.Close() }
+  $ownerOk = (-not $runnerOwner) -or ($objectOwner -eq $runnerOwner)
 
   $countRows = [ordered]@{}
   $allEqual = $true
@@ -155,7 +164,7 @@ try {
   $serverKey = $null
   try { $serverKey = Get-DrishtiVaultKeyHash -Config $config } catch { $serverKey = $null }
   $keyMatches = if ($manifest.vaultKey.sha256 -and $serverKey) { $manifest.vaultKey.sha256 -eq $serverKey } else { $null }
-  $ok = $allEqual -and ($level -eq $manifest.migration) -and ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]) -and ($canary -eq 't') -and ($keyMatches -ne $false)
+  $ok = $allEqual -and ($level -eq $manifest.migration) -and ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]) -and ($canary -eq 't') -and ($keyMatches -ne $false) -and $ownerOk
 
   # ── The live path: swap only a proven copy ──
   if ($isLive -and $ok -and $PSCmdlet.ShouldProcess($TargetDatabase, "replace with the restored copy (the current one is kept as $kept)")) {
@@ -204,6 +213,7 @@ WHERE d.datname = '$TargetDatabase';
   Write-DrishtiStep -Kind $(if ($allEqual) { 'ok' } else { 'fail' }) -Message "row counts: $(if ($allEqual) { "all $($countRows.Count) tables equal" } else { "differ: $($diff -join ', ')" })"
   Write-DrishtiStep -Kind $(if ($result.migration.equalToBackup) { 'ok' } else { 'fail' }) -Message "migration level: $level (backup $($manifest.migration)$(if ($ExpectedMigration) { ", this release needs $ExpectedMigration" }))"
   if ($result.migration.pending) { Write-DrishtiStep -Kind warn -Message "migrations of this release are not applied yet: $(Get-DrishtiPendingAdvice)" }
+  if ($runnerOwner) { Write-DrishtiStep -Kind $(if ($ownerOk) { 'ok' } else { 'fail' }) -Message "owner of the restored objects (public.organizations): $(if ($objectOwner) { $objectOwner } else { 'none (no public.organizations)' })$(if ($ownerOk) { ', the migration login' } else { ", NOT the migration login ${runnerOwner}: the runner would refuse this database (restore a dump made from this server, or have the DBA change the owners)" })" }
   Write-DrishtiStep -Kind $(if ($result.vault.allDecrypt -and $result.vault.canaryOk) { 'ok' } else { 'fail' }) -Message "Vault: $($result.vault.decryptable) of $($result.vault.secrets) secrets decrypt; canary $(if ($result.vault.canaryOk) { 'ok' } else { 'NOT ok: the root key of this server is not the backup''s' })"
   Write-DrishtiStep -Kind $(if ($keyMatches -ne $false) { 'ok' } else { 'fail' }) -Message "Vault root key of this server: $(if ($null -eq $keyMatches) { 'not compared (not reachable from here)' } elseif ($keyMatches) { 'the one recorded in the backup' } else { 'NOT the one recorded in the backup' })"
   if (-not $result['passed']) {

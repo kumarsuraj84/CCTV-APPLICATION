@@ -28,9 +28,9 @@ let dir = ''
 let config = ''
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`
 /** Runs one repo script with its arguments, the command given on standard input (no script file written, no policy switch). */
-const ps = (script: string, args: string[]) => {
+const ps = (script: string, args: string[], pre = '') => {
   const call = `& ${quote(path.join(WIN, script))} ${args.map((a) => (a.startsWith('-') ? a : quote(a))).join(' ')}`
-  const input = `try { ${call}; exit $LASTEXITCODE } catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`
+  const input = `${pre}try { ${call}; exit $LASTEXITCODE } catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input, encoding: 'utf8', timeout: 120_000 })
   return { status: r.status, out: `${r.stdout}\n${r.stderr}` }
 }
@@ -514,18 +514,30 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
   })
 
   // DW-1: a plain PostgreSQL server (no Supabase CLI): MigrationMode 'Runner' runs the release's scripts\db-migrate.mjs as the owner.
-  it("DW-1 Runner: update -DryRun reads the runner's plan before anything is built, then migrates with the runner; no password, no Supabase CLI", () => {
+  // Fix round 1 (R4): the dry run READS the runner's plan (db-migrate.mjs --dry-run only reads) and fails when the real run would
+  // refuse. Here it never reaches a database: without the password variable it stops before node runs; with a made-up one, the
+  // runner itself stops because C:\pg\bin\psql.exe does not exist (before any connection). Nothing is built or stopped.
+  it("DW-1 Runner: update -DryRun reads the runner's plan for real and fails when it would refuse; the migration step runs the release's runner; no password, no Supabase CLI", () => {
     const runner = path.join(dir, 'runner.config.psd1')
     writeFileSync(runner, readFileSync(config, 'utf8')
       .replace(/  Database = @\{[^\n]*\n/, "  Database = @{ Mode = 'Direct'; PgBin = 'C:\\pg\\bin'; Host = '10.9.9.9'; Port = 5433; User = 'ckdrishti_app'; MigrateUser = 'ckdrishti_owner'; Name = 'ckdrishti'; PasswordEnv = 'DRISHTI_DB_PASSWORD' }\n")
       .replace("  MigrationMode = 'DbUrl'", "  MigrationMode = 'Runner'"))
-    const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'])
-    expect(r.status, r.out).toBe(0)
-    const plan = `would run: node ${ROOT}\\scripts\\db-migrate.mjs --psql C:\\pg\\bin\\psql.exe --dry-run (PGHOST`
-    order(r.out, [plan, 'robocopy', 'would stop DrishtiWorker', 'releases\\dw1\\scripts\\db-migrate.mjs --psql C:\\pg\\bin\\psql.exe (PGHOST','would mark the database as a production one', 'would start DrishtiWeb'])
-    expect(r.out).toMatch(/PGHOST=10\.9\.9\.9.*PGPORT=5433.*PGUSER=ckdrishti_owner.*PGDATABASE=ckdrishti/)
-    expect(r.out).toMatch(/PGPASSWORD to the child only/)
-    expect(r.out).not.toMatch(/npx supabase|--db-url|postgresql:\/\//)
+    const noPw = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'], 'Remove-Item Env:DRISHTI_DB_PASSWORD -ErrorAction SilentlyContinue; ')
+    expect(noPw.status).not.toBe(0)
+    expect(noPw.out).toMatch(/reading the migration runner's plan from the database/)
+    expect(noPw.out).toMatch(/Refused before anything was changed: Environment variable DRISHTI_DB_PASSWORD \(Database\.PasswordEnv\) is not set/)
+    expect(noPw.out).toMatch(/dry run: the runner's plan could not be read or would refuse/)
+    expect(noPw.out).not.toMatch(/robocopy|would stop|npm ci/)
+    const refused = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'], "$env:DRISHTI_DB_PASSWORD = 'not-a-real-password'; ")
+    expect(refused.status).not.toBe(0)
+    expect(refused.out).toMatch(/\[fail\] psql was not found: give its full path with --psql/)
+    expect(refused.out).toMatch(/The migration runner refused or failed \(exit code 1\)/)
+    expect(refused.out).not.toMatch(/robocopy|would stop|npm ci|not-a-real-password/)
+    // The migration step (step 5) runs the NEW release's runner as the owner, the password in the child's environment only.
+    const shown = psCommon([`$c = Read-DrishtiConfig -Path ${quote(runner)}`, "(Get-DrishtiRunnerCommand -Config $c -Release 'D:\\X\\app\\releases\\dw1').Shown"])
+    expect(shown).toContain('node D:\\X\\app\\releases\\dw1\\scripts\\db-migrate.mjs --psql C:\\pg\\bin\\psql.exe (PGHOST=10.9.9.9 PGPORT=5433 PGUSER=ckdrishti_owner PGDATABASE=ckdrishti')
+    expect(shown).toMatch(/PGPASSWORD to the child only/)
+    expect(shown).not.toMatch(/npx supabase|--db-url|postgresql:\/\//)
     // Runner needs a direct connection and the PostgreSQL client's folder.
     const containerRunner = containerConfig('container-runner', "  MigrationMode = 'Runner'")
     const c = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', containerRunner, '-BuildId', 'dw1b', '-DryRun'])
@@ -548,6 +560,8 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     expect(rs.status, rs.out).toBe(0)
     expect(rs.out).toMatch(/would compare the level with this release's \(\d{14}\); when it is lower: apply them with the release's runner as the database owner: node \S.*db-migrate\.mjs --psql C:\\pg\\bin\\psql\.exe \(PGHOST=10\.9\.9\.9 .*PGDATABASE=drishti_restore_dw1/)
     expect(rs.out).not.toMatch(/npx supabase/)
+    // Fix round 1 (R1): the new database belongs to the migration login, and the copy is refused unless its objects do.
+    expect(rs.out).toMatch(/would create the new database OWNED by ckdrishti_owner \(the migration login\) and refuse the copy unless public\.organizations belongs to ckdrishti_owner/)
     rmSync(bk, { recursive: true, force: true })
   })
 
