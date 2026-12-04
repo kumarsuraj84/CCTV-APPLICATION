@@ -6,12 +6,12 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { applyScript, BOOKKEEPING_SQL, hasOwnTransaction, ownerProblem, planMigrations, splitStatements, statementsHash, transactionProblem } from '@/scripts/lib/migration-runner.mjs'
+import { applyScript, BOOKKEEPING_SQL, hasOwnTransaction, ownerProblem, planMigrations, requiresProblem, splitStatements, statementsHash, transactionProblem } from '@/scripts/lib/migration-runner.mjs'
 
 type Planned = { version: string; name: string; file: string; statements: string[] }
 type Plan = { pending: Planned[]; applied: number; level: string | null; problems: string[]; acceptedEdits: { version: string; file: string; sha256: string; why: string; requires: string | null }[] }
 const split = splitStatements as (sql: string) => string[]
-const plan = planMigrations as (files: { name: string; text: string }[], applied: { version: string; name?: string; statements: string[] | null }[], accepted?: Record<string, { sha256: string; why: string; requires?: string }[]>) => Plan
+const plan = planMigrations as (files: { name: string; text: string }[], applied: { version: string; name?: string; statements: string[] | null }[], accepted?: Record<string, { sha256: string; fileSha256?: string; why: string; requires?: string }[]>) => Plan
 const script = applyScript as (m: Planned) => string
 
 const ROOT = path.resolve(__dirname, '../..')
@@ -144,44 +144,89 @@ describe('fix round 1: the owner, the transaction shape, CASE in BEGIN ATOMIC, t
     expect(plan([file('20260101000001', 'atomic', 'BEGIN;\nCREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\nCOMMIT;')], []).problems).toEqual([])
   })
 
-  it('R2: a recorded earlier text whose fingerprint is listed is an accepted edit; any other changed text is still refused', () => {
+  it('R2/N1: an accepted edit needs BOTH the recorded earlier text and the reviewed file text; anything else is still refused', () => {
     const hash = statementsHash as (s: string[]) => string
     const old = split('BEGIN;\nSELECT 1; -- old comment\nCOMMIT;')
+    const nowText = 'BEGIN;\nSELECT 1; -- new comment\nCOMMIT;'
+    const now = hash(split(nowText))
     const recorded = [{ version: '20260101000001', name: 'one', statements: old }]
-    const files = [file('20260101000001', 'one', 'BEGIN;\nSELECT 1; -- new comment\nCOMMIT;'), file('20260101000002', 'two')]
+    const files = [file('20260101000001', 'one', nowText), file('20260101000002', 'two')]
     expect(plan(files, recorded).problems.join('\n')).toMatch(/changed since it was applied/)
-    const ok = plan(files, recorded, { '20260101000001': [{ sha256: hash(old), why: 'comment only' }] })
+    const entry = { sha256: hash(old), fileSha256: now, why: 'comment only' }
+    const ok = plan(files, recorded, { '20260101000001': [entry] })
     expect(ok.problems).toEqual([])
     expect(ok.acceptedEdits).toEqual([{ version: '20260101000001', file: '20260101000001_one.sql', sha256: hash(old), why: 'comment only', requires: null }])
-    // A condition the database must meet travels with the accepted edit (scripts/db-migrate.mjs evaluates it, read only).
-    expect(plan(files, recorded, { '20260101000001': [{ sha256: hash(old), why: 'code added', requires: 'SELECT true' }] }).acceptedEdits[0].requires).toBe('SELECT true')
     expect(ok.pending.map((m) => m.version)).toEqual(['20260101000002'])
+    // A condition the database must meet travels with the accepted edit (scripts/db-migrate.mjs evaluates it, read only).
+    const req = "pg_catalog.to_regprocedure('public.f()') IS NOT NULL"
+    expect(plan(files, recorded, { '20260101000001': [{ ...entry, requires: req }] }).acceptedEdits[0].requires).toBe(req)
+    // N1: the file edited after the review (a later, unreviewed change) is "changed" again, although the recorded text is listed.
+    const edited = [file('20260101000001', 'one', 'BEGIN;\nSELECT 1; -- new comment\nGRANT ALL ON t TO PUBLIC;\nCOMMIT;'), file('20260101000002', 'two')]
+    const refused = plan(edited, recorded, { '20260101000001': [entry] })
+    expect(refused.problems.join('\n')).toMatch(/20260101000001_one\.sql: changed since its accepted edit was reviewed/)
+    expect(refused.pending).toEqual([])
+    expect(refused.acceptedEdits).toEqual([])
+    // An entry without the file pin, or a bare fingerprint string, is not enough.
+    expect(plan(files, recorded, { '20260101000001': [{ sha256: hash(old), why: 'x' } as never] }).problems.join('\n')).toMatch(/changed since its accepted edit was reviewed/)
+    expect(plan(files, recorded, { '20260101000001': [hash(old) as never] }).problems.join('\n')).toMatch(/changed since it was applied/)
     // A listed fingerprint of another version, or of another text, does not count.
-    expect(plan(files, recorded, { '20260101000002': [{ sha256: hash(old), why: '' }] }).problems.join('\n')).toMatch(/changed since it was applied/)
-    expect(plan(files, recorded, { '20260101000001': [{ sha256: hash(split('SELECT 9;')), why: '' }] }).problems.join('\n')).toMatch(/changed since it was applied/)
+    expect(plan(files, recorded, { '20260101000002': [entry] }).problems.join('\n')).toMatch(/changed since it was applied/)
+    expect(plan(files, recorded, { '20260101000001': [{ ...entry, sha256: hash(split('SELECT 9;')) }] }).problems.join('\n')).toMatch(/changed since it was applied/)
     // The fingerprint ignores line endings and is stable.
     expect(hash(['a\r\nb', 'c'])).toBe(hash(['a\nb', 'c']))
     expect(hash(['ab', 'c'])).not.toBe(hash(['a', 'bc']))
   })
 
-  it('R2: the committed list is well formed: known versions of this repository, 64-hex fingerprints, a reason each, none equal to the file now', () => {
-    const list = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'lib', 'migration-accepted-edits.json'), 'utf8')).accepted as Record<string, { file: string; sha256: string; why: string; requires?: string }[]>
+  it('N4: the runner itself refuses a requires condition that is not one read-only expression', () => {
+    const problem = requiresProblem as (t: unknown) => string | null
+    const hash = statementsHash as (s: string[]) => string
+    expect(problem(undefined)).toBeNull()
+    expect(problem("pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.f(uuid, text[])')) LIKE '%x y%' AND pg_catalog.to_regclass('public.t') IS NOT NULL")).toBeNull()
+    for (const bad of [
+      'true); COMMIT; DROP TABLE public.t; SELECT (true',
+      'true; SELECT 1',
+      "pg_catalog.to_regclass(E'a\\x3b') IS NULL",
+      'pg_catalog.to_regclass($$a$$) IS NULL',
+      'true -- comment',
+      'true /* comment */',
+      '"public".x IS NULL',
+      '(SELECT count(*) FROM public.t) > 0',
+      "pg_catalog.pg_read_file('x') IS NULL",
+      "pg_catalog.set_config('role', 'postgres', true) IS NULL",
+      'public.f() IS NULL',
+      'nextval(1) IS NULL',
+      "(pg_catalog.to_regclass('t') IS NULL",
+      "pg_catalog.to_regclass('t')) IS NULL (",
+      "'unterminated",
+      '',
+      42,
+    ]) expect(problem(bad), String(bad)).toBeTruthy()
+    // A listed entry with such a condition is refused by the plan, before anything is sent to the database.
+    const old = split('SELECT 1; -- a')
+    const files = [file('20260101000001', 'one', 'SELECT 1; -- b')]
+    const p = plan(files, [{ version: '20260101000001', statements: old }], {
+      '20260101000001': [{ sha256: hash(old), fileSha256: hash(split('SELECT 1; -- b')), why: 'x', requires: 'true; DROP TABLE t' }],
+    })
+    expect(p.problems.join('\n')).toMatch(/its entry in migration-accepted-edits\.json is refused: requires may not contain ';'/)
+    expect(p.acceptedEdits).toEqual([])
+  })
+
+  it('R2/N1: the committed list pins every entry to the file on disk now, and every condition passes the runner', () => {
+    const list = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'lib', 'migration-accepted-edits.json'), 'utf8')).accepted as Record<string, { file: string; sha256: string; fileSha256: string; why: string; requires?: string }[]>
     const names = readdirSync(MIG)
     expect(Object.keys(list).length).toBeGreaterThanOrEqual(26)
     for (const [v, entries] of Object.entries(list)) {
       const f = names.find((n) => n.startsWith(`${v}_`))
       expect(f, v).toBeTruthy()
+      // A migration listed here cannot be edited without a new review of its entry: this fails in development first.
       const now = (statementsHash as (s: string[]) => string)(split(readFileSync(path.join(MIG, f!), 'utf8')))
       for (const e of entries) {
         expect(e.sha256, v).toMatch(/^[0-9a-f]{64}$/)
+        expect(e.fileSha256, `${v}: fileSha256 must be the file now (edited after its review? review the entry again)`).toBe(now)
         expect(e.why.length, v).toBeGreaterThan(20)
         expect(e.file).toBe(f)
         expect(e.sha256, v).not.toBe(now)
-        // A condition is one read-only boolean expression: no statement separator, no writing keyword.
-        if (e.requires !== undefined) {
-          expect(e.requires, v).not.toMatch(/;/)
-          expect(e.requires, v).not.toMatch(/\b(insert|update|delete|create|alter|drop|grant|revoke|truncate|copy|set|do|call)\b/i)
-        }
+        expect((requiresProblem as (t: unknown) => string | null)(e.requires), v).toBeNull()
       }
     }
   })

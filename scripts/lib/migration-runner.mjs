@@ -128,6 +128,39 @@ export function statementsHash(statements) {
   return h.digest('hex')
 }
 
+// The catalog functions a "requires" condition may call (fix round 2, N4): all read only, schema-qualified.
+const REQUIRES_FUNCTIONS = new Set(['pg_catalog.pg_get_functiondef', 'pg_catalog.pg_get_viewdef', 'pg_catalog.to_regprocedure', 'pg_catalog.to_regproc',
+  'pg_catalog.to_regclass', 'pg_catalog.to_regnamespace', 'pg_catalog.strpos'])
+const REQUIRES_WORDS = new Set(['and', 'or', 'not', 'like', 'is', 'null', 'true', 'false'])
+
+/**
+ * Why a "requires" condition of migration-accepted-edits.json is refused, or null when it is acceptable (or absent). It must be ONE
+ * read-only boolean expression: string literals, the catalog functions above, AND / OR / NOT / LIKE / IS [NOT] NULL / = / <>, and
+ * brackets; no ';', no '\', no '$' (dollar quoting), no comments, no quoted identifiers, nothing else. Enforced by the runner at run
+ * time, before the condition is sent to the database (and the condition then runs in a read-only transaction).
+ */
+export function requiresProblem(text) {
+  if (text === undefined || text === null) return null
+  if (typeof text !== 'string' || !text.trim() || text.length > 4000) return 'requires must be a non-empty text of at most 4000 characters'
+  if (/[;\\$"]|--|\/\*/.test(text)) return "requires may not contain ';', '\\', '$', '\"' or a comment"
+  // String literals out ('' inside one is a quote); an unterminated literal leaves a quote behind and is refused below.
+  const rest = text.replace(/'(?:[^']|'')*'/g, ' ')
+  if (!/^[A-Za-z0-9_.(),=<>\s]*$/.test(rest)) return 'requires may contain only string literals, the listed catalog functions, AND, OR, NOT, LIKE, IS NULL, =, <> and brackets'
+  let depth = 0
+  for (const ch of rest) {
+    if (ch === '(') depth++
+    if (ch === ')' && --depth < 0) return 'requires has unbalanced brackets'
+  }
+  if (depth !== 0) return 'requires has unbalanced brackets'
+  for (const m of rest.matchAll(/([A-Za-z_][A-Za-z0-9_.]*)\s*(\()?/g)) {
+    const word = m[1].toLowerCase()
+    if (m[2]) {
+      if (!REQUIRES_FUNCTIONS.has(word)) return `requires may not call ${m[1]} (allowed: ${[...REQUIRES_FUNCTIONS].join(', ')})`
+    } else if (!REQUIRES_WORDS.has(word)) return `requires may not contain ${m[1]} (only AND, OR, NOT, LIKE, IS, NULL, TRUE, FALSE besides the catalog functions)`
+  }
+  return null
+}
+
 /**
  * Fix round 1 (R1): migrations are applied by the application's owner, the owner of public.organizations (public.db_owner_role());
  * before migration 0001 exists, the database's owner. info: { user, objectOwner (null when there is no public.organizations), owner
@@ -181,12 +214,22 @@ export function planMigrations(files, applied, accepted = {}) {
       // Fix round 1 (R2): a recorded text listed as a reviewed, equivalent earlier version of this file is accepted (and reported).
       const list = Array.isArray(accepted[a.version]) ? accepted[a.version] : []
       const hash = statementsHash(st)
-      const entry = list.find((x) => (typeof x === 'string' ? x : x?.sha256) === hash)
+      // Fix round 2 (N1): an entry pins BOTH texts: the earlier one the database recorded (sha256) and the file it was reviewed against
+      // (fileSha256). A file edited after that review is "changed" again until the entry is reviewed anew.
+      const entry = list.find((x) => x && typeof x === 'object' && x.sha256 === hash)
+      if (entry && entry.fileSha256 !== statementsHash(f.statements)) {
+        problems.push(`${f.file}: changed since its accepted edit was reviewed (the database recorded a listed earlier text, but the file is no longer the text that entry was reviewed against: fileSha256 in migration-accepted-edits.json)`)
+        continue
+      }
+      const reqProblem = entry ? requiresProblem(entry.requires) : null
+      if (reqProblem) {
+        problems.push(`${f.file}: its entry in migration-accepted-edits.json is refused: ${reqProblem}`)
+        continue
+      }
       if (entry) {
         // requires: a reviewed, read-only SQL condition (boolean) that the database must meet, because the earlier text lacks something
         // the file now creates; scripts/db-migrate.mjs evaluates it and refuses when it is not true (fix round 1, schema diff).
-        acceptedEdits.push({ version: a.version, file: f.file, sha256: hash, why: typeof entry === 'string' ? '' : entry.why ?? '',
-          requires: typeof entry === 'string' ? null : entry.requires ?? null })
+        acceptedEdits.push({ version: a.version, file: f.file, sha256: hash, why: entry.why ?? '', requires: entry.requires ?? null })
         continue
       }
       const k = st.findIndex((s, j) => !sameText(s, f.statements[j]))

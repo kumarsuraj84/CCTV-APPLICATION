@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyScript, BOOKKEEPING_SQL, ownerProblem, planMigrations } from './lib/migration-runner.mjs'
+import { applyScript, BOOKKEEPING_SQL, ownerProblem, planMigrations, requiresProblem } from './lib/migration-runner.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const argv = process.argv.slice(2)
@@ -73,8 +73,12 @@ say('info', `${plan.applied} migration(s) applied, level ${plan.level ?? 'none'}
 for (const a of plan.acceptedEdits) {
   say('info', `accepted edit: ${a.file} (the database recorded a reviewed earlier text, sha256 ${a.sha256.slice(0, 12)}...; ${a.why || 'see migration-accepted-edits.json'})`)
   // The earlier text lacks something the file now creates: the database must have it anyway (applied by hand), checked read-only.
+  // Fix round 2 (N4): planMigrations has already refused a condition that is not one read-only expression (requiresProblem); it is
+  // checked again here, and the session is made read-only by its own command before the condition is sent.
   if (a.requires) {
-    const r = psql(['-At'], `BEGIN READ ONLY;\nSELECT coalesce((${a.requires})::boolean, false)::text;\nROLLBACK;\n`)
+    const bad = requiresProblem(a.requires)
+    if (bad) fail(`${a.file}: ${bad}. Nothing was changed.`)
+    const r = psql(['-At', '-c', 'SET default_transaction_read_only = on', '-c', `SELECT coalesce((${a.requires})::boolean, false)::text`])
     const got = r.status === 0 ? r.stdout.trim() : `error: ${(r.stderr || '').trim()}`
     if (got !== 'true') plan.problems.push(`${a.file}: the database recorded a reviewed earlier text but does not have what the file adds since then (the condition in migration-accepted-edits.json is not met: ${got || 'no answer'}); apply that part by hand after a review, or restore from a database that has it`)
   }
