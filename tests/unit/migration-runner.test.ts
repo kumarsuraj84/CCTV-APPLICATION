@@ -279,3 +279,47 @@ describe('scripts/db-migrate.mjs refuses before connecting', () => {
     expect(noDir.out).toMatch(/the migrations folder .*no-such-folder does not exist/)
   })
 })
+
+// Fix round 3 (re-review 2, N6): the DBA's check.sql runs as a superuser, so outside the bodies of its temporary SECURITY DEFINER
+// functions (owned by the application owner) it may reach only pg_catalog and pg_temp objects. This reads the script as text.
+describe('deploy/windows/postgres/check.sql: the superuser part reaches only pg_catalog and pg_temp', () => {
+  const raw = readFileSync(path.join(ROOT, 'deploy', 'windows', 'postgres', 'check.sql'), 'utf8').replace(/\r\n/g, '\n')
+  // Without comments, dollar-quoted bodies (the definer functions' bodies, the final DO) and string literals, in that order (no
+  // literal of the script contains '--'; comments contain apostrophes).
+  const code = raw
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\$\$[\s\S]*?\$\$/g, ' BODY ')
+    .replace(/'(?:[^']|'')*'/g, ' LIT ')
+
+  it('search_path is pg_catalog, pg_temp before the first statement that reads anything, and event triggers are checked before any DDL', () => {
+    const begin = code.indexOf('BEGIN;')
+    const setPath = code.indexOf('SET LOCAL search_path = pg_catalog, pg_temp;')
+    const evt = code.indexOf('pg_catalog.pg_event_trigger')
+    const firstDdl = code.search(/\b(CREATE|ALTER|DROP|GRANT|REVOKE)\b/)
+    expect(begin).toBeGreaterThanOrEqual(0)
+    expect(setPath).toBeGreaterThan(begin)
+    expect(code.slice(begin + 6, setPath).trim()).toBe('')
+    expect(evt).toBeGreaterThan(setPath)
+    expect(firstDdl).toBeGreaterThan(evt)
+  })
+
+  it('every qualified relation or function outside the definer bodies is in pg_catalog or pg_temp; application objects only in the bodies', () => {
+    const bad: string[] = []
+    for (const m of code.matchAll(/\b([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)\s*\(/gi)) {
+      if (!['pg_catalog', 'pg_temp'].includes(m[1].toLowerCase())) bad.push(`function ${m[0]}`)
+    }
+    for (const m of code.matchAll(/\b(?:from|join|into|table|update|view|function|lateral)\s+([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)/gi)) {
+      if (!['pg_catalog', 'pg_temp'].includes(m[1].toLowerCase())) bad.push(`relation ${m[0]}`)
+    }
+    expect(bad).toEqual([])
+    for (const schema of ['vault', 'public', 'supabase_migrations', 'auth', 'extensions']) {
+      expect(code, schema).not.toMatch(new RegExp(`\\b${schema}\\s*\\.`, 'i'))
+    }
+    // The three reads of application objects are inside the definer bodies, and each body's function is given to the owner.
+    for (const body of ['vault._decrypt', 'public.privilege_violations()', 'supabase_migrations.schema_migrations']) expect(raw).toContain(body)
+    for (const fn of ['drishti_vault_read', 'drishti_pv_count', 'drishti_level_read']) {
+      expect(raw).toMatch(new RegExp(`CREATE FUNCTION pg_temp\\.${fn}\\(\\)[^$]*SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS \\$\\$`))
+      expect(raw).toContain(`ALTER FUNCTION pg_temp.${fn}() OWNER TO :"owner";`)
+    }
+  })
+})

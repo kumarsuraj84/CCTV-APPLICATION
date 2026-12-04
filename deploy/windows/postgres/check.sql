@@ -16,12 +16,28 @@
 BEGIN;
 -- Fix round 2 (N2): this script runs as a superuser, so nothing in it may resolve to, or call as the superuser, an object the
 -- application owner can create or replace. Names resolve in pg_catalog and pg_temp only (the owner's schemas are never searched
--- unqualified). The two pieces of application code it runs (the Vault's _decrypt and public.privilege_violations()) are called ONLY
--- from temporary SECURITY DEFINER functions owned by the application owner, so they run with the owner's rights: inside a SECURITY
+-- unqualified). RULE (fix round 3, tested by tests/unit/migration-runner.test.ts): outside the bodies of the temporary functions below,
+-- this script references only pg_catalog.* and pg_temp.* relations and functions (and object names inside string literals). The three
+-- reads of application objects (the Vault's _decrypt, public.privilege_violations() and supabase_migrations.schema_migrations) are
+-- made ONLY from temporary SECURITY DEFINER functions owned by the application owner, so they run with the owner's rights: inside a SECURITY
 -- DEFINER function PostgreSQL refuses SET ROLE / SET SESSION AUTHORIZATION, so the code cannot return to the superuser (a plain SET
 -- LOCAL ROLE would not do: a superuser session may RESET ROLE from any code it runs). Before each call the objects' owners and
 -- attributes are checked; when they are not as installed, the check is a FAIL line and nothing is called.
 SET LOCAL search_path = pg_catalog, pg_temp;
+
+-- Fix round 3: an event trigger fires on this script's DDL (CREATE TEMP ..., ALTER FUNCTION) with the superuser's rights. Before the
+-- first DDL statement, the script stops when an enabled event trigger runs a function that is not owned by a superuser.
+SELECT coalesce(pg_catalog.string_agg(e.evtname || ' (function ' || p.oid::pg_catalog.regprocedure::text || ', owner ' || pg_catalog.pg_get_userbyid(p.proowner) || ')', ', '), '')
+         AS unsafe_event_triggers
+FROM pg_catalog.pg_event_trigger e JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid JOIN pg_catalog.pg_roles o ON o.oid = p.proowner
+WHERE e.evtenabled <> 'D' AND NOT o.rolsuper \gset
+SELECT :'unsafe_event_triggers' <> '' AS has_unsafe_event_triggers \gset
+\if :has_unsafe_event_triggers
+\echo ' 1 | FAIL   | no enabled event trigger runs a function that a non-superuser owns | ' :unsafe_event_triggers
+\echo 'RESULT: NOT READY (stopped before any other check: this script would fire those event triggers as the superuser)'
+ROLLBACK;
+DO $$ BEGIN RAISE EXCEPTION 'check.sql: an enabled event trigger runs a function owned by a non-superuser'; END $$;
+\endif
 
 -- Fix round 1 (R7): the Vault is read one secret at a time, so a secret that does not decrypt (the wrong key file after a restore) or
 -- a missing vault schema becomes a FAIL line in the table below instead of an error that stops the script. Only counts and the first
@@ -61,8 +77,33 @@ BEGIN
 END
 $$;
 ALTER FUNCTION pg_temp.drishti_vault_read() OWNER TO :"owner";
+-- Fix round 3 (N6): the migration level, read with the owner's rights (the owner made the schema and the table, bootstrap-owner.sql).
+CREATE TEMP TABLE drishti_level (level text, applied bigint, note text);
+CREATE FUNCTION pg_temp.drishti_level_read() RETURNS TABLE (level text, applied bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT coalesce(max(m.version)::text, ''none''), count(*) FROM supabase_migrations.schema_migrations m';
+END
+$$;
 ALTER FUNCTION pg_temp.drishti_pv_count() OWNER TO :"owner";
-REVOKE ALL ON FUNCTION pg_temp.drishti_vault_read(), pg_temp.drishti_pv_count() FROM PUBLIC;
+ALTER FUNCTION pg_temp.drishti_level_read() OWNER TO :"owner";
+REVOKE ALL ON FUNCTION pg_temp.drishti_vault_read(), pg_temp.drishti_pv_count(), pg_temp.drishti_level_read() FROM PUBLIC;
+
+-- supabase_migrations.schema_migrations as bootstrap-owner.sql makes it: an ordinary table (not a view) of the application owner, in a
+-- schema of the owner, with no rule and no trigger. Otherwise check 50 is a FAIL line and it is not read at all.
+SELECT pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL AS level_exists,
+       coalesce((SELECT c.relkind = 'r' AND pg_catalog.pg_get_userbyid(c.relowner) = :'owner' AND pg_catalog.pg_get_userbyid(n.nspowner) = :'owner'
+                        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class = c.oid)
+                        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger g WHERE g.tgrelid = c.oid)
+                 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'supabase_migrations' AND c.relname = 'schema_migrations'), false) AS level_as_installed \gset
+\if :level_as_installed
+INSERT INTO drishti_level SELECT l.level, l.applied, NULL FROM pg_temp.drishti_level_read() l;
+\elif :level_exists
+INSERT INTO drishti_level VALUES (NULL, NULL, 'not read: supabase_migrations.schema_migrations is not an ordinary table of ' || :'owner' || ' in a schema of ' || :'owner' || ' without rules and triggers (a view, another owner, a rule or a trigger)');
+\else
+INSERT INTO drishti_level VALUES (NULL, NULL, 'missing (bootstrap-owner.sql)');
+\endif
 
 -- The Vault as installed: the schema, vault.secrets (a table) and vault._decrypt (SECURITY DEFINER with search_path '') belong to the
 -- key holder, and the application owner cannot create objects in the schema.
@@ -172,7 +213,7 @@ SELECT * FROM (
          (SELECT pg_catalog.string_agg(e.extname || ' ' || e.extversion || ' in ' || n.nspname, ', ' ORDER BY e.extname)
           FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace)
   UNION ALL
-  SELECT 13, 'no supabase_vault extension next to the replacement',
+  SELECT 39, 'no supabase_vault extension next to the replacement',
          CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'supabase_vault') THEN 'FAIL' ELSE 'ok' END, NULL
   -- 2. The application owner and its database.
   UNION ALL
@@ -281,9 +322,10 @@ SELECT * FROM (
           AND pg_catalog.has_schema_privilege(r.oid, vn.oid, 'USAGE'))
   -- 5. The application (after the migrations).
   UNION ALL
-  SELECT 50, 'migrations applied (supabase_migrations.schema_migrations)',
-         CASE WHEN pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NULL THEN 'FAIL' ELSE 'ok' END,
-         CASE WHEN pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NULL THEN 'missing (bootstrap-owner.sql)' END
+  SELECT 50, 'migrations applied (supabase_migrations.schema_migrations, an ordinary table of the owner, read with the owner''s rights)',
+         CASE WHEN l.level IS NOT NULL THEN 'ok' ELSE 'FAIL' END,
+         CASE WHEN l.level IS NOT NULL THEN pg_catalog.format('level %s, %s applied', l.level, l.applied) ELSE l.note END
+  FROM pg_temp.drishti_level l
 ) c;
 
 SELECT n AS "#", result, check_name AS "check", coalesce(detail, '') AS detail FROM pg_temp.drishti_check ORDER BY n, check_name;
@@ -291,13 +333,9 @@ SELECT n AS "#", result, check_name AS "check", coalesce(detail, '') AS detail F
 -- The level and the application's own privilege check, when the migrations are there. privilege_violations() belongs to the
 -- application owner (who may replace it): it is called only through pg_temp.drishti_pv_count(), with the owner's rights (fix round 2,
 -- N2), and only when the application owner owns it.
-SELECT pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL AS has_level,
-       coalesce((SELECT pg_catalog.pg_get_userbyid(p.proowner) = :'owner' FROM pg_catalog.pg_proc p
+SELECT coalesce((SELECT pg_catalog.pg_get_userbyid(p.proowner) = :'owner' FROM pg_catalog.pg_proc p
                  WHERE p.oid = pg_catalog.to_regprocedure('public.privilege_violations()')), false) AS has_pv,
        pg_catalog.to_regprocedure('public.privilege_violations()') IS NOT NULL AS pv_exists \gset
-\if :has_level
-SELECT coalesce(max(version), 'none') AS "migration level", count(*) AS "applied" FROM supabase_migrations.schema_migrations;
-\endif
 \if :has_pv
 SELECT pg_temp.drishti_pv_count() AS pv_rows \gset
 \echo 'privilege_violations() (run with the owner''s rights):' :pv_rows 'row(s)'
