@@ -89,6 +89,12 @@ $isSuperuserRun = [bool]($config.Database.ContainsKey('Superuser') -and $config.
 $db = $config.Database
 $migrationMode = if ($config.ContainsKey('MigrationMode')) { [string]$config.MigrationMode } else { '' }
 $isRunner = $migrationMode -eq 'Runner'
+# DW-2 fix round 2 (re-review 2, RR2-N4): on a plain PostgreSQL server (Direct mode, MigrationMode Runner) check.sql, vault.sql,
+# auth-ownership.sql and backup-login.sql must run on the restored copy, and they are superuser steps: without a superuser login the
+# restore is refused before anything is read, decrypted, created or changed (also in a dry run). Container mode is unchanged.
+if ($db.Mode -eq 'Direct' -and $isRunner -and -not $isSuperuserRun) {
+  throw "Refused before anything was changed: a restore on a plain PostgreSQL server (MigrationMode Runner) needs a superuser login (Database.RestoreUser and RestorePasswordEnv, or -DbUser / -DbPasswordEnv): check.sql, vault.sql, auth-ownership.sql and backup-login.sql must run on the restored copy before it is used (backup-restore.md)."
+}
 $checkSql = Join-Path $PSScriptRoot 'postgres\check.sql'
 $vaultSql = Join-Path $PSScriptRoot 'postgres\vault.sql'
 $backupLoginSql = Join-Path $PSScriptRoot 'postgres\backup-login.sql'
@@ -203,7 +209,7 @@ if ($dry) {
     Write-DrishtiStep -Kind plan -Message "would then run the release's migration runner on the restored copy $work, BEFORE any swap$(if ($ApplyMigrations) { ' (applying the missing migrations)' } else { ' (its plan only; -ApplyMigrations applies)' }): $($rc.Shown)"
     if ($isSuperuserRun) {
       Write-DrishtiStep -Kind plan -Message "would then run, on the restored copy $work, BEFORE any swap, as the superuser $($db.User) with event triggers off (PGOPTIONS, PostgreSQL 17+): $vaultSql (-v owner=$runnerOwner -v key_path=<the path in the installed vault._key()>), then $authOwnershipSql (-v owner=${runnerOwner}: Supabase Auth's objects to drishti_auth_owner), then $backupLoginSql (-v owner=$runnerOwner -v backup=$backupLogin; only at migration level $($script:DrishtiBackupLoginLevel) or later)$(if (-not $SkipCheckSql) { ", then $checkSql (-v owner=$runnerOwner -v backup=$backupLogin; exit code 3 = a check failed)" })"
-    } else { Write-DrishtiStep -Kind plan -Message "would NOT run vault.sql, auth-ownership.sql, backup-login.sql or check.sql:this restore does not run as a superuser (Database.RestoreUser / RestorePasswordEnv)" }
+    }
   }
   if ($isLive) { Write-DrishtiStep -Kind plan -Message "only when every check passed: swap $TargetDatabase -> $kept (kept), $work -> $TargetDatabase (services stopped); otherwise $work is dropped and $TargetDatabase is not changed" }
   if ($DropAfterVerify) { Write-DrishtiStep -Kind plan -Message "would drop $TargetDatabase afterwards" }
@@ -322,12 +328,7 @@ WHERE d.datname = '$TargetDatabase';
     # event triggers off: vault.sql (the Vault functions of THIS release's version, the key path of the installed vault._key()), then
     # auth-ownership.sql (security fix round 3: Supabase Auth's objects to drishti_auth_owner), then backup-login.sql (only at
     # migration level 0071 or later: it refuses below), then check.sql with -v owner and -v backup.
-    $vaultResult = 'not run'
-    $backupLoginResult = 'not run'
-    $authOwnershipResult = 'not run'
-    if ($ok -and -not $isSuperuserRun) {
-      Write-DrishtiStep -Kind warn -Message "this restore does not run as a superuser (Database.RestoreUser / RestorePasswordEnv): vault.sql, auth-ownership.sql, backup-login.sql and check.sql were not run on $work (postgres/README.md)"
-    }
+    # (The three results were set to 'not run' before this branch.) RR2-N4: a Runner restore without a superuser login is refused at the start, so this always runs as the superuser.
     if ($ok -and $isSuperuserRun) {
       $keyPath = if ($db.ContainsKey('VaultKeyPath') -and $db.VaultKeyPath) { [string]$db.VaultKeyPath } else { $null }
       if (-not $keyPath) { try { $keyPath = Get-DrishtiVaultKeyPath -Config $config -Database $live } catch { $keyPath = $null } }

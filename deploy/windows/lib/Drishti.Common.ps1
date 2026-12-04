@@ -575,11 +575,16 @@ function Invoke-DrishtiOwnerPsqlFile {
   address is not the runtime login's.
 #>
 function Get-DrishtiAuthMigrateSettings {
-  param([Parameter(Mandatory)][string]$AuthEnvText, [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$Password)
+  param([Parameter(Mandatory)][string]$AuthEnvText, [Parameter(Mandatory)][string]$User, [Parameter(Mandatory)][string]$Password, [string]$RequireCaFile)
   $settings = ConvertFrom-DrishtiEnvText -Text $AuthEnvText
   $url = if ($settings.Contains('GOTRUE_DB_DATABASE_URL')) { [string]$settings['GOTRUE_DB_DATABASE_URL'] } else { '' }
   if ($url -notmatch '^postgres(?:ql)?://drishti_auth:[^@/]*@(.+)$') { throw 'auth.env: GOTRUE_DB_DATABASE_URL must be the address of the runtime login drishti_auth (postgres://drishti_auth:...@host:port/db): nothing was run.' }
   $rest = $Matches[1]
+  # RR2-N2: the migrator's connection is this address with its login swapped: TLS with the certificate checked, or nothing is run.
+  if ($RequireCaFile) {
+    $why = Get-DrishtiDbUriTlsProblem -Name 'auth.env GOTRUE_DB_DATABASE_URL' -Uri "postgres://x@$rest" -CaFile $RequireCaFile
+    if ($why) { throw "${why}: the migrator's password would go over a connection that does not check the server's certificate. Run node scripts\gen-secrets.mjs --set-db-ca-file <Database.CaFile> --config-dir <ConfigDir> first (install-citykart.md section 5a). Nothing was run." }
+  }
   if ($User -notmatch '^[a-z_][a-z0-9_]*$') { throw "Not a plain login name: '$User'." }
   $out = [ordered]@{}
   foreach ($k in @($settings.Keys)) { if ($k -notlike 'GOTRUE_INDEX_WORKER*') { $out[$k] = $settings[$k] } }
@@ -623,7 +628,11 @@ function Invoke-DrishtiAuthMigrate {
     if (-not [Environment]::GetEnvironmentVariable([string]$db.RestorePasswordEnv)) { throw "The variable $($db.RestorePasswordEnv) (the superuser's password) is not set: auth-ownership.sql could not run after auth migrate. Nothing was run." }
     $su = New-DrishtiSuperuserConfig -Config $Config -User ([string]$db.RestoreUser) -PasswordEnv ([string]$db.RestorePasswordEnv) -Probe
   }
-  $settings = Get-DrishtiAuthMigrateSettings -AuthEnvText ([IO.File]::ReadAllText($envFile)) -User $migrator -Password $pw
+  $needCa = ''
+  if (Test-DrishtiDataServiceTlsNeeded -Config $Config) {
+    $needCa = if ($db.ContainsKey('CaFile') -and $db.CaFile) { [string]$db.CaFile } else { throw "Database.CaFile is not set: the migrator's connection to $($db.Host) must check the server's certificate (verify-full). Nothing was run." }
+  }
+  $settings = Get-DrishtiAuthMigrateSettings -AuthEnvText ([IO.File]::ReadAllText($envFile)) -User $migrator -Password $pw -RequireCaFile $needCa
   if ($migrator -notmatch '^[a-z_][a-z0-9_]{0,62}$') { throw "Database.AuthMigratorUser '$migrator' is not a plain role name. Nothing was run." }
   # Security re-review 3 / fix round 4: the migration login is NOLOGIN except while auth migrate runs (bootstrap.sql A2d). Order:
   # ALTER ROLE ... LOGIN, the migrate, ALTER ROLE ... NOLOGIN ALWAYS (try/finally, also when the migrate fails or throws), then
@@ -743,6 +752,105 @@ function Get-DrishtiTlsOnlyConfig {
 function Test-DrishtiLoopbackHost {
   param([string]$Name)
   return @('127.0.0.1', 'localhost', '::1', '[::1]') -contains ([string]$Name).ToLowerInvariant()
+}
+
+<#
+  DW-2 fix round 2 (re-review 2, RR2-N1): a service's start type as sc.exe config writes it (start= ...), from Win32_Service's StartMode
+  and DelayedAutoStart. update.ps1 records it before it sets the service to disabled for its window, and puts it back.
+#>
+function ConvertTo-DrishtiScStartType {
+  param([Parameter(Mandatory)][string]$StartMode, [bool]$Delayed = $false)
+  switch ($StartMode) {
+    'Auto' { if ($Delayed) { return 'delayed-auto' } else { return 'auto' } }
+    'Manual' { return 'demand' }
+    'Disabled' { return 'disabled' }
+    'Boot' { return 'boot' }
+    'System' { return 'system' }
+    default { throw "Unknown start mode '$StartMode'." }
+  }
+}
+
+<# RR2-N1: the start type of an installed service (sc.exe's word), or $null when it is not installed. Read only. #>
+function Get-DrishtiServiceStartType {
+  param([Parameter(Mandatory)][string]$Name)
+  if ($Name -notmatch '^[A-Za-z0-9_]+$') { throw "Not a service name: '$Name'." }
+  $s = Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue
+  if (-not $s) { return $null }
+  $delayed = $false
+  if ($s.PSObject.Properties['DelayedAutoStart']) { $delayed = [bool]$s.DelayedAutoStart }
+  return ConvertTo-DrishtiScStartType -StartMode ([string]$s.StartMode) -Delayed $delayed
+}
+
+<#
+  RR2-N1: the start type update.ps1 puts back. A service found disabled already (an earlier update that could not roll back) has no
+  start type of its own to go back to: drishti-services.ps1 -Action Install gives every Drishti service delayed-auto, so that one.
+#>
+function Get-DrishtiStartTypeToRestore {
+  param([AllowNull()][string]$Recorded)
+  if (-not $Recorded -or $Recorded -eq 'disabled') { return 'delayed-auto' }
+  return $Recorded
+}
+
+<#
+  DW-2 fix round 2 (re-review 2, RR2-N2): the TLS settings in a data-service database address (PGRST_DB_URI, GOTRUE_DB_DATABASE_URL,
+  the migrator's address built from it). PostgREST (libpq) and Supabase Auth (pgx) default to sslmode=prefer: no certificate or name
+  check, or no TLS at all. Returns $null when the address has sslmode=verify-full and an sslrootcert naming $CaFile, else the problem.
+  The message names the setting, never the address (it holds a password).
+#>
+function Get-DrishtiDbUriTlsProblem {
+  param([Parameter(Mandatory)][string]$Name, [AllowEmptyString()][string]$Uri, [Parameter(Mandatory)][string]$CaFile)
+  if (-not $Uri) { return "$Name is not set" }
+  if ($Uri -notmatch '^postgres(?:ql)?://[^?#]*(?:\?([^#]*))?$') { return "$Name is not a postgres:// address" }
+  $query = if ($Matches.Count -gt 1 -and $Matches[1]) { [string]$Matches[1] } else { '' }
+  $p = @{}
+  foreach ($kv in @($query -split '&' | Where-Object { $_ })) {
+    if ($kv -notmatch '^([^=]+)=(.*)$') { continue }
+    $k = [uri]::UnescapeDataString($Matches[1]); $v = [uri]::UnescapeDataString($Matches[2])
+    if ($p.ContainsKey($k)) { return "$Name sets $k twice" }
+    $p[$k] = $v
+  }
+  if (-not $p.ContainsKey('sslmode')) { return "$Name has no sslmode (PostgREST and Supabase Auth then use prefer: no certificate check)" }
+  if ($p['sslmode'] -ne 'verify-full') { return "$Name has sslmode=$($p['sslmode']), not verify-full" }
+  if (-not $p.ContainsKey('sslrootcert') -or -not $p['sslrootcert']) { return "$Name has no sslrootcert (the CA file Database.CaFile)" }
+  try {
+    $a = [IO.Path]::GetFullPath(([string]$p['sslrootcert']).Replace('/', '\'))
+    $b = [IO.Path]::GetFullPath($CaFile.Replace('/', '\'))
+  } catch { return "$Name has an sslrootcert that is not a file path" }
+  if (-not [string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase)) { return "$Name has sslrootcert=$($p['sslrootcert']), not Database.CaFile ($CaFile)" }
+  return $null
+}
+
+<# RR2-N2: the data services' addresses must be checked when the database server is not this machine's loopback address (Direct mode). #>
+function Test-DrishtiDataServiceTlsNeeded {
+  param([Parameter(Mandatory)]$Config)
+  $db = $Config.Database
+  return ($db.Mode -eq 'Direct' -and -not (Test-DrishtiLoopbackHost -Name ([string]$db.Host)))
+}
+
+<#
+  RR2-N2: Audit and the update preflight: the database addresses in postgrest.env (PGRST_DB_URI) and auth.env (GOTRUE_DB_DATABASE_URL)
+  must use sslmode=verify-full with sslrootcert = Database.CaFile when the server is not on loopback. An install made before the
+  security round keeps addresses without them: `node scripts\gen-secrets.mjs --set-db-ca-file <CaFile> --config-dir <ConfigDir>` rewrites
+  both. A file that does not exist is left to the other checks. Returns the problems (no secret in them).
+#>
+function Get-DrishtiDataServiceTlsProblems {
+  param([Parameter(Mandatory)]$Config)
+  if (-not (Test-DrishtiDataServiceTlsNeeded -Config $Config)) { return @() }
+  $db = $Config.Database
+  $ca = if ($db.ContainsKey('CaFile') -and $db.CaFile) { [string]$db.CaFile } else { '' }
+  $fix = "node scripts\gen-secrets.mjs --set-db-ca-file <Database.CaFile> --config-dir $($Config.ConfigDir) (install-citykart.md section 5a)"
+  if (-not $ca) { return @("Database.CaFile is not set: the data services' connections to the database server $($db.Host) cannot be checked for TLS (verify-full); set it, then $fix") }
+  $out = @()
+  foreach ($f in @(@{ File = 'postgrest.env'; Key = 'PGRST_DB_URI' }, @{ File = 'auth.env'; Key = 'GOTRUE_DB_DATABASE_URL' })) {
+    $path = Join-Path $Config.ConfigDir $f.File
+    if (-not (Test-Path -LiteralPath $path)) { continue }
+    try { $s = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($path)) }
+    catch { $out += "$path could not be read to check its database address for TLS (run elevated)"; continue }
+    $uri = if ($s.Contains($f.Key)) { [string]$s[$f.Key] } else { '' }
+    $why = Get-DrishtiDbUriTlsProblem -Name "$($f.File) $($f.Key)" -Uri $uri -CaFile $ca
+    if ($why) { $out += "${why}: the connection of $($f.File -replace '\.env$', '') to $($db.Host) would not check the server's certificate; run $fix" }
+  }
+  return $out
 }
 
 # DW-2 security round: the migration level from which deploy/windows/postgres/backup-login.sql runs (it refuses before), and the Vault

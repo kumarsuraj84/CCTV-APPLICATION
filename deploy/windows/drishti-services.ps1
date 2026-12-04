@@ -342,6 +342,8 @@ switch ($Action) {
   }
   'Audit' {
     $problems = @(Get-DrishtiAuditProblems)
+    # DW-2 fix round 2 (RR2-N2): the data services' database addresses use TLS with the certificate checked (a remote server).
+    $problems += @(Get-DrishtiDataServiceTlsProblems -Config $config)
     if ($problems.Count -eq 0) { Write-DrishtiStep -Kind ok -Message 'access rules: ok (owners SYSTEM or the Administrators; only they and each service on its own log folder may write; secrets readable only by their own service)' }
     else {
       foreach ($p in $problems) { Write-DrishtiStep -Kind fail -Message $p }
