@@ -1,0 +1,120 @@
+# CityKart Drishti: the site blocks for an EXISTING Caddy (DW-2). DRAFT: not yet run on CityKart's app server (10.0.1.98).
+# This file is IMPORTED by the Caddyfile that already serves the other applications on 80/443; nothing in that file changes
+# except one line at its end (install-citykart.md step A7):
+#
+#   import D:\Citykart_Applications\Citykart_Drishti_Caddy\drishti.caddy
+#
+# This file, the certificates and the access logs live OUTSIDE the Drishti installation (whose folders are locked to the Drishti
+# services; the existing Caddy runs under its own account): D:\Citykart_Applications\Citykart_Drishti_Caddy\ (Administrators full
+# control; the existing Caddy's account: read this file and certs\, modify logs\; nobody else).
+# It holds site blocks only (no global options block: those belong to the existing Caddyfile, and Caddy allows one, at its top).
+# Before it is used: replace drishti.citykart.example with the host name the owner chooses (a DNS name for 10.0.1.98, OWNER INPUT)
+# and the two certificate paths with the files the company CA issues for it. Check with `caddy validate --config <their Caddyfile>`
+# BEFORE `caddy reload` (or the restart their service uses); a failing validate changes nothing that runs.
+#
+#   https://<host>/            -> the web app       (Next.js, 127.0.0.1:3212, loopback only)
+#   https://<host>/g/*         -> the video gateway (127.0.0.1:3412): wss://<host>/g/ws
+#   https://<host>/auth/v1/*   -> 404, and /rest/v1/* -> 404: the sign-in service and the data API are NOT public (runbook-tls.md
+#                                 section 3, review I-5): only the app's server code calls them, through the API site below.
+#   http://127.0.0.1:3220      -> the API site, LOOPBACK ONLY, standing in for Supabase's Kong:
+#                                 /auth/v1/* -> Supabase Auth (127.0.0.1:3222), /rest/v1/* -> PostgREST (127.0.0.1:3221), prefix removed.
+#
+# The app then uses (scripts/gen-secrets.mjs --production --data-services writes these):
+#   SUPABASE_URL=http://127.0.0.1:3220 and NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:3220 (server side only: no browser code calls
+#   Supabase; lib/web/tls.ts accepts this loopback address), NEXT_PUBLIC_APP_URL=https://<host>, GATEWAY_ALLOWED_ORIGINS=https://<host>,
+#   NEXT_PUBLIC_STREAM_GATEWAY_URL=/, TRUSTED_PROXY_HOPS=1.
+#
+# Kong's headers: a Supabase stack's Kong checks the `apikey` header (key-auth) and passes Authorization on; PostgREST and Auth then
+# authorise by the JWT in Authorization alone (PostgREST switches to the JWT's role; Auth's admin routes need a service_role JWT). The
+# API site below does NOT check apikey, deliberately: (1) it adds no protection the JWT does not already give (every key, anon
+# included, is a JWT signed with the same secret, and the anon role reaches only what the grants allow it); (2) checking it would put
+# the anon, service and six per-service keys into the other team's Caddy configuration; (3) the site listens on 127.0.0.1 only, so only
+# programs on 10.0.1.98 reach it. Residual risk (install-citykart.md section 9): a local user or program on the app server can call
+# Auth's public routes (sign-in with a password, with its own rate limits) as anyone on the network could through Kong.
+# Caddy's reverse_proxy passes every request header on (Authorization, apikey) and sets X-Forwarded-For / -Proto / -Host itself.
+
+# Plain http on the Drishti name only sends people to https (the other applications' names are not touched).
+http://drishti.citykart.example {
+	redir https://{host}{uri} permanent
+}
+
+drishti.citykart.example {
+	# The certificate and key issued by the company CA (PEM): readable by the account that runs the existing Caddy only.
+	tls D:\Citykart_Applications\Citykart_Drishti_Caddy\certs\drishti.crt D:\Citykart_Applications\Citykart_Drishti_Caddy\certs\drishti.key
+
+	encode zstd gzip
+	# The app sets its own security headers (CSP with a nonce, HSTS, X-Frame-Options, nosniff); Caddy only removes the server's name.
+	header -Server
+
+	# Not public: the sign-in service and the data API (see above).
+	handle /auth/v1/* {
+		respond 404
+	}
+	handle /rest/v1/* {
+		respond 404
+	}
+
+	# The video gateway: the WebSocket upgrade, path kept (/g/ws). /g/health answers on this computer directly only.
+	handle /g/* {
+		reverse_proxy 127.0.0.1:3412 {
+			flush_interval -1
+		}
+	}
+
+	# Everything else: the web app (X-Forwarded-For set by Caddy; TRUSTED_PROXY_HOPS=1 tells the app to believe one hop).
+	handle {
+		reverse_proxy 127.0.0.1:3212
+	}
+
+	log {
+		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-access.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		# Video tokens travel in the socket address: never write query strings, cookies or Authorization to the log. Run
+		# `caddy validate` with the Caddy version installed there (older versions need the `fields` block as written here).
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+}
+
+# The API site: loopback only, plain http (it never leaves the computer). Only the app's server code (web app, worker, gateway) calls it.
+http://127.0.0.1:3220 {
+	bind 127.0.0.1
+
+	handle_path /auth/v1/* {
+		reverse_proxy 127.0.0.1:3222
+	}
+	handle_path /rest/v1/* {
+		reverse_proxy 127.0.0.1:3221
+	}
+	handle {
+		respond 404
+	}
+
+	log {
+		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-api.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Apikey delete
+			}
+		}
+	}
+}
