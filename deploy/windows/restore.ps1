@@ -297,6 +297,11 @@ WHERE d.datname = '$TargetDatabase';
     } else { Write-DrishtiStep -Kind warn -Message "no -SourcePath: the migration runner was not run on $work ($(Get-DrishtiPendingAdvice))" }
     if ($ok -and -not $SkipCheckSql) {
       $psi = New-DrishtiPgStartInfo -Config $config -Tool psql -Arguments "-X -q -d $work -v owner=$runnerOwner -f `"$checkSql`""
+      # Security review 1 (SEC-4): check.sql runs as the superuser and stops on PostgreSQL 17+ unless event triggers are off for its
+      # session (postgres/README.md); the setting exists from 17 on only, so it is set for this child alone and only there.
+      $verLines = Invoke-DrishtiSql -Config $config -Database $work -Sql 'SHOW server_version_num;'
+      $verNum = [int]("$(@($verLines) | ForEach-Object { $_ } | Where-Object { "$_".Trim() } | Select-Object -First 1)".Trim())
+      if ($verNum -ge 170000) { $psi.EnvironmentVariables['PGOPTIONS'] = '-c event_triggers=off' }
       $psi.RedirectStandardOutput = $true
       $psi.RedirectStandardError = $true
       $p = [System.Diagnostics.Process]::Start($psi)
