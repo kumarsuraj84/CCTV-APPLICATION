@@ -48,6 +48,21 @@ SELECT 'CREATE ROLE drishti_vault_keyholder NOLOGIN NOINHERIT NOCREATEROLE NOCRE
 -- WITH INHERIT TRUE: the role itself is NOINHERIT, and a NOINHERIT member does not use a membership's rights unless the grant says so.
 GRANT pg_read_server_files TO drishti_vault_keyholder WITH INHERIT TRUE;
 
+-- A2b. The backup reader role (security re-review 1, R1-N3): made HERE, by the superuser, before the application owner exists or can
+-- log in, so the owner can never create it first and keep ADMIN on it. backup-login.sql (after the migrations) gives it its SELECT
+-- grants and its only member, the backup login, and refuses a reader that a non-superuser created or administers.
+SELECT 'CREATE ROLE drishti_backup_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
+ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') \gexec
+-- A role made by a non-superuser with CREATEROLE carries its creator's ADMIN membership (PostgreSQL 16+); so does any ADMIN grant.
+SELECT coalesce(pg_catalog.string_agg(u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_reader_admins
+FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
+WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') AND (m.admin_option AND NOT u.rolsuper) \gset
+SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken \gset
+\if :drishti_reader_taken
+\echo 'Refused: the role drishti_backup_reader exists and a non-superuser administers it (it made it, or was given ADMIN):' :drishti_reader_admins
+DO $$ BEGIN RAISE EXCEPTION 'drishti_backup_reader is administered by a non-superuser: drop it (DROP OWNED, DROP ROLE) and run this file again'; END $$;
+\endif
+
 \connect :db
 \set ON_ERROR_STOP on
 -- The new connection gets PGOPTIONS again; checked once more (an event trigger is per database).

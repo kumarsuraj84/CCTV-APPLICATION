@@ -11,7 +11,7 @@
 --     tables and sequences of the schemas public, auth and supabase_migrations, and on the table vault.secrets (ciphertext only; the
 --     Vault root key is a FILE on this server, never in a dump; not the view vault.decrypted_secrets), plus default privileges for the
 --     tables made later. The login itself has BYPASSRLS (an attribute is not inherited), so row-level security does not hide rows.
---     The application's privilege_violations() allows drishti_backup_reader SELECT and nothing else (migration 20261021000069).
+--     The application's privilege_violations() allows drishti_backup_reader SELECT and nothing else (migrations 20261021000069 and 0071: it also reports any member but the backup login).
 --   - nothing server-wide: NOT pg_read_all_data (that reads pg_catalog.pg_authid, i.e. every role's password verifier, the DBA's
 --     included); a dump of one database never needs pg_authid;
 --   - no write at all. It no longer records "Last backup" in public.housekeeping_runs: that table belongs to the application owner,
@@ -38,16 +38,27 @@ SELECT (pg_catalog.current_setting('server_version_num')::integer >= 170000
 DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session: set PGOPTIONS=-c event_triggers=off (README.md)'; END $$;
 \endif
 
--- Only at migration level 20261021000069 or later: before it, privilege_violations() (and so the self-test of every later migration)
+-- Only at migration level 20261021000071 or later: before it, privilege_violations() (and so the self-test of every later migration)
 -- reports the reader's SELECT grants. Read from the catalog only (the migration table is the owner's).
-SELECT coalesce((SELECT pg_catalog.strpos(p.prosrc, 'drishti_backup_reader') > 0 FROM pg_catalog.pg_proc p
+SELECT coalesce((SELECT pg_catalog.strpos(p.prosrc, 'only the backup login may be') > 0 FROM pg_catalog.pg_proc p
                  WHERE p.oid = pg_catalog.to_regprocedure('public.privilege_violations()')), false) AS drishti_level_ok \gset
 \if :drishti_level_ok
 \else
-DO $$ BEGIN RAISE EXCEPTION 'backup-login.sql: apply the migrations first (level 20261021000069 or later: README.md step 5)'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'backup-login.sql: apply the migrations first (level 20261021000071 or later: README.md step 5)'; END $$;
 \endif
 
--- The reader role (server-wide name, like drishti_vault_keyholder) and the login.
+-- The reader role (server-wide name, like drishti_vault_keyholder; bootstrap.sql A2b makes it) and the login. Security re-review 1,
+-- R1-N3: a reader that a non-superuser created (PostgreSQL 16+ gives the creator ADMIN) or administers is refused before anything
+-- changes: whoever administers it could add members to it once it holds the SELECT grants.
+SELECT coalesce(pg_catalog.string_agg(u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_reader_admins
+FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
+WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') AND m.admin_option AND NOT u.rolsuper \gset
+SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken \gset
+\if :drishti_reader_taken
+\echo 'Refused: the role drishti_backup_reader is administered by a non-superuser (it made the role, or was given ADMIN):' :drishti_reader_admins
+\echo 'It was not made by bootstrap.sql. Look at who made it; then, as a superuser: REASSIGN/DROP OWNED BY drishti_backup_reader; DROP ROLE drishti_backup_reader; and run this file again.'
+DO $$ BEGIN RAISE EXCEPTION 'backup-login.sql: drishti_backup_reader is administered by a non-superuser (see above); nothing was changed'; END $$;
+\endif
 SELECT 'CREATE ROLE drishti_backup_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
 WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') \gexec
 ALTER ROLE drishti_backup_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
