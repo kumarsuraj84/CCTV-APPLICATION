@@ -77,8 +77,8 @@ $$;
 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261021000067';
 NOTIFY pgrst, 'reload schema';
 
-if :{?drishti_dry_run}
+\if :{?drishti_dry_run}
 ROLLBACK;
-else
+\else
 COMMIT;
-endif
+\endif
