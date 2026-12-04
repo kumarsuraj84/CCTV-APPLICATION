@@ -339,7 +339,7 @@ checks 19 and 38 with the reason and ends `NOT READY` (exit code 3) instead of s
   AND `fileSha256` (the file text it was reviewed against). The runner accepts the record only when both match; a file edited after
   its review is refused ("changed since its accepted edit was reviewed"). A unit test pins every entry to the file on disk, so an edit
   of a listed migration fails in development until its entry is reviewed again.
-- **N2, check.sql runs no owner code with superuser rights.** Names resolve in `pg_catalog` and `pg_temp` only. `vault._decrypt` and
+- **N2, the two function calls (partly fixed: re-review 2 found a third path, N6, fixed in section 14).** Names resolve in `pg_catalog` and `pg_temp` only. `vault._decrypt` and
   `public.privilege_violations()` are called only from two temporary SECURITY DEFINER functions owned by the application owner, inside
   the rolled-back transaction, so they run with the owner's rights; PostgreSQL refuses `SET ROLE` and `SET SESSION AUTHORIZATION`
   inside a SECURITY DEFINER function, so that code cannot return to the superuser. A plain `SET LOCAL ROLE` was not used alone: the
@@ -347,15 +347,18 @@ checks 19 and 38 with the reason and ends `NOT READY` (exit code 3) instead of s
   the vault schema, `vault.secrets` and `vault._decrypt` must belong to the key holder, `_decrypt` must be SECURITY DEFINER with
   `search_path=""`, and the owner may not create in the schema; otherwise check 38 is a FAIL line and nothing is called.
   `privilege_violations()` is called only when the application owner owns it (otherwise a FAIL); the owner can of course still make its
-  own function answer 0 rows: it is the owner's own check, not a guarantee against the owner.
+  own function answer 0 rows: it is the owner's own check, not a guarantee against the owner. This round still read
+  `supabase_migrations.schema_migrations` directly as the superuser (N6, section 14).
   Proof on the throwaway cluster (disposable database `ckdrishti_n2`, dropped): the superuser dropped the vault schema; the owner then
   created its own `vault` schema, `vault.secrets` and a non-definer `vault._decrypt`, and replaced `privilege_violations()` with a
   SECURITY INVOKER function that reports who runs it and tries `RESET ROLE`, `SET SESSION AUTHORIZATION DEFAULT` and
   `ALTER ROLE ckdrishti_owner SUPERUSER`. The round-1 check.sql ran both planted functions as `postgres` (superuser), and all three
-  escalations worked (inside its rolled-back transaction). The round-2 check.sql did not call the planted `_decrypt` (checks 34 to 38
-  FAIL, "not called"); the planted `privilege_violations()` ran as `ckdrishti_owner` (not superuser), and `RESET ROLE`, `SET SESSION
-  AUTHORIZATION` and `ALTER ROLE` were refused ("cannot set parameter "role" within security-definer function", "permission denied to
-  alter role"). Afterwards `ckdrishti_owner` is not a superuser.
+  escalations worked (inside its rolled-back transaction). With the round-2 check.sql, exactly this was observed: the planted
+  `_decrypt` was not called (checks 34 to 38 FAIL, "not called"); the planted `privilege_violations()` ran as `ckdrishti_owner` (not a
+  superuser), and inside it the three attempts named above were refused ("cannot set parameter "role" within security-definer
+  function", the same for "session_authorization", "permission denied to alter role"). After the run `ckdrishti_owner` was not a
+  superuser. Nothing more was proved in this round: other owner-made objects that the script read as the superuser were not tested,
+  and one of them was open (N6).
 - **N3, no move of the current database.** There is no separate HO database (HO is a location in the one database). Moving a copy of
   the current Supabase database onto the new instance is not supported in this release; the supported path is a fresh install, the
   location list imported with the application's import, and the NVR logins entered again (`deploy/windows/postgres/README.md` step 7,
@@ -365,7 +368,45 @@ checks 19 and 38 with the reason and ends `NOT READY` (exit code 3) instead of s
   comments), in the plan and again before sending it; it sends `SET default_transaction_read_only = on` as its own command first.
 - **N5, debug output.** check.sql check 14: `debug_print_parse`, `debug_print_rewritten`, `debug_print_plan` off (server-wide); check
   19 already covers per-role and per-database `debug_*` overrides. deployment-citykart section 6 item 3 lists them. The check of the
-  `supabase_vault` extension is now numbered 13 with the other extension check.
+  `supabase_vault` extension was numbered 13 here (two checks numbered 13); it is check 39 since fix round 3.
 
 Re-run on the throwaway PostgreSQL 17 cluster: `ckdrishti` reset, the runner applied 67 migrations as `ckdrishti_owner` (no patch),
 check.sql `RESULT: every check passed` (one warn, `log_min_error_statement`), privilege_violations() 0 rows with the owner's rights.
+
+## 14. DW-1 fix round 3 (2026-12-04): re-review DW1-N6 and three small items
+
+- **N6, the migration level.** check.sql no longer reads `supabase_migrations.schema_migrations` as the superuser. It first checks in
+  `pg_catalog` that it is an ordinary table (`relkind = 'r'`) of the application owner, in a schema of the owner, with no rule
+  (`pg_rewrite`) and no trigger (`pg_trigger`); only then does it read it, through a third temporary SECURITY DEFINER function owned by
+  the application owner (`pg_temp.drishti_level_read()`). Otherwise check 50 is a FAIL line ("not read") and the table is not read. The
+  level is now part of check 50.
+- **The rule, tested.** Outside the bodies of the three temporary functions, check.sql references only `pg_catalog.*` and `pg_temp.*`
+  relations and functions (application object names appear only inside string literals, for `to_regclass` / `to_regprocedure`).
+  `tests/unit/migration-runner.test.ts` reads the script and fails on any other qualified relation or function, on any reference to
+  the `vault`, `public`, `supabase_migrations`, `auth` or `extensions` schemas outside the bodies, and when `SET LOCAL search_path =
+  pg_catalog, pg_temp` is not the first statement after `BEGIN`.
+- **Event triggers.** Before its first DDL statement, check.sql stops (a FAIL line, `NOT READY`, exit code 3) when an enabled event
+  trigger runs a function that a non-superuser owns: such a trigger would fire on the script's own `CREATE TEMP` / `ALTER FUNCTION` with
+  the superuser's rights.
+- **Numbering.** The `supabase_vault` extension check is 39 (Vault part); no two checks share a number.
+
+Proof on the throwaway PostgreSQL 17 cluster (two disposable databases, dropped afterwards; `ckdrishti_owner` was not a superuser
+afterwards). Exactly what was observed:
+
+1. `ckdrishti` (reset, 67 migrations by the runner): check.sql `RESULT: every check passed`, one warn (`log_min_error_statement`),
+   check 50 "level 20261021000067, 67 applied", privilege_violations() 0 rows with the owner's rights.
+2. `ckdrishti_n6`: the section 13 plants (own vault schema and `_decrypt`, an invoker `privilege_violations()`), plus, as the owner,
+   the table renamed and replaced by a view `supabase_migrations.schema_migrations` that calls an owner function reporting who runs it
+   and trying `ALTER ROLE ckdrishti_owner SUPERUSER`.
+   - The round-2 check.sql: the view's function ran as `postgres` (superuser), once per row, and `ALTER ROLE ... SUPERUSER` worked
+     (rolled back with the script's transaction; the later planted `privilege_violations()` then also reported it worked, because the
+     owner was a superuser inside that transaction).
+   - The round-3 check.sql: the view was not read (check 50 FAIL, "not read: ... not an ordinary table"), `_decrypt` not called
+     (check 38 FAIL), the planted `privilege_violations()` ran as `ckdrishti_owner`, and its `RESET ROLE`, `SET SESSION AUTHORIZATION`
+     and `ALTER ROLE ... SUPERUSER` were refused.
+3. `ckdrishti_evt`: an owner-owned event trigger function, and (as the superuser) an event trigger `ON ddl_command_start` using it.
+   The round-2 check.sql fired it as `postgres` (superuser) on its first DDL. The round-3 check.sql stopped before any DDL: FAIL "no
+   enabled event trigger runs a function that a non-superuser owns", `NOT READY`, exit code 3; the trigger function did not run.
+
+Not proved: other kinds of owner-made objects than these, and nothing on a CityKart server. The script remains DRAFT until the
+security review (section 8).
