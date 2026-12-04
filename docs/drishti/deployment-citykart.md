@@ -78,7 +78,8 @@ domain-joined).
      `postgresql.conf`: `ssl = on`, `ssl_cert_file` / `ssl_key_file` (the key readable by the service account only),
      `ssl_min_protocol_version = TLSv1.2` or higher;
    - `pg_hba.conf`: the app server only, over TLS only:
-     `hostssl ckdrishti ckdrishti_owner,authenticator,drishti_auth,ckdrishti_backup 10.0.1.98/32 scram-sha-256`, and NO `host`
+     `hostssl ckdrishti ckdrishti_owner,authenticator,drishti_auth,drishti_auth_migrator,ckdrishti_backup 10.0.1.98/32 scram-sha-256`
+     (`drishti_auth_migrator`: Supabase Auth's migrations, run from the app server at install and upgrades), and NO `host`
      (non-TLS) line that lets 10.0.1.98 or any other address reach `ckdrishti`; `host` lines on the loopback address
      (127.0.0.1/32, ::1/128) are allowed for the DBA's own work on the server;
    - superuser logins only from the server itself (`host all postgres 127.0.0.1/32 scram-sha-256`), with a long random password
@@ -91,6 +92,7 @@ domain-joined).
    into its log with slow, sampled or failing statements. In `postgresql.conf` of this instance, and with NO per-role or per-database
    override (`ALTER ROLE ... SET` / `ALTER DATABASE ... SET`, table `pg_db_role_setting`) for the database `ckdrishti` or any Drishti
    role (`ckdrishti_owner`, `drishti_vault_keyholder`, `authenticator`, `anon`, `authenticated`, `service_role`, `drishti_auth`,
+   `drishti_auth_owner`, `drishti_auth_migrator`,
    `app_web`, `media_service`, `monitor_worker`, `video_gateway`, `agent_service`, `fleet_signer`):
    - `log_statement` = `none` or `ddl` (never `mod` or `all`);
    - `log_parameter_max_length` = `0` and `log_parameter_max_length_on_error` = `0` (no bind parameters in any log line);
@@ -106,15 +108,18 @@ domain-joined).
 3b. No event triggers in the database `ckdrishti` (security review 1, SEC-4): an event trigger runs its code with the rights of
    the superuser who fires it (a login trigger, PostgreSQL 17+, at every superuser connection). Drishti needs none. Every superuser
    step of the install, the checks, a key rotation and a restore runs with `$env:PGOPTIONS='-c event_triggers=off'` (PostgreSQL
-   17+; `deploy/windows/postgres/README.md`); `bootstrap.sql`, `vault.sql` and `backup-login.sql` refuse to run
+   17+; `deploy/windows/postgres/README.md`); `bootstrap.sql`, `vault.sql`, `auth-ownership.sql` and `backup-login.sql` refuse to run
    without it, and check.sql stops (FAIL 1 and 2) when the database has any event trigger or the setting is not off.
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md
    section 8): it creates `ckdrishti_owner` and the database `ckdrishti` in this instance. If `ckdrishti` was already made in the
    SHARED instance, it is not used for Drishti. The whole install order (bootstrap, Supabase Auth, the migrations with
    `scripts/db-migrate.mjs`, then the read-only `check.sql` the superuser runs) is in `deploy/windows/postgres/README.md` (DRAFT). `bootstrap.sql` also makes the
    server-wide roles `drishti_vault_keyholder` and `drishti_backup_reader` as the superuser, before the application owner can log in
-   (security re-review 1, R1-N3); if a role `drishti_backup_reader` already exists on the instance and a non-superuser administers it,
-   bootstrap.sql refuses: tell us before dropping it.
+   (security re-review 1, R1-N3), and also (security re-review 2, R2-N1 and R2-N3) the backup login `ckdrishti_backup` (NOLOGIN until
+   `backup-login.sql`), `drishti_auth_owner` (owns Supabase Auth's schema `auth`; nobody logs in as it) and `drishti_auth_migrator`
+   (the login for Supabase Auth's migrations only; its password is the DBA's, set with `\password drishti_auth_migrator` and typed
+   for each `auth migrate`, never stored in `auth.env`). After each `auth migrate` the superuser runs `auth-ownership.sql`. If one
+   of these roles already exists on the instance and a non-superuser administers it, bootstrap.sql refuses: tell us before dropping it.
 5. The Vault key file (64 hex characters), readable only by this instance's service account, and an encrypted copy kept apart
    from the database backups.
 6. Backups of this instance (who, how often, where on the NAS) and the restore owner (restores need a superuser).
@@ -126,6 +131,9 @@ domain-joined).
    - a DBA with a superuser login (can read the key and change any function);
    - a Windows administrator of 10.0.0.205 (the key file, the data folder, the PostgreSQL programs and `pgcrypto.dll`, the
      service's memory, any log);
+   - NOT Supabase Auth's runtime login `drishti_auth` (its password is in `auth.env` on the app server): it owns nothing in the
+     database since security re-review 2 (R2-N1), so it can no longer run code as the application owner; the migration login
+     `drishti_auth_migrator` can (it becomes the owner of Auth's objects): keep its password like the owner's;
    - whoever holds a database backup AND a copy of the key file. The backup login alone reads NVR ciphertext only, and no password
      verifier of a database role (it is not a member of `pg_read_all_data`: `backup-login.sql`), but it reads ALL of Supabase Auth's
      data: the users' password hashes, two-step secrets, sessions and refresh tokens. So every dump that leaves the server is

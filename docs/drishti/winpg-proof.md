@@ -493,8 +493,11 @@ The re-review: `.superpowers/sdd/drishti2/dwsec-review.md` ("Security re-review 
   type and relation names. `vault.sql` version 5 gives every function (the dynamic `_key()` of `rotate_key` included)
   `SET search_path = pg_catalog, pg_temp`: pg_temp named explicitly and last. Audit of every function owned by a role other than
   `ckdrishti_owner` on a fully migrated plain database: the 11 key-holder functions (now all set), and Supabase Auth's 4 invoker
-  functions `auth.email/jwt/role/uid` (owner `drishti_auth`, not SECURITY DEFINER: they run with the caller's own rights, so a
-  caller's temporary type only affects the caller). bootstrap*.sql and backup-login.sql define no function; no migration gives a
+  functions `auth.email/jwt/role/uid` (owner `drishti_auth`, not SECURITY DEFINER). **Corrected by security re-review 2 (R2-N1,
+  section 17):** "they run with the caller's own rights" was the wrong conclusion. The caller is often one of the owner's SECURITY
+  DEFINER functions (the migrations call `auth.uid()` 102 times and `auth.jwt()` 5 times), so these functions ran AS THE OWNER,
+  and their owner `drishti_auth` (Supabase Auth's login) could replace them, or put a trigger on its own `auth.users`, and so run
+  code as the owner. Section 17 gives Auth's objects to a role `drishti_auth` cannot become. bootstrap*.sql and backup-login.sql define no function; no migration gives a
   function to another owner. check.sql: 35 requires the setting on every vault function (and the Vault is not called otherwise), new
   26 FAILs on any SECURITY DEFINER function of a role other than the owner (outside pg_catalog and the extensions) whose search_path
   does not end with pg_temp, new 27 FAILs when a role other than the owner (and superusers) has TEMP on the database. The README
@@ -530,3 +533,74 @@ Proof on the throwaway PostgreSQL 17 cluster (127.0.0.1:55440, TLS on). Exactly 
 5. Rollback dry runs of 0071 on the dev stack and on `ckdrishti_r2`: exit 0. The cluster was stopped.
 
 Not proved: anything on a CityKart server; Supabase Auth's own first start on this bootstrap.
+
+## 17. Security re-review 2 (2026-12-04): R2-N1 to R2-N3
+
+The re-review: `.superpowers/sdd/drishti2/dwsec-review.md` ("Security re-review 2").
+
+- **R2-N1 (Important): Supabase Auth's runtime login could run code as the application owner.** Ownership and runtime use are now
+  separate, as for the application:
+  - `bootstrap.sql` A2d (superuser) makes `drishti_auth_owner` (NOLOGIN) and `drishti_auth_migrator` (LOGIN, its only member,
+    `ALTER ROLE ... SET role = drishti_auth_owner` so that what Auth's migrations create belongs to `drishti_auth_owner`); A3b makes
+    schema `auth` owned by `drishti_auth_owner`. The guard refuses either role when a non-superuser administers it.
+  - `bootstrap-owner.sql` no longer makes schema `auth` nor grants the owner SET on `drishti_auth`; `drishti_auth` is
+    `LOGIN NOINHERIT BYPASSRLS` (Auth enables row-level security without policies on 16 of its tables; only their owner was exempt).
+  - New `auth-ownership.sql` (superuser, after every `auth migrate`, one transaction, safe to repeat): everything in `auth` that
+    another role owns goes to `drishti_auth_owner`; `drishti_auth` gets USAGE, SELECT/INSERT/UPDATE/DELETE on the tables, USAGE/
+    SELECT/UPDATE on the sequences, EXECUTE; the owner gets DML, REFERENCES and TRIGGER (its foreign keys and
+    `drishti_users_role_check`); default privileges FOR ROLE `drishti_auth_owner`; those of `drishti_auth` are removed.
+    `bootstrap-owner-after-auth.sql` now only refuses (an older script that still runs it stops).
+  - check.sql 70 to 75: the two roles (superuser-administered only), every object of `auth` owned by `drishti_auth_owner` (or a
+    superuser), `drishti_auth` owns nothing (pg_shdepend), holds no role, no CREATE, no TRIGGER/REFERENCES/TRUNCATE, no table right
+    outside `auth`; triggers and rules on Auth's tables: its foreign keys' internal triggers only plus the owner's
+    `drishti_users_role_check`; exactly `auth.email/jwt/role/uid`, invoker, SQL, no setting, md5 of the body (carriage returns
+    removed) as Supabase Auth v2.197.0 creates it. Check 26's comment now says what it does not cover (the code a definer calls).
+  - Stricter than Supabase's model (there `supabase_auth_admin` owns its schema). The 107 `auth.uid()` / `auth.jwt()` calls are
+    unchanged, so the plain-PostgreSQL and development stacks do not diverge.
+  - **Runtime DDL**: Supabase Auth v2.197.0 runs none while it serves. Its source is not in the scratchpad; the binary's strings show
+    one runtime DDL path, the index worker (`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email`, `idx_users_created_at_desc`,
+    `idx_users_last_sign_in_at_desc`, `idx_users_name` on `auth.users`), switched on only by
+    `GOTRUE_INDEX_WORKER_ENSURE_USER_SEARCH_INDEXES_EXIST`. Observed: with it unset (the rehearsal `auth.env` does not set it) and
+    every statement logged, 60 s of `serve` sent only `SHOW max_connections`; with it set, the four `CREATE INDEX CONCURRENTLY`
+    statements. It must stay unset.
+- **R2-N2 (Minor)**: check 26 requires `search_path` to be exactly `pg_catalog, pg_temp` (was: any path ending with `pg_temp`).
+- **R2-N3 (Minor)**: `bootstrap.sql` A2c makes the backup login NOLOGIN as the superuser; `backup-login.sql` refuses a login that a
+  non-superuser created or administers (before any change), and removes every member of the login; check 44 FAILs when the login
+  has a member or a non-superuser holds ADMIN on the login or the reader (44 to 46 are `warn` while the login is still bootstrap's
+  NOLOGIN role with no membership).
+
+Proof on the throwaway PostgreSQL 17 cluster (127.0.0.1:55440, TLS on), with the scratchpad's Supabase Auth v2.197.0 Windows build
+(the rehearsal's `auth.exe`) really started. Exactly what was observed:
+
+1. **Fresh install** `ckdrishti_r3`: `bootstrap.sql`, `bootstrap-owner.sql`, `auth migrate` as `drishti_auth_migrator` (75
+   migrations, exit 0: every relation, function and type of `auth` owned by `drishti_auth_owner`), `auth-ownership.sql`, the
+   runner as the owner (71 migrations, level 20261021000071; the committed files), `backup-login.sql`, check.sql: `RESULT: every
+   check passed` (one warn, `log_min_error_statement`; 26, 44 to 46, 70 to 75 ok), privilege_violations() 0 rows.
+2. **Supabase Auth serving as `drishti_auth`** (owns nothing), with `log_statement = ddl`: admin API user creation 200, password
+   sign-in 200, `GET /user` 200, refresh 200, TOTP enrolment 200 and challenge 200 (two-step), sign-out 204; no error-level Auth
+   log line; no DDL in the server log. (Before BYPASSRLS: "new row violates row-level security policy for table users", which is why
+   the runtime login has it.)
+3. **R2-N1 routes as `drishti_auth`**: `CREATE OR REPLACE FUNCTION auth.uid()`: "permission denied for schema auth"; `ALTER
+   FUNCTION auth.uid() OWNER`: "must be owner of function uid"; a trigger function in `auth` or `public`: "permission denied for
+   schema"; `CREATE TRIGGER ... ON auth.users` with an existing function: "permission denied for table users"; `ALTER TABLE`,
+   `CREATE POLICY`, `CREATE RULE` on `auth.users`: "must be owner of table users"; `SET ROLE drishti_auth_owner`, granting it,
+   changing the migrator's password: refused. `auth.uid()`'s body unchanged; its DML still works. As the application owner: SET ROLE
+   / GRANT of `drishti_auth_owner` or the migrator, the migrator's password, creating in `auth`: all refused; it still reads
+   `auth.users`.
+4. **check.sql catches tampering** (planted as the superuser, then removed): a trigger on `auth.users` (74 FAIL), `auth.role()`'s
+   body replaced by `drishti_auth_owner` (75 FAIL), `auth.email()` given to `drishti_auth` (72 and 73 FAIL), TRIGGER on
+   `auth.sessions` and CREATE on `auth` granted to `drishti_auth` (73 FAIL); **R2-N2**: the reviewer's superuser definer with
+   `search_path = public, pg_temp` (26 FAIL); **R2-N3**: ADMIN on the reader for the owner and `anon` made a member of the login
+   (44 FAIL, also 43 and 46). After removal and `auth-ownership.sql` (which took `auth.email()` back): every check passed.
+5. **R2-N3, the squat**: the owner made the backup login itself (`-v backup=ckdrishti_backup_sq`, LOGIN with a password).
+   `backup-login.sql`: "Refused: the backup login ... is administered by a non-superuser ... ckdrishti_owner (ADMIN, granted by
+   postgres)", exit 3, nothing changed (the login still had no membership); `bootstrap.sql` for the same database: refused, exit 3;
+   check.sql 44 FAIL. `pg_dump -Fc` as `ckdrishti_backup` on `ckdrishti_r3`: exit 0, 113 table-data entries (27 in `auth`).
+6. **An earlier install** (`ckdrishti_r2`, schema `auth` owned by `drishti_auth`): check.sql 72 and 73 FAIL; `bootstrap.sql` again,
+   then `auth-ownership.sql` (40 ownership changes): every check passed, no default privilege of `drishti_auth` left; sign-in,
+   refresh, two-step enrolment and challenge as `drishti_auth` all succeeded. `auth migrate` again as the migrator on both databases
+   (an Auth upgrade with nothing new): exit 0.
+7. Unit tests: `tests/unit/migration-runner.test.ts` (static shape of the four files and checks 26, 44, 70 to 75). The cluster was
+   stopped.
+
+Not proved: anything on a CityKart server; an Auth version upgrade that adds migrations (the migrator path is the same).
