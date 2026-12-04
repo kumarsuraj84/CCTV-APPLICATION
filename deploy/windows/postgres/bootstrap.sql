@@ -2,7 +2,8 @@
 -- DRAFT, NOT REVIEWED (feasibility proof 2026-11-26, docs/drishti/winpg-proof.md).
 --
 --   psql -h <db host> -U postgres -d postgres -v owner=ckdrishti_owner -v db=ckdrishti -v key_path='C:/ProgramData/CityKartDrishti/vault.key' -f bootstrap.sql
---   then, as the superuser:  \password ckdrishti_owner
+--   then, as the superuser:  \password ckdrishti_owner   and   \password drishti_auth_migrator   (Supabase Auth's migrations, A2d)
+--   (the backup login gets its password later: backup-login.sql)
 --
 -- Everything that does NOT need a superuser is in bootstrap-owner.sql (PART B), run as the owner login made here.
 -- Needs PostgreSQL 16 or later (CREATEROLE limited to roles the creator administers) and the contrib extensions pgcrypto, btree_gist.
@@ -24,6 +25,10 @@ DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session'; 
 \if :{?db}
 \else
   \set db ckdrishti
+\endif
+\if :{?backup}
+\else
+  \set backup ckdrishti_backup
 \endif
 \if :{?key_path}
 \else
@@ -53,15 +58,43 @@ GRANT pg_read_server_files TO drishti_vault_keyholder WITH INHERIT TRUE;
 -- grants and its only member, the backup login, and refuses a reader that a non-superuser created or administers.
 SELECT 'CREATE ROLE drishti_backup_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') \gexec
+-- A2c. The backup LOGIN itself (security re-review 2, R2-N3), made here as well, NOLOGIN and without a password until backup-login.sql
+-- (after the migrations) gives it LOGIN and its rights: the owner can no longer create it first, keep ADMIN on it and grant it on.
+SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'backup')
+ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'backup') \gexec
+
+-- A2d. Supabase Auth's objects (security re-review 2, R2-N1). The application owner's SECURITY DEFINER functions call auth.uid() and
+-- auth.jwt() and write Auth's tables: whoever owns those objects could replace auth.uid() or put a trigger on auth.users and so run
+-- code as the application owner (every NVR password). Ownership and runtime use are therefore separate, as for the application:
+--   drishti_auth_owner     NOLOGIN: owns schema auth and every object in it. Made here by the superuser: neither the application
+--                          owner nor Supabase Auth's runtime login drishti_auth can administer it or become it.
+--   drishti_auth_migrator  LOGIN, member of drishti_auth_owner (SET, INHERIT; every session starts AS drishti_auth_owner): used only
+--                          for Supabase Auth's own migrations (`auth migrate`, at install and when auth.exe changes). Its password is
+--                          the DBA's (\password drishti_auth_migrator), never in auth.env.
+--   drishti_auth           (bootstrap-owner.sql) Supabase Auth's runtime login: USAGE on schema auth, SELECT/INSERT/UPDATE/DELETE on
+--                          its tables, its sequences, EXECUTE; it owns nothing and has no TRIGGER, REFERENCES, TRUNCATE or CREATE
+--                          (auth-ownership.sql, run by the superuser after every `auth migrate`).
+SELECT 'CREATE ROLE drishti_auth_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
+ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_auth_owner') \gexec
+SELECT 'CREATE ROLE drishti_auth_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
+ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_auth_migrator') \gexec
+
 -- A role made by a non-superuser with CREATEROLE carries its creator's ADMIN membership (PostgreSQL 16+); so does any ADMIN grant.
-SELECT coalesce(pg_catalog.string_agg(u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_reader_admins
-FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
-WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') AND (m.admin_option AND NOT u.rolsuper) \gset
+-- Whoever administers one of these roles could add members to it (or, for a login, change its password): refused.
+SELECT coalesce(pg_catalog.string_agg(g.rolname || ': ' || u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_reader_admins
+FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+WHERE g.rolname IN ('drishti_backup_reader', :'backup', 'drishti_auth_owner', 'drishti_auth_migrator') AND m.admin_option AND NOT u.rolsuper \gset
 SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken \gset
 \if :drishti_reader_taken
-\echo 'Refused: the role drishti_backup_reader exists and a non-superuser administers it (it made it, or was given ADMIN):' :drishti_reader_admins
-DO $$ BEGIN RAISE EXCEPTION 'drishti_backup_reader is administered by a non-superuser: drop it (DROP OWNED, DROP ROLE) and run this file again'; END $$;
+\echo 'Refused: a role this file makes exists and a non-superuser administers it (it made it, or was given ADMIN):' :drishti_reader_admins
+DO $$ BEGIN RAISE EXCEPTION 'a role of bootstrap.sql (drishti_backup_reader, the backup login, drishti_auth_owner or drishti_auth_migrator) is administered by a non-superuser: drop it (DROP OWNED, DROP ROLE) and run this file again'; END $$;
 \endif
+ALTER ROLE drishti_auth_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE drishti_auth_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT drishti_auth_owner TO drishti_auth_migrator WITH INHERIT TRUE, SET TRUE, ADMIN FALSE;
+-- Every session of the migrator runs as drishti_auth_owner, so what Supabase Auth's migrations create belongs to it directly.
+ALTER ROLE drishti_auth_migrator SET role = drishti_auth_owner;
+ALTER ROLE drishti_auth_migrator SET search_path = auth;
 
 \connect :db
 \set ON_ERROR_STOP on
@@ -85,6 +118,12 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) TO drishti_vault_keyhold
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA extensions;
+
+-- A3b. Schema auth (security re-review 2, R2-N1): made here, owned by drishti_auth_owner (A2d). Supabase Auth's migrations run as
+-- drishti_auth_migrator and create their objects in it; auth-ownership.sql then gives the runtime login drishti_auth and the
+-- application owner their rights.
+CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION drishti_auth_owner;
+SELECT pg_catalog.format('GRANT CONNECT ON DATABASE %I TO drishti_auth_migrator', :'db') \gexec
 
 -- A4. Search path of the owner in this database (migrations and their SECURITY DEFINER functions set their own where it matters).
 SELECT pg_catalog.format('ALTER ROLE %I IN DATABASE %I SET search_path = "$user", public, extensions', :'owner', :'db') \gexec

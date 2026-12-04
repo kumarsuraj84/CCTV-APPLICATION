@@ -53,7 +53,17 @@ DO $$ BEGIN RAISE EXCEPTION 'backup-login.sql: apply the migrations first (level
 SELECT coalesce(pg_catalog.string_agg(u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_reader_admins
 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
 WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'drishti_backup_reader') AND m.admin_option AND NOT u.rolsuper \gset
-SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken \gset
+-- Security re-review 2, R2-N3: the same for the backup LOGIN (bootstrap.sql A2c makes it, NOLOGIN, as the superuser). A login that a
+-- non-superuser created or administers is refused: whoever administers it could change its password, log in as it, or grant it on.
+SELECT coalesce(pg_catalog.string_agg(u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_login_admins
+FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member
+WHERE m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'backup') AND m.admin_option AND NOT u.rolsuper \gset
+SELECT :'drishti_reader_admins' <> '' AS drishti_reader_taken, :'drishti_login_admins' <> '' AS drishti_login_taken \gset
+\if :drishti_login_taken
+\echo 'Refused: the backup login' :backup 'is administered by a non-superuser (it made the role, or was given ADMIN):' :drishti_login_admins
+\echo 'It was not made by bootstrap.sql (A2c). Look at who made it and what it did; then, as a superuser: REASSIGN/DROP OWNED BY the login; DROP ROLE it; run bootstrap.sql (it makes the login again) and this file again.'
+DO $$ BEGIN RAISE EXCEPTION 'backup-login.sql: the backup login is administered by a non-superuser (see above); nothing was changed'; END $$;
+\endif
 \if :drishti_reader_taken
 \echo 'Refused: the role drishti_backup_reader is administered by a non-superuser (it made the role, or was given ADMIN):' :drishti_reader_admins
 \echo 'It was not made by bootstrap.sql. Look at who made it; then, as a superuser: REASSIGN/DROP OWNED BY drishti_backup_reader; DROP ROLE drishti_backup_reader; and run this file again.'
@@ -70,7 +80,9 @@ SELECT pg_catalog.format('ALTER ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB N
 SELECT pg_catalog.format('REVOKE %I FROM %I', g.rolname, u.rolname)
 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid JOIN pg_catalog.pg_roles u ON u.oid = m.member
 WHERE (u.rolname = :'backup' AND g.rolname <> 'drishti_backup_reader') OR u.rolname = 'drishti_backup_reader'
-   OR (g.rolname = 'drishti_backup_reader' AND u.rolname <> :'backup') \gexec
+   OR (g.rolname = 'drishti_backup_reader' AND u.rolname <> :'backup')
+   -- R2-N3: nobody is a member of the login itself.
+   OR g.rolname = :'backup' \gexec
 SELECT pg_catalog.format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I, drishti_backup_reader', n.nspname, :'backup')
 FROM pg_catalog.pg_namespace n WHERE n.nspname IN ('public', 'auth', 'vault', 'supabase_migrations', 'extensions') \gexec
 SELECT pg_catalog.format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I, drishti_backup_reader', n.nspname, :'backup')
@@ -94,13 +106,14 @@ SELECT pg_catalog.format('GRANT SELECT ON %I.%I TO drishti_backup_reader', n.nsp
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname IN ('public', 'auth', 'supabase_migrations') AND c.relkind IN ('r', 'p', 'm', 'S') \gexec
 GRANT SELECT ON vault.secrets TO drishti_backup_reader;
--- Tables made later by the migrations (the owner) and by Supabase Auth (drishti_auth).
+-- Tables made later by the migrations (the owner) and by Supabase Auth's migrations (drishti_auth_owner: security re-review 2, R2-N1;
+-- auth-ownership.sql removes the default privileges that earlier versions of this file made FOR ROLE drishti_auth).
 SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON TABLES TO drishti_backup_reader', :'owner', s)
 FROM pg_catalog.unnest(ARRAY['public', 'supabase_migrations']) s \gexec
 SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON SEQUENCES TO drishti_backup_reader', :'owner', s)
 FROM pg_catalog.unnest(ARRAY['public', 'supabase_migrations']) s \gexec
-ALTER DEFAULT PRIVILEGES FOR ROLE drishti_auth IN SCHEMA auth GRANT SELECT ON TABLES TO drishti_backup_reader;
-ALTER DEFAULT PRIVILEGES FOR ROLE drishti_auth IN SCHEMA auth GRANT SELECT ON SEQUENCES TO drishti_backup_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE drishti_auth_owner IN SCHEMA auth GRANT SELECT ON TABLES TO drishti_backup_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE drishti_auth_owner IN SCHEMA auth GRANT SELECT ON SEQUENCES TO drishti_backup_reader;
 
 -- What it ended up with (no secret).
 SELECT r.rolname, r.rolcanlogin AS login, r.rolsuper AS superuser, r.rolbypassrls AS bypassrls, r.rolcreatedb AS createdb, r.rolcreaterole AS createrole,

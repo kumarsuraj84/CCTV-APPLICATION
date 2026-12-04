@@ -1,14 +1,12 @@
--- CityKart Drishti on plain PostgreSQL: PART B2, run by the APPLICATION OWNER after Supabase Auth has created its tables (first start
--- of auth.exe, or `auth migrate`). DRAFT, NOT REVIEWED (feasibility proof 2026-11-26).
--- What Supabase gives "postgres" on the auth schema and what the migrations use: FK to auth.users, a trigger on auth.users, reads of
--- auth.users / auth.mfa_factors / auth.sessions, deletes of auth.sessions / auth.refresh_tokens.
+-- CityKart Drishti on plain PostgreSQL: REPLACED by auth-ownership.sql (security re-review 2, R2-N1). Kept only so that an older
+-- install script that still runs it stops with a clear message instead of granting the old way.
+--
+-- Earlier versions ran here as the APPLICATION OWNER, used SET ROLE drishti_auth and granted the owner ALL on Auth's tables, while
+-- drishti_auth (Supabase Auth's runtime login) owned schema auth, auth.uid() / auth.jwt() and every Auth table: that login could then
+-- run code as the application owner. Now:
+--   1. `auth migrate` runs as drishti_auth_migrator (bootstrap.sql A2d; its sessions run as drishti_auth_owner);
+--   2. then, AS A SUPERUSER:  psql ... -U <superuser> -d ckdrishti -v owner=ckdrishti_owner -f auth-ownership.sql
 \set ON_ERROR_STOP on
-SELECT current_user AS owner \gset
-SET ROLE drishti_auth;
-GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
-SELECT pg_catalog.format('GRANT USAGE ON SCHEMA auth TO %I', :'owner') \gexec
-SELECT pg_catalog.format('GRANT ALL ON ALL TABLES IN SCHEMA auth TO %I', :'owner') \gexec
-SELECT pg_catalog.format('GRANT ALL ON ALL SEQUENCES IN SCHEMA auth TO %I', :'owner') \gexec
-SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES IN SCHEMA auth GRANT ALL ON TABLES TO %I', :'owner') \gexec
-SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES IN SCHEMA auth GRANT ALL ON SEQUENCES TO %I', :'owner') \gexec
-RESET ROLE;
+DO $$ BEGIN
+  RAISE EXCEPTION 'bootstrap-owner-after-auth.sql is replaced by auth-ownership.sql, run as a superuser after auth migrate (README.md); nothing was changed';
+END $$;

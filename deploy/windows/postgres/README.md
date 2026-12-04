@@ -9,9 +9,10 @@ database `ckdrishti`. Passwords are set with `\password` and never written in a 
 
 | File | Run by | What |
 |---|---|---|
-| `bootstrap.sql` (includes `vault.sql`) | the DBA, superuser | owner login, database, Vault key holder, extensions, the Vault replacement |
-| `bootstrap-owner.sql` | the application owner | API roles, schema `auth`, `supabase_migrations`, default privileges |
-| `bootstrap-owner-after-auth.sql` | the application owner | the owner's rights on Supabase Auth's tables |
+| `bootstrap.sql` (includes `vault.sql`) | the DBA, superuser | owner login, database, Vault key holder, backup reader and (NOLOGIN) backup login, Supabase Auth's owner role and migration login, schema `auth`, extensions, the Vault replacement |
+| `bootstrap-owner.sql` | the application owner | API roles (with Auth's runtime login `drishti_auth`), `supabase_migrations`, default privileges |
+| `auth-ownership.sql` | the DBA, superuser | after EVERY `auth migrate`: Supabase Auth's objects to `drishti_auth_owner`, the runtime login's and the owner's rights on them |
+| `bootstrap-owner-after-auth.sql` | (nobody) | replaced by `auth-ownership.sql`: it only refuses, so an older script that still runs it stops |
 | `check.sql` | the DBA, superuser | read-only check of the whole install (exit code 3 when a check fails) |
 | `vault.sql` | the DBA, superuser | also on its own: upgrade of the Vault functions (rows kept) |
 | `backup-login.sql` | the DBA, superuser | DW-2: the backup login `ckdrishti_backup` for the app server's `backup.ps1` (after step 5) |
@@ -20,8 +21,8 @@ database `ckdrishti`. Passwords are set with `\password` and never written in a 
 
 An event trigger runs its function with the rights of the superuser who fires it: a `login` trigger (PostgreSQL 17+) as soon as the
 DBA connects, a DDL trigger on any `CREATE`/`ALTER`. The Drishti database has none (the DBA request) and needs none. On PostgreSQL 17
-or later, run EVERY superuser step of this folder (`bootstrap.sql`, `vault.sql`, `backup-login.sql`, `check.sql`, `rotate_key`, a
-restore) with event triggers switched off for that session, set BEFORE psql connects:
+or later, run EVERY superuser step of this folder (`bootstrap.sql`, `vault.sql`, `auth-ownership.sql`, `backup-login.sql`,
+`check.sql`, `rotate_key`, a restore) with event triggers switched off for that session, set BEFORE psql connects:
 ```
 $env:PGOPTIONS='-c event_triggers=off'
 ```
@@ -41,11 +42,27 @@ one, treat every superuser session since its creation as exposed.
    ```
    psql -h <host> -p <port> -U postgres -d postgres -v owner=ckdrishti_owner -v db=ckdrishti -v key_path='C:/ProgramData/CityKartDrishti/vault.key' -f bootstrap.sql
    psql -h <host> -p <port> -U postgres -d postgres -c "\password ckdrishti_owner"
+   psql -h <host> -p <port> -U postgres -d postgres -c "\password drishti_auth_migrator"
    ```
+   Besides the owner and the Vault it makes, as the superuser (security re-review 2, R2-N1 and R2-N3): `drishti_backup_reader` and
+   the backup login `ckdrishti_backup` (NOLOGIN, no password, until step 5b); `drishti_auth_owner` (NOLOGIN, owns schema `auth`) and
+   `drishti_auth_migrator` (LOGIN, its only member; every session of it runs as `drishti_auth_owner`). It refuses when any of these
+   four roles exists and a non-superuser administers it (made it, or was given ADMIN). The migrator's password is the DBA's: it is
+   used only in step 3 and when `auth.exe` changes, never written in `auth.env`.
 2. **Owner**: `psql -h <host> -p <port> -U ckdrishti_owner -d ckdrishti -f bootstrap-owner.sql`, then `\password authenticator` and
-   `\password drishti_auth`.
-3. **Supabase Auth**, first start (or `auth migrate`) as `drishti_auth`: it creates its tables in schema `auth`.
-4. **Owner**: `psql ... -U ckdrishti_owner -d ckdrishti -f bootstrap-owner-after-auth.sql`.
+   `\password drishti_auth` (Supabase Auth's RUNTIME login, the one in `auth.env`; it owns nothing).
+3. **Supabase Auth's migrations**: `auth migrate` with the address of `drishti_auth_migrator` (typed for this run, not `auth.env`'s):
+   it creates Auth's tables and functions in schema `auth`, owned by `drishti_auth_owner`.
+4. **DBA (superuser)**: `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -f auth-ownership.sql`. It
+   moves to `drishti_auth_owner` anything in schema `auth` another role owns, and gives the runtime login `drishti_auth` USAGE,
+   SELECT/INSERT/UPDATE/DELETE on Auth's tables, its sequences, EXECUTE and BYPASSRLS (Auth enables row-level security without
+   policies on 16 of its tables; only their owner was exempt), and the owner what the migrations use (DML, REFERENCES for the foreign
+   keys to `auth.users`, TRIGGER for `drishti_users_role_check`). One transaction, safe to repeat. Steps 3 and 4 again after every
+   change of `auth.exe` (an Auth upgrade). On an install made before this version: `bootstrap.sql` again (it makes the two roles),
+   the migrator's password, then this file: it takes the schema and every object from `drishti_auth`.
+   Supabase Auth v2.197.0 runs no DDL while it serves (checked with every statement logged: sign-in, refresh, two-step enrolment and
+   challenge, sign-out). Its optional index worker (`GOTRUE_INDEX_WORKER_ENSURE_USER_SEARCH_INDEXES_EXIST`, off unless set) would
+   create indexes on `auth.users` at start-up and needs ownership: leave it unset in `auth.env`.
 5. **Owner**: the application migrations with the runner (no Supabase CLI), from the release folder:
    ```
    $env:PGHOST='<host>'; $env:PGPORT='<port>'; $env:PGUSER='ckdrishti_owner'; $env:PGDATABASE='ckdrishti'; $env:PGPASSWORD=<typed, not saved>
@@ -60,7 +77,10 @@ one, treat every superuser session since its creation as exposed.
    Later updates: `update.ps1` with `MigrationMode = 'Runner'` (docs/drishti/runbooks/windows-services.md); its dry run reads the
    same plan and fails when the runner would refuse.
 5b. **DBA** (DW-2): `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -v backup=ckdrishti_backup -f backup-login.sql`,
-   then `\password ckdrishti_backup` (needs migration level 20261021000071 or later; it refuses before). Security review 1, SEC-2:
+   then `\password ckdrishti_backup` (needs migration level 20261021000071 or later; it refuses before). It gives LOGIN to the
+   login `bootstrap.sql` made, and refuses a login (or reader) that a non-superuser created or administers (security re-review 2,
+   R2-N3: the owner could otherwise make the login first, keep ADMIN on it, change its password and grant it to `anon`); it also
+   removes every member of the login. Security review 1, SEC-2:
    the login reads only what `pg_dump` of THIS database needs, through the NOLOGIN role `drishti_backup_reader` (made by `bootstrap.sql` A2b as the superuser, so the owner can never make or administer it; its only member):
    SELECT on the tables and sequences of `public`, `auth`, `supabase_migrations` and on `vault.secrets` (ciphertext; the key is a
    file, never in a dump), with row-level security bypassed, plus default privileges for later tables. It is NOT a member of
@@ -73,11 +93,19 @@ one, treat every superuser session since its creation as exposed.
 6. **DBA**: `$env:PGOPTIONS='-c event_triggers=off'; psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -v backup=ckdrishti_backup -f check.sql`
    must end with `RESULT: every check passed`. Then PostgREST starts as `authenticator`. Besides the roles, logging and the Vault,
    it checks (security review 1): schema `extensions` belongs to a superuser and nobody else may create in it, every function in
-   it belongs to an extension and a superuser (24, 25), every SECURITY DEFINER function of another role than the owner names `pg_temp`
-   last in its search_path (26, and 35 for the Vault), only the owner may create temporary objects (27), nobody but the key holder may
-   create in `vault` (29), the backup login and
-   its reader (44 to 46), no trigger or rule on `housekeeping_runs` (51), `ssl = on` (60) and every `pg_hba.conf` line for this
-   database and a Drishti role is `hostssl` (or `host` on the loopback address only), with `scram-sha-256`, `cert` or `reject` (61).
+   it belongs to an extension and a superuser (24, 25), every SECURITY DEFINER function of another role than the owner has
+   `search_path = pg_catalog, pg_temp` exactly (26, security re-review 2, R2-N2: another schema in the path would let whoever may
+   create in it plant a function; 35 for the Vault), only the owner may create temporary objects (27), nobody but the key holder may
+   create in `vault` (29), the backup login and its reader (44 to 46; 44 also fails when the login has any member or a non-superuser
+   holds ADMIN on the login or the reader, R2-N3), no trigger or rule on `housekeeping_runs` (51), `ssl = on` (60), every
+   `pg_hba.conf` line for this database and a Drishti role is `hostssl` (or `host` on the loopback address only), with
+   `scram-sha-256`, `cert` or `reject` (61), and Supabase Auth's objects (security re-review 2, R2-N1): `drishti_auth_owner` and the
+   migrator as `bootstrap.sql` makes them, administered by superusers only (70, 71), schema `auth` and everything in it owned by
+   `drishti_auth_owner` (72), the runtime login `drishti_auth` owns nothing, holds no role, has no CREATE and no TRIGGER /
+   REFERENCES / TRUNCATE anywhere and no table rights outside `auth` (73), no trigger or rule on Auth's tables but its foreign keys'
+   internal triggers and the owner's `drishti_users_role_check` (74), and exactly the four functions `auth.email/jwt/role/uid` with
+   the bodies of Supabase Auth v2.197.0 (md5 of the body without carriage returns, pinned in check.sql; a new Auth version needs
+   new values there) (75).
 7. **The application's data**: this release supports only this fresh install. Moving a copy of the current (Supabase) database
    onto the new instance is NOT supported: its NVR passwords are Supabase Vault ciphertexts that this Vault replacement cannot read,
    and its objects belong to Supabase's `postgres` role. After the install, import the location list (locations, NVRs and cameras)
@@ -130,6 +158,18 @@ The NVR passwords are encrypted with the root key in the key file. Besides the V
   vault.sql version 5 the owner has no known way to read the root key or run code as the key holder: it can neither create in
   `extensions` or `vault` (SEC-1) nor shadow a type the key holder's functions use (R1-N1), and checks 24 to 29 and 35 report the
   state. (Up to version 4 it could, through a temporary type: R1-N1.) It is still the one role that decrypts everything.
+- **Supabase Auth's runtime login** (`drishti_auth`, whose password is in `auth.env` on the app server) can NO LONGER reach them
+  through the owner (security re-review 2, R2-N1). Before, it owned schema `auth`, `auth.uid()`, `auth.jwt()` and Auth's tables: it
+  could replace `auth.uid()` (which the owner's SECURITY DEFINER functions call 107 times) or put a trigger on `auth.users`, and the
+  next call ran its code as the owner, reading every NVR password with no `vault_reads` row. Now those objects belong to
+  `drishti_auth_owner`, which only the migration login (the DBA's password) can become; the runtime login has DML on Auth's tables
+  only (it owns nothing; no TRIGGER, CREATE, REFERENCES or TRUNCATE), and check.sql 70 to 75 pin the ownership, the triggers and the
+  four functions' bodies. Proved on the throwaway cluster with Supabase Auth started (winpg-proof section 17): both routes are
+  refused. It can still do what an authentication service does: change accounts, sessions and two-step factors in `auth`. This is
+  stricter than Supabase's own model, where Auth's login `supabase_auth_admin` owns its schema.
+- **Whoever holds the migration login** (`drishti_auth_migrator`, the DBA's password, used only to run `auth migrate`) can become
+  `drishti_auth_owner` and so replace `auth.uid()`: treat its password like the owner's, and check.sql 74 and 75 after every Auth
+  upgrade.
 - **A DBA with a superuser login** can do anything: `SET ROLE drishti_vault_keyholder` and select `vault._key()`, read the key file
   (`pg_read_file`), replace any function, read the data folder. Superuser logins are only for the DBA, only from the server itself.
 - **A Windows administrator of the database server** can read the key file and the data folder, replace `pgcrypto.dll` or the
@@ -170,8 +210,11 @@ decrypt.
 ## What is still open
 
 - Security review 1 (`.superpowers/sdd/drishti2/dwsec-review.md`) found SEC-1 to SEC-9; the SQL side is fixed (winpg-proof section
-  15) and waits for its re-review. The script side (TLS in every connection string, PGOPTIONS in the scripts, the backup run no
-  longer written by the backup login) is DW-2's.
+  15); re-reviews 1 and 2 found R1-N1 to R1-N3 and R2-N1 to R2-N3, fixed on the SQL side (sections 16 and 17), and the fixes of
+  re-review 2 wait for the next re-review. The script side (TLS in every connection string, PGOPTIONS in the scripts, the backup
+  run no longer written by the backup login; `auth migrate` as the migrator, then `auth-ownership.sql` as a superuser, and
+  `auth.env` with `drishti_auth` only) is DW-2's.
 - The key file's access rules are set by hand by the DBA (Windows ACL on the file: the PostgreSQL service account read, the
   administrators full, nobody else).
-- Restores are a superuser task (`pg_restore` of the vault schema, the grant on `pg_read_file`, the auth schema).
+- Restores are a superuser task (`pg_restore` of the vault schema, the grant on `pg_read_file`, the auth schema). After a restore,
+  `auth-ownership.sql` on the restored copy before check.sql (a dump restored by another login leaves Auth's objects to it: check 72).
