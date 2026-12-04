@@ -30,6 +30,10 @@ Only a superuser may set it (a non-superuser login with it is refused at connect
 the database has any event trigger at all, enabled or not. On PostgreSQL 16 the setting does not exist and there are no login
 triggers; check.sql's FAIL 1 covers the DDL triggers.
 
+The refusal only reminds: if `PGOPTIONS` was forgotten, a login trigger has ALREADY run with the DBA's rights by the time any script
+line refuses. What detects such a trigger is check.sql's FAIL 1 (it lists every event trigger of the database); if it ever shows
+one, treat every superuser session since its creation as exposed.
+
 ## Install order
 
 1. **DBA (superuser)**: the key file first: 64 hexadecimal characters (32 random bytes), outside the data folder, readable by the
@@ -56,8 +60,8 @@ triggers; check.sql's FAIL 1 covers the DDL triggers.
    Later updates: `update.ps1` with `MigrationMode = 'Runner'` (docs/drishti/runbooks/windows-services.md); its dry run reads the
    same plan and fails when the runner would refuse.
 5b. **DBA** (DW-2): `psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -v backup=ckdrishti_backup -f backup-login.sql`,
-   then `\password ckdrishti_backup` (needs migration level 20261021000069 or later; it refuses before). Security review 1, SEC-2:
-   the login reads only what `pg_dump` of THIS database needs, through the NOLOGIN role `drishti_backup_reader` (its only member):
+   then `\password ckdrishti_backup` (needs migration level 20261021000071 or later; it refuses before). Security review 1, SEC-2:
+   the login reads only what `pg_dump` of THIS database needs, through the NOLOGIN role `drishti_backup_reader` (made by `bootstrap.sql` A2b as the superuser, so the owner can never make or administer it; its only member):
    SELECT on the tables and sequences of `public`, `auth`, `supabase_migrations` and on `vault.secrets` (ciphertext; the key is a
    file, never in a dump), with row-level security bypassed, plus default privileges for later tables. It is NOT a member of
    `pg_read_all_data` (that reads `pg_authid`, every role's password verifier), writes nothing (it no longer records "Last backup"
@@ -69,7 +73,9 @@ triggers; check.sql's FAIL 1 covers the DDL triggers.
 6. **DBA**: `$env:PGOPTIONS='-c event_triggers=off'; psql -h <host> -p <port> -U postgres -d ckdrishti -v owner=ckdrishti_owner -v backup=ckdrishti_backup -f check.sql`
    must end with `RESULT: every check passed`. Then PostgREST starts as `authenticator`. Besides the roles, logging and the Vault,
    it checks (security review 1): schema `extensions` belongs to a superuser and nobody else may create in it, every function in
-   it belongs to an extension and a superuser (24, 25), nobody but the key holder may create in `vault` (29), the backup login and
+   it belongs to an extension and a superuser (24, 25), every SECURITY DEFINER function of another role than the owner names `pg_temp`
+   last in its search_path (26, and 35 for the Vault), only the owner may create temporary objects (27), nobody but the key holder may
+   create in `vault` (29), the backup login and
    its reader (44 to 46), no trigger or rule on `housekeeping_runs` (51), `ssl = on` (60) and every `pg_hba.conf` line for this
    database and a Drishti role is `hostssl` (or `host` on the loopback address only), with `scram-sha-256`, `cert` or `reject` (61).
 7. **The application's data**: this release supports only this fresh install. Moving a copy of the current (Supabase) database
@@ -103,9 +109,13 @@ record when it is not true. A text not in the list is still refused.
 The key holder's functions call pgcrypto (`extensions.hmac`, `encrypt_iv`, `decrypt_iv`, `gen_random_bytes`) with the root key as an
 argument. Whoever could create, replace or rename a function in schema `extensions` would receive the key and run code as the key
 holder. So the schema and both extensions belong to the DBA's superuser (`bootstrap.sql` A3); nobody else may create in it (USAGE is
-granted to PUBLIC, as on Supabase); every key-holder function has `search_path = ''` and schema-qualifies every call (operators then
-resolve in `pg_catalog` only). `vault.sql` (version 4) takes the schema back from the application owner on an install made before this
-fix, revokes the owner's rights on it and refuses to continue when the schema holds a function that belongs to no extension (look at
+granted to PUBLIC, as on Supabase); every key-holder function has `search_path = pg_catalog, pg_temp` (vault.sql version 5) and
+schema-qualifies every call. With pg_temp named explicitly and LAST, names resolve in `pg_catalog` before the caller's temporary
+schema: functions and operators are never looked up there, and a temporary TYPE can no longer shadow a built-in one (security
+re-review 1, R1-N1: with `search_path = ''` the caller's temporary schema was searched FIRST for types, and a temporary domain
+`pg_temp.bytea` with a CHECK calling the caller's function ran that function as the key holder with the root key as its value).
+`vault.sql` (version 4 and later) takes the schema back from the application owner on an install made before this fix, revokes
+every role's rights on it (PUBLIC, the owner and any other grantee; then USAGE to PUBLIC again) and refuses to continue when the schema holds a function that belongs to no extension (look at
 it before anything else). The migrations do not need CREATE there (they call `extensions.digest`; `CREATE EXTENSION IF NOT EXISTS
 btree_gist` is skipped because it exists). check.sql 24, 25 and 29 report the state, and check 38 does not call the Vault at all while
 24 or 25 fails.
@@ -116,14 +126,18 @@ The NVR passwords are encrypted with the root key in the key file. Besides the V
 
 - **The application owner** (`ckdrishti_owner`, the migrations and the app server's services through their roles) decrypts every NVR
   password BY DESIGN: `vault._decrypt` and `vault.decrypted_secrets` are granted to it, without the key. The services that monitor and
-  show the NVRs (`service_role`, `monitor_worker`, `media_service`) receive plaintext passwords through the audited functions. After
-  SEC-1 the owner can NOT read the root key or run code as the key holder.
+  show the NVRs (`service_role`, `monitor_worker`, `media_service`) receive plaintext passwords through the audited functions. With
+  vault.sql version 5 the owner has no known way to read the root key or run code as the key holder: it can neither create in
+  `extensions` or `vault` (SEC-1) nor shadow a type the key holder's functions use (R1-N1), and checks 24 to 29 and 35 report the
+  state. (Up to version 4 it could, through a temporary type: R1-N1.) It is still the one role that decrypts everything.
 - **A DBA with a superuser login** can do anything: `SET ROLE drishti_vault_keyholder` and select `vault._key()`, read the key file
   (`pg_read_file`), replace any function, read the data folder. Superuser logins are only for the DBA, only from the server itself.
 - **A Windows administrator of the database server** can read the key file and the data folder, replace `pgcrypto.dll` or the
   PostgreSQL programs, read the PostgreSQL service's memory, and read any plaintext a log setting lets through (check.sql 11 to 19).
 - **Whoever holds a backup AND a copy of the key file** decrypts everything: keep the encrypted key-file copy apart from the dumps.
-  The backup login alone reads only ciphertext.
+  The backup login alone reads only NVR ciphertext, but it reads ALL of Supabase Auth's data: users' password hashes, two-step
+  (TOTP) secrets, sessions and refresh tokens. That is why every dump that leaves the server is encrypted, and why the backup
+  login's password file is locked down like a secret.
 - The key file's path is not a secret (security review 1, SEC-7): it is written in `vault._key()`'s body, which every role can read
   in the catalog, and in `pg_read_file` errors. Reading the FILE needs the PostgreSQL service account's file rights (or a superuser,
   or an administrator), so the path alone gives nothing; keeping it out of the catalog would need a setting or a table, which are
@@ -145,7 +159,7 @@ wait for the lock anyway):
    stored text changes, so each NVR's shared login state starts again once (one login attempt each; the refusal times are kept).
 3. `check.sql` again (check 38: every secret decrypts).
 
-Vault version 4 (security review 1, SEC-6) fails closed: `create_secret`, `update_secret` (when it writes a secret) and `rotate_key`
+Vault version 4 and later (security review 1, SEC-6) fails closed: `create_secret`, `update_secret` (when it writes a secret) and `rotate_key`
 first check that the key in use decrypts the canary secret (made by migration 20261021000041) and raise "the key in use does not
 decrypt the canary secret (wrong key file?): nothing was written" otherwise. A wrong key file after a restore can no longer re-encrypt
 an NVR password under the wrong key. Without a canary (before that migration) `update_secret` raises when the stored value does not

@@ -150,6 +150,16 @@ CREATE TEMP VIEW pg_temp.drishti_ext_foreign AS
   WHERE n.nspname = 'extensions'
     AND (NOT w.rolsuper
          OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass AND d.objid = o.oid AND d.deptype = 'e'));
+-- Security re-review 1, R1-N1 (check 26): SECURITY DEFINER functions of any role but the application owner whose search_path does
+-- not end with pg_temp (extension members and pg_catalog excluded; the owner's temporary functions of this script are the owner's).
+CREATE TEMP VIEW pg_temp.drishti_foreign_definers AS
+  SELECT p.oid::pg_catalog.regprocedure::text || ' (owner ' || pg_catalog.pg_get_userbyid(p.proowner) || ', ' ||
+         coalesce(pg_catalog.array_to_string(p.proconfig, ' '), 'no setting') || ')' AS what
+  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE p.prosecdef AND pg_catalog.pg_get_userbyid(p.proowner) <> :'owner'
+    AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(temp|toast)'
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e')
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) c WHERE c ~ '^search_path=.*pg_temp$');
 SELECT coalesce((SELECT w.rolsuper FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles w ON w.oid = n.nspowner WHERE n.nspname = 'extensions'), false)
    AND coalesce((SELECT bool_and(w.rolsuper) FROM pg_catalog.pg_extension x JOIN pg_catalog.pg_roles w ON w.oid = x.extowner
                  JOIN pg_catalog.pg_namespace n ON n.oid = x.extnamespace WHERE x.extname = 'pgcrypto' AND n.nspname = 'extensions'), false)
@@ -163,8 +173,11 @@ SELECT :'vault_schemas_safe'::boolean AND coalesce((
      AND NOT pg_catalog.has_schema_privilege(:'owner', n.oid, 'CREATE')
      AND (SELECT c.relkind = 'r' AND pg_catalog.pg_get_userbyid(c.relowner) = 'drishti_vault_keyholder'
           FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relname = 'secrets')
-     AND (SELECT p.prosecdef AND pg_catalog.pg_get_userbyid(p.proowner) = 'drishti_vault_keyholder' AND p.proconfig @> ARRAY['search_path=""']
+     AND (SELECT p.prosecdef AND pg_catalog.pg_get_userbyid(p.proowner) = 'drishti_vault_keyholder'
           FROM pg_catalog.pg_proc p WHERE p.oid = pg_catalog.to_regprocedure('vault._decrypt(uuid, text)'))
+     -- Security re-review 1, R1-N1: every vault function with pg_temp named LAST in its search_path (vault.sql version 5).
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = n.oid
+                     AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false))
   FROM pg_catalog.pg_namespace n WHERE n.nspname = 'vault'), false) AS vault_as_installed \gset
 \if :vault_as_installed
 INSERT INTO drishti_vault SELECT * FROM pg_temp.drishti_vault_read();
@@ -345,6 +358,21 @@ SELECT * FROM (
            'NOT AN EXTENSION''S OR NOT A SUPERUSER''S: ' || (SELECT pg_catalog.string_agg(f.what || ' (owner ' || f.owner_name || coalesce(', extension ' || f.ext, '') || ')', ', ' ORDER BY f.what)
                                                            FROM pg_temp.drishti_ext_foreign f))
   UNION ALL
+  -- Security re-review 1, R1-N1: a SECURITY DEFINER function runs with its owner's rights in the CALLER's session, where the caller's
+  -- temporary types could shadow built-ins unless pg_temp is named last. The application owner's own functions are its own rights
+  -- (and only it has TEMP: check 27); every other owner's (the key holder, a superuser, any other role) must name pg_temp last.
+  -- Invoker functions (Supabase Auth's auth.uid() and the like) run with the caller's own rights: a caller's temporary type can only
+  -- affect the caller.
+  SELECT 26, 'every SECURITY DEFINER function of a role other than the owner (outside pg_catalog and the extensions) names pg_temp last in its search_path',
+         CASE WHEN EXISTS (SELECT 1 FROM pg_temp.drishti_foreign_definers) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(f.what, ', ' ORDER BY f.what) FROM pg_temp.drishti_foreign_definers f)
+  UNION ALL
+  SELECT 27, 'only the owner (and superusers) may create temporary objects in this database (TEMP)',
+         CASE WHEN EXISTS (SELECT 1 FROM r WHERE NOT r.rolsuper AND r.rolname <> :'owner'
+                           AND pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'TEMP')) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(r.rolname, ', ' ORDER BY r.rolname) FROM r WHERE NOT r.rolsuper AND r.rolname <> :'owner'
+                 AND pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'TEMP'))
+  UNION ALL
   SELECT 29, 'nobody but the key holder (and superusers) may create in schema vault',
          CASE WHEN EXISTS (SELECT 1 FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'vault') THEN 'FAIL' ELSE 'ok' END,
          (SELECT 'CREATE: ' || pg_catalog.string_agg(s.who, ', ' ORDER BY s.who) FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'vault')
@@ -386,9 +414,12 @@ SELECT * FROM (
                AND NOT EXISTS (SELECT 1 FROM vfn WHERE pg_catalog.pg_get_userbyid(vfn.proowner) <> 'drishti_vault_keyholder') THEN 'ok' ELSE 'FAIL' END,
          (SELECT pg_catalog.obj_description(oid, 'pg_namespace') FROM pg_catalog.pg_namespace WHERE nspname = 'vault')
   UNION ALL
-  SELECT 35, 'every vault function: SECURITY DEFINER with search_path = ''''',
-         CASE WHEN EXISTS (SELECT 1 FROM vfn WHERE NOT prosecdef OR NOT coalesce('search_path=""' = ANY (proconfig), false)) THEN 'FAIL' ELSE 'ok' END,
-         (SELECT pg_catalog.string_agg(proname, ', ') FROM vfn WHERE NOT prosecdef OR NOT coalesce('search_path=""' = ANY (proconfig), false))
+  -- Security re-review 1, R1-N1: search_path = '' still searches the caller's temporary schema FIRST for type names (a temporary
+  -- domain named bytea ran the caller's code as the key holder). pg_temp must be named explicitly and LAST.
+  SELECT 35, 'every vault function: SECURITY DEFINER with search_path = pg_catalog, pg_temp (pg_temp last: no temporary type can shadow a built-in)',
+         CASE WHEN EXISTS (SELECT 1 FROM vfn WHERE NOT prosecdef OR NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (proconfig), false)) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(proname || ' ' || coalesce(pg_catalog.array_to_string(proconfig, ' '), '(no setting)'), ', ')
+          FROM vfn WHERE NOT prosecdef OR NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (proconfig), false))
   UNION ALL
   SELECT 36, 'vault functions: only the owner may execute, and only create_secret, update_secret, _decrypt',
          CASE WHEN NOT EXISTS (SELECT 1 FROM vfn_exec WHERE NOT (who = :'owner' AND proname IN ('create_secret', 'update_secret', '_decrypt')))

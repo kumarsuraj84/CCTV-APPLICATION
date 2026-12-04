@@ -367,3 +367,17 @@ describe('deploy/windows/postgres/check.sql: the superuser part reaches only pg_
     })
   }
 })
+
+// Security re-review 1, R1-N1: the key holder's functions name pg_temp explicitly and LAST in their search_path, so a caller's
+// temporary type (a domain named bytea, text, uuid ...) can never shadow a built-in one; search_path = '' searched pg_temp FIRST.
+describe('deploy/windows/postgres/vault.sql: every function has search_path = pg_catalog, pg_temp', () => {
+  const raw = readFileSync(path.join(ROOT, 'deploy', 'windows', 'postgres', 'vault.sql'), 'utf8').replace(/\r\n/g, '\n')
+  const code = raw.replace(/--[^\n]*/g, ' ')
+  it('each CREATE FUNCTION (the dynamic one in rotate_key included) sets it, and none sets search_path = empty', () => {
+    const creates = [...code.matchAll(/CREATE OR REPLACE FUNCTION vault\.\w+\([^)]*\)[\s\S]*?\bAS\b/g)].map((m) => m[0])
+    expect(creates.length).toBeGreaterThanOrEqual(12)
+    for (const c of creates) expect(c, c.slice(0, 60)).toMatch(/SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS$/)
+    expect(code).not.toMatch(/search_path\s*=\s*''/)
+    expect(code).not.toMatch(/search_path = %L/)
+  })
+})

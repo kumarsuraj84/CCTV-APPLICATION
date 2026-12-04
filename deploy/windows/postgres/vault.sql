@@ -16,6 +16,10 @@
 -- vault._key() is executable by nobody else, and no function returns the key. Superusers and the server's Windows administrators can
 -- still read it, and the application owner decrypts every secret by design: README.md "Who can read NVR passwords".
 -- Key rotation (a superuser, one transaction): SELECT vault.rotate_key('<absolute path of the NEW key file>'); see README.md.
+-- Security re-review 1, R1-N1 (version 5): every function here runs with search_path = pg_catalog, pg_temp, pg_temp named explicitly
+-- and LAST. With search_path = '' PostgreSQL still searches the caller's temporary schema FIRST for type and relation names, so a
+-- temporary domain named bytea or text (with a CHECK calling the caller's function) ran that function as the key holder with the key
+-- as its value. Listed last, pg_temp can no longer shadow a built-in type (functions and operators are never looked up there).
 \set ON_ERROR_STOP on
 SET search_path = pg_catalog, pg_temp;
 -- Security review 1, SEC-4: refused with event triggers on (PostgreSQL 17+; README.md: $env:PGOPTIONS='-c event_triggers=off').
@@ -31,8 +35,13 @@ DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session: s
 -- before anything else, and do not run the Vault with it).
 CREATE SCHEMA IF NOT EXISTS extensions;
 ALTER SCHEMA extensions OWNER TO CURRENT_USER;
+-- Security re-review 1, R1-N2: every grant on the schema is removed (PUBLIC, the owner, and any role the owner gave CREATE to before),
+-- then only USAGE is given back to PUBLIC.
 REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
 SELECT pg_catalog.format('REVOKE ALL ON SCHEMA extensions FROM %I', :'owner') \gexec
+SELECT DISTINCT pg_catalog.format('REVOKE ALL ON SCHEMA extensions FROM %I CASCADE', pg_catalog.pg_get_userbyid(a.grantee))
+FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a
+WHERE n.nspname = 'extensions' AND a.grantee <> 0 AND a.grantee <> n.nspowner \gexec
 GRANT USAGE ON SCHEMA extensions TO PUBLIC;
 SELECT coalesce(pg_catalog.string_agg(p.oid::pg_catalog.regprocedure::text, ', '), '') AS drishti_foreign_functions
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -54,7 +63,7 @@ CREATE SCHEMA IF NOT EXISTS vault AUTHORIZATION drishti_vault_keyholder;
 ALTER SCHEMA vault OWNER TO drishti_vault_keyholder;
 REVOKE ALL ON SCHEMA vault FROM PUBLIC;
 -- The Health page (migration 20261021000066) reads the version from this comment: keep "version <n>" at its end.
-COMMENT ON SCHEMA vault IS 'CityKart Drishti Vault replacement on pgcrypto, root key in a file (deploy/windows/postgres/vault.sql); version 4';
+COMMENT ON SCHEMA vault IS 'CityKart Drishti Vault replacement on pgcrypto, root key in a file (deploy/windows/postgres/vault.sql); version 5';
 
 SET ROLE drishti_vault_keyholder;
 
@@ -73,7 +82,7 @@ REVOKE ALL ON vault.secrets FROM PUBLIC;
 
 -- Reads a key file (64 hex characters, surrounding white space ignored). PRIVATE, like every function below that handles a key.
 CREATE OR REPLACE FUNCTION vault._read_key(p_path text) RETURNS bytea
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   t text;
   k bytea;
@@ -93,13 +102,13 @@ REVOKE ALL ON FUNCTION vault._read_key(text) FROM PUBLIC;
 -- vault.rotate_key() rewrites it.
 SELECT pg_catalog.format($fn$
 CREATE OR REPLACE FUNCTION vault._key() RETURNS bytea
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $body$ SELECT vault._read_key(%L) $body$;
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$ SELECT vault._read_key(%L) $body$;
 $fn$, :'key_path') \gexec
 REVOKE ALL ON FUNCTION vault._key() FROM PUBLIC;
 
 -- Equal byte strings, compared without an early exit (every byte is read whatever the first difference).
 CREATE OR REPLACE FUNCTION vault._equal(a bytea, b bytea) RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   d integer := 0;
 BEGIN
@@ -115,7 +124,7 @@ $$;
 REVOKE ALL ON FUNCTION vault._equal(bytea, bytea) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION vault._encrypt_with(k bytea, p_id uuid, p_plain text) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   iv bytea;
   ct bytea;
@@ -133,7 +142,7 @@ $$;
 REVOKE ALL ON FUNCTION vault._encrypt_with(bytea, uuid, text) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION vault._decrypt_with(k bytea, p_id uuid, p_secret text) RETURNS text
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   raw bytea;
   n integer;
@@ -164,7 +173,7 @@ $$;
 REVOKE ALL ON FUNCTION vault._decrypt_with(bytea, uuid, text) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION vault._encrypt(p_id uuid, p_plain text) RETURNS text
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT vault._encrypt_with(vault._key(), p_id, p_plain)
 $$;
 REVOKE ALL ON FUNCTION vault._encrypt(uuid, text) FROM PUBLIC;
@@ -173,7 +182,7 @@ REVOKE ALL ON FUNCTION vault._encrypt(uuid, text) FROM PUBLIC;
 -- secret (drishti_vault_canary, made by migration 20261021000041) exists, it must decrypt to its value with key k, otherwise this
 -- raises: nothing is written under a wrong key. Answers true when the canary was there and verified, false when there is none yet.
 CREATE OR REPLACE FUNCTION vault._check_key(k bytea) RETURNS boolean
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   c record;
   v text;
@@ -198,7 +207,7 @@ REVOKE ALL ON FUNCTION vault._check_key(bytea) FROM PUBLIC;
 -- Decrypts one stored value of one row. Executable by the application owner only (needed: a view's functions are checked against
 -- the querying role). It can only decrypt values made with this key for that row id: a changed or moved value fails its check.
 CREATE OR REPLACE FUNCTION vault._decrypt(p_id uuid, p_secret text) RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT vault._decrypt_with(vault._key(), p_id, p_secret)
 $$;
 REVOKE ALL ON FUNCTION vault._decrypt(uuid, text) FROM PUBLIC;
@@ -212,7 +221,7 @@ REVOKE ALL ON vault.decrypted_secrets FROM PUBLIC;
 -- encrypts it with an UPDATE in the same transaction, so the plain value reaches the WAL).
 CREATE OR REPLACE FUNCTION vault.create_secret(new_secret text, new_name text DEFAULT NULL, new_description text DEFAULT '', new_key_id uuid DEFAULT NULL)
 RETURNS uuid
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_id uuid := pg_catalog.gen_random_uuid();
   k bytea := vault._key();
@@ -234,7 +243,7 @@ REVOKE ALL ON FUNCTION vault.create_secret(text, text, text, uuid) FROM PUBLIC;
 -- not decrypt raises instead: a wrong key cannot be told from a damaged value, so nothing is written.
 CREATE OR REPLACE FUNCTION vault.update_secret(secret_id uuid, new_secret text DEFAULT NULL, new_name text DEFAULT NULL, new_description text DEFAULT NULL, new_key_id uuid DEFAULT NULL)
 RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_same boolean := false;
   k bytea;
@@ -269,7 +278,7 @@ REVOKE ALL ON FUNCTION vault.update_secret(uuid, text, text, text, uuid) FROM PU
 -- table wait for it (EXCLUSIVE lock; readers continue). Returns the number of secrets re-encrypted. The old key file is not touched:
 -- keep it (encrypted, apart from the dumps) until the backups made with it have expired.
 CREATE OR REPLACE FUNCTION vault.rotate_key(p_new_key_path text) RETURNS integer
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   k_old bytea := vault._key();
   k_new bytea;
@@ -289,8 +298,8 @@ BEGIN
     UPDATE vault.secrets s SET secret = vault._encrypt_with(k_new, r.id, vault._decrypt_with(k_old, r.id, r.secret)) WHERE s.id = r.id;
     n := n + 1;
   END LOOP;
-  EXECUTE pg_catalog.format('CREATE OR REPLACE FUNCTION vault._key() RETURNS bytea LANGUAGE sql STABLE SECURITY DEFINER SET search_path = %L AS %L',
-                            '', pg_catalog.format('SELECT vault._read_key(%L)', p_new_key_path));
+  EXECUTE pg_catalog.format('CREATE OR REPLACE FUNCTION vault._key() RETURNS bytea LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS %L',
+                            pg_catalog.format('SELECT vault._read_key(%L)', p_new_key_path));
   -- Read back with the key now in use (raises on the first secret that does not decrypt).
   PERFORM vault._decrypt(s.id, s.secret) FROM vault.secrets s;
   RETURN n;
