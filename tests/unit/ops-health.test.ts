@@ -84,6 +84,19 @@ describe('assessHealth (P5.4)', () => {
     expect(check(h, 'vault').summary).toMatch(/root key/)
   })
 
+  it('DW-1: the Vault check says which implementation is in use; the pgcrypto one failing points at its key file and check.sql', () => {
+    const fact = (v: OpsDbStatus['vault']) => check(assessHealth(inputs({ db: { ok: true, status: dbStatus({ vault: v }), latencyMs: 5 } })), 'vault')
+    expect(fact({ ok: true, implementation: 'supabase_vault', version: '0.3.1' }).facts).toEqual([['Implementation', 'Supabase Vault (supabase_vault 0.3.1)']])
+    expect(fact({ ok: true, implementation: 'drishti_pgcrypto', version: '2' }).facts).toEqual([['Implementation', 'Drishti Vault on pgcrypto, root key in a file (version 2)']])
+    expect(fact({ ok: true, implementation: 'unknown', version: null }).facts[0][1]).toMatch(/^Not recognised/)
+    expect(fact({ ok: true }).facts[0][1]).toMatch(/older than migration 20261021000066/)
+    const bad = fact({ ok: false, implementation: 'drishti_pgcrypto', version: '2' })
+    expect(bad.state).toBe('failed')
+    expect(bad.summary).toMatch(/Vault key file the database server reads/)
+    expect(bad.summary).toMatch(/deploy\/windows\/postgres\/check\.sql/)
+    expect(fact({ ok: false, implementation: 'supabase_vault', version: '0.3.1' }).summary).toMatch(/root key/)
+  })
+
   it('the gateway not answering fails; answering without checking its connections is a warning', () => {
     expect(check(assessHealth(inputs({ gateway: { ok: false } })), 'gateway').state).toBe('failed')
     const notVerifying = assessHealth(inputs({ gateway: { ok: true, health: { status: 'not_verifying', registry: 'failing', openSessions: 0, lastValidationAgeSec: 90, validateEverySec: 15, failClosedAfterSec: 60 } } }))

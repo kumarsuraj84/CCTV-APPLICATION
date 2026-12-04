@@ -19,11 +19,14 @@ export type DetailedHealth = { status: 'ok' | 'degraded'; build: string; checked
 export type OpsDbStatus = {
   db_time: string
   migration: { level: string | null; applied: number }
-  vault: { ok: boolean }
+  /** DW-1 (migration 0066): which Vault the database uses, and its version (absent before 0066). */
+  vault: { ok: boolean; implementation?: VaultImplementation; version?: string | null }
   housekeeping: { task: string; last_run_at: string; removed: number; db_role: string }[]
   /** Migration 0046: whether the test fixture switch is on, and whether the database is marked as a production one. */
   test_fixtures?: { on: boolean; production: boolean }
 }
+/** supabase_vault (Supabase's extension) or the pgcrypto replacement of deploy/windows/postgres/vault.sql (a plain PostgreSQL server). */
+export type VaultImplementation = 'supabase_vault' | 'drishti_pgcrypto' | 'unknown'
 export type DiskInfo = { path: string; freeBytes: number; totalBytes: number }
 
 export type HealthInputs = {
@@ -76,15 +79,26 @@ function database(i: HealthInputs): HealthCheck {
   return { ...base, state: 'ok', summary: `Answering (${i.db.latencyMs} ms).`, facts: [['Answer time', `${i.db.latencyMs} ms`]] }
 }
 
+/** DW-1: the plain words for the Vault in use (the Health page fact "Implementation"). */
+export function vaultImplementationLabel(v: { implementation?: VaultImplementation; version?: string | null }): string {
+  const version = v.version ? ` ${v.version}` : ''
+  if (v.implementation === 'supabase_vault') return `Supabase Vault (supabase_vault${version})`
+  if (v.implementation === 'drishti_pgcrypto') return `Drishti Vault on pgcrypto, root key in a file (version${version || ' not recorded'})`
+  if (v.implementation === 'unknown') return 'Not recognised (neither supabase_vault nor the pgcrypto replacement)'
+  return 'Not reported (the database is older than migration 20261021000066)'
+}
+
 function vault(i: HealthInputs): HealthCheck {
   const base = { key: 'vault' as const, label: 'Vault (saved NVR logins)' }
   if (!i.db.ok) return { ...base, state: 'unknown', summary: 'Not known: the database could not be read.', facts: [] }
-  return i.db.status.vault.ok
-    ? { ...base, state: 'ok', summary: "Saved NVR logins can be read back (the Vault's check value decrypts).", facts: [] }
-    : {
-        ...base, state: 'failed', facts: [],
-        summary: "The Vault's check value does not decrypt: the Vault root key of this server is not the one the NVR logins were saved with (restore the root key file with the backup; docs/drishti/runbooks/backup-restore.md).",
-      }
+  const v = i.db.status.vault
+  const facts: [string, string][] = [['Implementation', vaultImplementationLabel(v)]]
+  if (v.ok) return { ...base, state: 'ok', facts, summary: "Saved NVR logins can be read back (the Vault's check value decrypts)." }
+  // DW-1: the key of the pgcrypto replacement is a file the database server reads (deploy/windows/postgres/README.md).
+  const fix = v.implementation === 'drishti_pgcrypto'
+    ? 'the Vault key file the database server reads is not the one the NVR logins were saved with, or it cannot be read (the database administrator restores the key file kept with the backups and runs deploy/windows/postgres/check.sql; deploy/windows/postgres/README.md)'
+    : 'the Vault root key of this server is not the one the NVR logins were saved with (restore the root key file with the backup; docs/drishti/runbooks/backup-restore.md)'
+  return { ...base, state: 'failed', facts, summary: `The Vault's check value does not decrypt: ${fix}.` }
 }
 
 function gateway(i: HealthInputs): HealthCheck {
