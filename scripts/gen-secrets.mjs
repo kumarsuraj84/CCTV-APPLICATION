@@ -14,7 +14,7 @@
 //                                                        P5.4: the production skeleton, one file per Windows service (web.env,
 //                                                        worker.env, gateway.env, go2rtc.env), outside the repository only, never over
 //                                                        an existing file
-//   node scripts/gen-secrets.mjs --production --data-services --out-dir <folder> [--db-host H] [--db-port P] [--db-name N]
+//   node scripts/gen-secrets.mjs --production --data-services --out-dir <folder> [--db-host H] [--db-port P] [--db-name N] [--db-ca-file F]
 //                                                        [--public-url https://...] [--jwt-secret-env NAME]
 //                                                        DW-2: a plain PostgreSQL server without the Supabase stack: also
 //                                                        postgrest.env and auth.env for the services DrishtiPostgrest and DrishtiAuth,
@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
 import { parseEnvOutput } from './lib/env-output.mjs'
 import { ALL_KEYS, plan, render, SERVICE_KEYS, valueFor } from './lib/gen-secrets-core.mjs'
 import { dataServiceSettings, envValue, insideDir, PRODUCTION_FILES, productionEnvFiles, rotateApiKeysText } from './lib/prod-env.mjs'
-import { lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
+import { copyAcl, lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
 
 const args = process.argv.slice(2)
 const flag = (name) => args.find((a) => a === `--${name}` || a.startsWith(`--${name}=`))
@@ -52,8 +52,8 @@ const list = (v) => new Set(String(v).split(',').map((s) => s.trim()).filter(Boo
 
 // DW-2 fix round 1 (R5): --rotate-service-keys --config-dir <folder>: new anon and service_role keys (one year) signed with the
 // existing JWT secret (PGRST_JWT_SECRET of postgrest.env), written into web.env in place of the old ones. Everything is computed first;
-// the new text goes into a locked temporary copy, then web.env is rewritten in place (its access rules kept); if that write fails the
-// old text is put back. Names and expiry dates only are printed. Then: update.ps1 (the anon key is built into the pages), which
+// the new text goes into a locked temporary file inside the configuration folder, takes web.env's access rules and replaces web.env by an
+// atomic rename (re-review RR1-N2); nothing changes if a key line is missing. Names and expiry dates only are printed. Then: update.ps1 (the anon key is built into the pages), which
 // restarts the services (secret-rotation.md).
 if (args.includes('--rotate-service-keys')) {
   const dirArg = valueOf('config-dir')
@@ -74,23 +74,24 @@ if (args.includes('--rotate-service-keys')) {
     console.log(`Dry run (nothing written): would replace ${when.join(' and ')} in ${webFile}.`)
     process.exit(0)
   }
+  // Re-review RR1-N2: written atomically. The new text goes into a temporary file in a locked folder INSIDE the configuration folder
+  // (the same volume, so the rename is atomic; locked before the keys go in, re-review M-new-5), which then takes web.env's own access
+  // rules (the service account's read right) and replaces web.env by a rename: web.env is at every moment either the old or the new
+  // file, never half written. It is then read back.
   const work = lockedWorkDir(dir)
   try {
     const tmp = path.join(work.dir, `web.env.tmp-${process.pid}`)
     writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' })
     lockPath(tmp)
+    copyAcl(webFile, tmp)
     writeFileSync(tmp, result.text, { mode: 0o600 })
+    if (readFileSync(webFile, 'utf8') !== before) fail('web.env changed while the new keys were made: nothing was changed. Run it again.')
     try {
-      writeFileSync(webFile, result.text)
+      renameSync(tmp, webFile)
     } catch (e) {
-      try { writeFileSync(webFile, before) } catch { /* the complete new text stays in the locked temporary copy */ }
-      fail(`web.env could not be written (${e instanceof Error ? e.message : e}); the old keys were put back.`)
+      fail(`web.env could not be replaced (${e instanceof Error ? e.message : e}); it is unchanged.`)
     }
-    if (readFileSync(webFile, 'utf8') !== result.text) {
-      writeFileSync(webFile, before)
-      fail('web.env did not read back as written; the old keys were put back.')
-    }
-    rmSync(tmp, { force: true })
+    if (readFileSync(webFile, 'utf8') !== result.text) fail('web.env did not read back as written: look at it (the old keys are in the configuration backup).')
   } finally {
     work.done()
   }
@@ -121,7 +122,7 @@ if (args.includes('--production')) {
     if (publicUrl !== undefined && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(publicUrl)) fail('--public-url must be the https address people open, for example https://drishti.citykart.example (no path).')
     let ds
     try {
-      ds = dataServiceSettings({ jwtSecret, dbHost: valueOf('db-host'), dbPort: valueOf('db-port'), dbName: valueOf('db-name'), publicUrl })
+      ds = dataServiceSettings({ jwtSecret, dbHost: valueOf('db-host'), dbPort: valueOf('db-port'), dbName: valueOf('db-name'), dbCaFile: valueOf('db-ca-file'), publicUrl })
     } catch (e) {
       fail(String(e instanceof Error ? e.message : e))
     }

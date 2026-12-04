@@ -123,7 +123,10 @@ const enc = encodeURIComponent
  * the API address, the anon and service_role keys), and the names of the two database logins whose passwords the DBA must set to the
  * generated ones (the values stay in the files: nothing is printed). The JWT secret is generated unless given (`jwtSecret`).
  * Mirrors the settings proved in docs/drishti/winpg-proof.md (sign-in, two-step codes, the integration suite).
- * @param {{ jwtSecret?: string, dbHost?: string, dbPort?: number|string, dbName?: string, publicUrl?: string, lifetimeSec?: number,
+ * DW-2 security round (TLS): with `dbCaFile` (the CA file that signed the database server's certificate, on the app server) both
+ * addresses carry sslmode=verify-full and sslrootcert=<it>: the services check the server's certificate and name. A database server
+ * that is not this machine (not 127.0.0.1, ::1 or localhost) is refused without it: the logins' passwords would cross the network.
+ * @param {{ jwtSecret?: string, dbHost?: string, dbCaFile?: string, dbPort?: number|string, dbName?: string, publicUrl?: string, lifetimeSec?: number,
  *   authenticatorPassword?: string, authPassword?: string, ports?: { api: number, rest: number, auth: number } }} [o]
  */
 export function dataServiceSettings(o = {}) {
@@ -135,6 +138,12 @@ export function dataServiceSettings(o = {}) {
   const db = o.dbName ?? 'ckdrishti'
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(db)) throw new Error('The database name must be a plain lower-case name.')
   if (!/^[A-Za-z0-9.-]+$/.test(host) || !/^\d{1,5}$/.test(port)) throw new Error('The database host and port must be plain values.')
+  const caFile = o.dbCaFile ?? ''
+  if (caFile && !/^(?:[A-Za-z]:[\\/]|\/)[^\r\n"'%?#&=]+$/.test(caFile)) throw new Error('The database CA file must be a full path (no quotes, %, ?, #, & or =).')
+  if (!caFile && !['127.0.0.1', '::1', 'localhost'].includes(host.toLowerCase())) {
+    throw new Error(`The database server ${host} is not this machine: the CA file of its certificate is needed (--db-ca-file), so the services connect with TLS and check the server (sslmode=verify-full).`)
+  }
+  const tls = caFile ? `?sslmode=verify-full&sslrootcert=${enc(caFile)}` : ''
   const restPw = o.authenticatorPassword ?? randomBytes(32).toString('base64url')
   const authPw = o.authPassword ?? randomBytes(32).toString('base64url')
   const api = `http://127.0.0.1:${ports.api}`
@@ -147,7 +156,7 @@ export function dataServiceSettings(o = {}) {
   ]
   const rest = [
     ...head('data API (service DrishtiPostgrest, account NT SERVICE\\DrishtiPostgrest; PostgREST reads only these variables)'),
-    `PGRST_DB_URI=postgres://authenticator:${enc(restPw)}@${host}:${port}/${db}`,
+    `PGRST_DB_URI=postgres://authenticator:${enc(restPw)}@${host}:${port}/${db}${tls}`,
     'PGRST_DB_SCHEMAS=public', 'PGRST_DB_ANON_ROLE=anon', 'PGRST_DB_EXTRA_SEARCH_PATH=public,extensions', 'PGRST_DB_MAX_ROWS=1000',
     `PGRST_JWT_SECRET=${jwtSecret}`,
     '# Loopback only: the API site of Caddy (127.0.0.1) is the only caller.',
@@ -157,7 +166,7 @@ export function dataServiceSettings(o = {}) {
     ...head('sign-in service (service DrishtiAuth, account NT SERVICE\\DrishtiAuth; Supabase Auth, Windows build)'),
     'GOTRUE_API_HOST=127.0.0.1', `GOTRUE_API_PORT=${ports.auth}`, `API_EXTERNAL_URL=${api}/auth/v1`,
     'GOTRUE_DB_DRIVER=postgres',
-    `GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:${enc(authPw)}@${host}:${port}/${db}`,
+    `GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:${enc(authPw)}@${host}:${port}/${db}${tls}`,
     'GOTRUE_DB_NAMESPACE=auth', 'DB_NAMESPACE=auth', 'GOTRUE_DB_MAX_POOL_SIZE=10',
     '# The address people open (NEXT_PUBLIC_APP_URL of web.env): fill it; Auth refuses to start without it.',
     `GOTRUE_SITE_URL=${publicUrl}`, `GOTRUE_URI_ALLOW_LIST=${publicUrl}`,
@@ -224,8 +233,14 @@ export function rotateApiKeysText(o) {
     if (!claims || claims.role !== role || sig !== parts[2]) throw new Error(`${key} in web.env is not a ${role} key signed with this JWT secret: nothing was changed (is it the same installation?).`)
     const fresh = signApiKey(o.jwtSecret, role, { now: o.now, lifetimeSec: o.lifetimeSec })
     expires[key] = /** @type {number} */ (peekClaims(fresh)?.exp)
-    const re = new RegExp(`^(\s*${key}\s*=).*$`, 'm')
+    // Re-review RR1-N2: String.raw keeps \s a whitespace class (a plain template turned it into the letter s, so nothing matched and
+    // the old key was silently kept). Indentation and spaces around = are accepted, as envValue reads them; the line must be found
+    // exactly once and must read back as the new key, or nothing is changed.
+    const re = new RegExp(String.raw`^([ \t]*${key}[ \t]*=)[^\r\n]*$`, 'gm')
+    const found = text.match(re)?.length ?? 0
+    if (found !== 1) throw new Error(`${key} is ${found === 0 ? 'not found as a KEY=value line' : `found ${found} times`} in web.env: nothing was changed.`)
     text = text.replace(re, (_m, head) => `${head}${fresh}`)
+    if (envValue(text, key) !== fresh) throw new Error(`${key} could not be replaced in web.env: nothing was changed.`)
   }
   return { text, expires }
 }

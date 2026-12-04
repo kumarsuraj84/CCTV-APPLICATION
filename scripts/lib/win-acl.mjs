@@ -77,6 +77,23 @@ export function lockPath(p, { folder = false } = {}) {
 }
 
 /**
+ * Re-review RR1-N2: gives `to` exactly the access rules of `from` (the DACL, inheritance flag included; the owner is not touched), so
+ * a file that replaces `from` by a rename keeps, for example, the service account's read right that drishti-services.ps1 granted.
+ * The paths go through the environment, never a command line. Recording mode (DRISHTI_ACL_RECORD): written to the record instead.
+ */
+export function copyAcl(from, to) {
+  if (!isWindows) return
+  const rec = recording(to)
+  if (rec) {
+    appendFileSync(rec, JSON.stringify({ copyAcl: path.resolve(to), from: path.resolve(from) }) + '\n')
+    return
+  }
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const script = "$ErrorActionPreference='Stop'; $s = (Get-Acl -LiteralPath $env:DRISHTI_ACL_FROM).GetSecurityDescriptorSddlForm('Access'); $t = Get-Acl -LiteralPath $env:DRISHTI_ACL_TO; $t.SetSecurityDescriptorSddlForm($s, 'Access'); Set-Acl -LiteralPath $env:DRISHTI_ACL_TO -AclObject $t"
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', env: { ...process.env, DRISHTI_ACL_FROM: from, DRISHTI_ACL_TO: to } })
+}
+
+/**
  * Re-review M-new-5: a folder for the temporary copies, next to the target, created and locked BEFORE any file is made in it. A file
  * made inside then takes the locked rules from the start, even when the target's own folder is not locked (a user who opens a
  * handle early could otherwise keep it). Elsewhere (not Windows) it is the target's folder itself. Returns { dir, done() }.
