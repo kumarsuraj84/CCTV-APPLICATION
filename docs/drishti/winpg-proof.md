@@ -647,3 +647,35 @@ Verdict of re-review 3: safe for a supervised pilot. Fixed on the SQL side, prov
 
 Not proved: anything on a CityKart server; the scripts' side (switching the migrator's login on and off around `auth migrate`,
 the runbook's steps) is DW-2's.
+
+## 19. Security re-review 4 (2026-12-04): R4-N1, R4-N2 and the label of check 74
+
+Verdict of re-review 4: safe for a supervised pilot, two Low items. Fixed on the SQL side and proved on the throwaway PostgreSQL 17
+cluster (port 55440 under the scratchpad, database `ckdrishti_r4` of section 18, stopped afterwards; no CityKart server touched).
+No real install of the earlier layout exists: R4-N1 protects future conversions only.
+
+1. **R4-N1 (Low)**: settings the owner gave `drishti_auth` while it administered it survived the conversion. `bootstrap.sql` now
+   removes every per-role setting of `drishti_auth`, `drishti_auth_migrator` and `drishti_auth_owner`, role-wide and in every
+   database (`ALTER ROLE ... RESET ALL`, `ALTER ROLE ... IN DATABASE ... RESET ALL`), after its guard and before it sets its own
+   again; its refusal message and the README say so. New check 77 FAILs on any setting of the three roles but `bootstrap.sql`'s
+   role-wide ones.
+   - The earlier layout rebuilt (the superuser gave the owner ADMIN on `drishti_auth`); as the owner,
+     `ALTER ROLE drishti_auth IN DATABASE ckdrishti_r4 SET search_path = public, pg_catalog, auth` and a role-wide
+     `statement_timeout`; as the superuser, a per-database `search_path` on `drishti_auth_owner` and `work_mem` on the migrator.
+     A new `drishti_auth` session showed `public, pg_catalog, auth`. check.sql: 73 FAIL (the owner's ADMIN), 77 FAIL naming every
+     setting.
+   - `REVOKE drishti_auth FROM ckdrishti_owner CASCADE`, then `bootstrap.sql`: exit 0; `pg_db_role_setting` holds only
+     `drishti_auth {search_path=auth, idle_in_transaction_session_timeout=60000}` and
+     `drishti_auth_migrator {role=drishti_auth_owner, search_path=auth}`; a new `drishti_auth` session shows `auth`; every check
+     passed.
+2. **R4-N2 (Low)**: check 74 now also follows an operator to its function (`pg_operator.oprcode`) and reads the constraints of
+   every domain an Auth column uses (directly, as an array element, or as the base of another domain; a recursive temporary view
+   `pg_temp.drishti_auth_dom`, so the main view keeps the scanner's alias rules). Planted with a function in schema `zz`:
+   `CHECK (email OPERATOR(zz.===) email)` on `auth.users` and a column of domain `zz.d1` (over `zz.d0 CHECK (zz.ok(VALUE))`) on
+   `auth.sessions`: 74 FAIL, "constraint d0_check of domain zz.d0 (an Auth column uses it) calls zz.ok(text), constraint r5_op on
+   table auth.users calls zz.eq(text,text) (operator zz.===(text,text))". Removed: every check passed.
+3. **Cosmetic**: the detail of check 74 no longer repeats the kind ("constraint constraint ...", "default default value ...").
+4. Tests: `tests/unit/migration-runner.test.ts` 41 passed (the reviewer's scanner of the superuser part included); lint and
+   typecheck clean. The cluster was stopped.
+
+Not proved: anything on a CityKart server.
