@@ -275,6 +275,13 @@ namespace Drishti
     }
 
     /// <summary>Runs the program, restarts it when it ends by itself, stops it cleanly on request.</summary>
+    // Re-review RR1-N1 / RR1-N4: a pinned file that is not the pinned one, or a file in a program folder that is not pinned. Never retried:
+    // the service stops and reports the failure to the Service Control Manager (it must never show "Running" without its program).
+    public sealed class PinRefusedException : Exception
+    {
+        public PinRefusedException(string message) : base(message) { }
+    }
+
     public sealed class Supervisor
     {
         private readonly HostConfig cfg;
@@ -344,20 +351,49 @@ namespace Drishti
         private void CheckPins()
         {
             ReleasePins();
+            List<string> known = new List<string>();
+            List<string> dirs = new List<string>();
             foreach (string[] pin in cfg.Pins)
             {
+                string full = Path.GetFullPath(pin[1]);
+                known.Add(full.ToLowerInvariant());
+                string d = Path.GetDirectoryName(full).ToLowerInvariant();
+                if (!dirs.Contains(d)) dirs.Add(d);
                 FileStream f;
                 try { f = new FileStream(pin[1], FileMode.Open, FileAccess.Read, FileShare.Read); }
-                catch (Exception e) { ReleasePins(); throw new InvalidDataException("REFUSED: the pinned file " + pin[1] + " cannot be read (" + e.Message + "); the program is not started"); }
+                catch (Exception e) { ReleasePins(); throw new PinRefusedException("REFUSED: the pinned file " + pin[1] + " cannot be read (" + e.Message + "); the program is not started"); }
                 pinned.Add(f);
                 string got;
                 using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
                 {
                     got = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
                 }
-                if (got != pin[0]) { ReleasePins(); throw new InvalidDataException("REFUSED: " + pin[1] + " has SHA-256 " + got + ", not the pinned " + pin[0] + "; the program is not started (put the approved file back: update.ps1, install-citykart.md)"); }
+                if (got != pin[0]) { ReleasePins(); throw new PinRefusedException("REFUSED: " + pin[1] + " has SHA-256 " + got + ", not the pinned " + pin[0] + "; the program is not started (put the approved file back: update.ps1, install-citykart.md)"); }
+            }
+            // RR1-N4: the program folders hold the pinned files and nothing else (a planted DLL next to the program would be loaded by it).
+            foreach (string d in dirs)
+            {
+                foreach (string e in Directory.GetFileSystemEntries(d))
+                {
+                    if (!known.Contains(Path.GetFullPath(e).ToLowerInvariant()))
+                    {
+                        ReleasePins();
+                        throw new PinRefusedException("REFUSED: " + e + " is in the program folder but not pinned (only the pinned files may be there); the program is not started (remove it: drishti-services.ps1 -Action Audit)");
+                    }
+                }
             }
         }
+
+        /// <summary>RR1-N1: the pin check alone (service start): throws PinRefusedException; nothing stays open.</summary>
+        public void CheckPinsOnce()
+        {
+            try { CheckPins(); } finally { ReleasePins(); }
+        }
+
+        /// <summary>RR1-N1: set when the program was refused for good (a pin); the loop has ended.</summary>
+        public string Fatal;
+        /// <summary>RR1-N1: called once, from the loop's thread, when the program is refused for good.</summary>
+        public Action<string> OnFatal;
 
         private Process Launch()
         {
@@ -395,6 +431,16 @@ namespace Drishti
                 DateTime startedAt = DateTime.UtcNow;
                 Process p;
                 try { p = Launch(); }
+                catch (PinRefusedException e)
+                {
+                    // RR1-N1: never retried. The service stops with an error the Service Control Manager reports (not "Running").
+                    ReleasePins();
+                    log.Host("could not start, for good: " + e.Message + "; the service stops");
+                    Fatal = e.Message;
+                    Action<string> f = OnFatal;
+                    if (f != null) f(e.Message);
+                    break;
+                }
                 catch (Exception e)
                 {
                     ReleasePins();
@@ -455,9 +501,27 @@ namespace Drishti
             CanShutdown = true;
         }
 
+        // Windows error 13 (ERROR_INVALID_DATA): the code the Service Control Manager reports for a refused program file.
+        private const int RefusedExitCode = 13;
+
         protected override void OnStart(string[] args)
         {
             sup = new Supervisor(cfg);
+            // RR1-N1: the pins are checked before the service reports "Running": a refused file makes the start itself fail.
+            try { sup.CheckPinsOnce(); }
+            catch (PinRefusedException e)
+            {
+                ExitCode = RefusedExitCode;
+                EventLog.WriteEntry(cfg.Name + ": " + e.Message, EventLogEntryType.Error);
+                throw;
+            }
+            // A later start of the program (after a crash) that is refused stops the service with the same error.
+            sup.OnFatal = delegate (string why)
+            {
+                ExitCode = RefusedExitCode;
+                try { EventLog.WriteEntry(cfg.Name + ": " + why, EventLogEntryType.Error); } catch (Exception) { }
+                new Thread(delegate () { Stop(); }).Start();
+            };
             sup.Start();
         }
 
@@ -497,7 +561,8 @@ namespace Drishti
             Supervisor sup = new Supervisor(cfg);
             sup.Start();
             string stopFile = Path.Combine(cfg.LogDir, "stop.request");
-            while (!File.Exists(stopFile)) Thread.Sleep(250);
+            while (!File.Exists(stopFile) && sup.Fatal == null) Thread.Sleep(250);
+            if (sup.Fatal != null) { sup.Stop(); Console.Error.WriteLine(sup.Fatal); return 4; } // RR1-N1: refused for good
             File.Delete(stopFile);
             bool clean = sup.Stop();
             return clean ? 0 : 1;
