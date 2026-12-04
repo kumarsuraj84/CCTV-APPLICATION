@@ -116,10 +116,15 @@ domain-joined).
    `scripts/db-migrate.mjs`, then the read-only `check.sql` the superuser runs) is in `deploy/windows/postgres/README.md` (DRAFT). `bootstrap.sql` also makes the
    server-wide roles `drishti_vault_keyholder` and `drishti_backup_reader` as the superuser, before the application owner can log in
    (security re-review 1, R1-N3), and also (security re-review 2, R2-N1 and R2-N3) the backup login `ckdrishti_backup` (NOLOGIN until
-   `backup-login.sql`), `drishti_auth_owner` (owns Supabase Auth's schema `auth`; nobody logs in as it) and `drishti_auth_migrator`
+   `backup-login.sql`), `drishti_auth_owner` (owns Supabase Auth's schema `auth`; nobody logs in as it), `drishti_auth_migrator`
    (the login for Supabase Auth's migrations only; its password is the DBA's, set with `\password drishti_auth_migrator` and typed
-   for each `auth migrate`, never stored in `auth.env`). After each `auth migrate` the superuser runs `auth-ownership.sql`. If one
-   of these roles already exists on the instance and a non-superuser administers it, bootstrap.sql refuses: tell us before dropping it.
+   for each `auth migrate`, never stored in `auth.env`; NOLOGIN except during a migrate: the superuser runs
+   `ALTER ROLE drishti_auth_migrator LOGIN` before it and `NOLOGIN` after it, even when it fails) and, since security re-review 3
+   (R3-N1), Supabase Auth's runtime login `drishti_auth` (the superuser sets its password with `\password drishti_auth`; it goes into
+   `auth.env`). After each `auth migrate` the superuser runs `auth-ownership.sql`. If one of these roles already exists on the
+   instance and a non-superuser administers it, bootstrap.sql refuses: tell us before dropping it. Supabase Auth's migrations also
+   need a role named `postgres`: the usual superuser of a Windows install is it; on an instance without one, bootstrap.sql makes a
+   `postgres` role that cannot log in and holds nothing (check 76). Do not make `postgres` a non-superuser that can log in.
 5. The Vault key file (64 hex characters), readable only by this instance's service account, and an encrypted copy kept apart
    from the database backups.
 6. Backups of this instance (who, how often, where on the NAS) and the restore owner (restores need a superuser).

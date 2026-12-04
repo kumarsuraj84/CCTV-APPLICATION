@@ -604,3 +604,46 @@ Proof on the throwaway PostgreSQL 17 cluster (127.0.0.1:55440, TLS on), with the
    stopped.
 
 Not proved: anything on a CityKart server; an Auth version upgrade that adds migrations (the migrator path is the same).
+
+## 18. Security re-review 3 (2026-12-04): R3-N1 and the three notes
+
+Verdict of re-review 3: safe for a supervised pilot. Fixed on the SQL side, proved on the throwaway PostgreSQL 17 cluster (port
+55440 under the scratchpad, stopped afterwards; no CityKart server touched):
+
+1. **R3-N1 (Minor)**: `bootstrap-owner.sql` made `drishti_auth`, so on PostgreSQL 16+ the owner held ADMIN on it and could grant it
+   (DML on every Auth table, 11 of them without row-level security) to `anon` or to itself. Now `bootstrap.sql` makes it as the
+   superuser (LOGIN, BYPASSRLS, `search_path = auth`), its admin guard covers it, `bootstrap-owner.sql` neither makes nor alters it
+   (it refuses when it is missing), check 23 fails on any SET or INHERIT membership of the owner, check 73 fails on any member of
+   `drishti_auth` and on a non-superuser holding ADMIN on it.
+   - On the earlier layout (`ckdrishti_r3`): the owner's `GRANT drishti_auth TO anon WITH INHERIT TRUE` succeeded; check.sql 23
+     FAIL ("drishti_auth (set)") and 73 FAIL ("has member anon, has member ckdrishti_owner ... ADMIN"). `bootstrap.sql` refused
+     with the conversion step, exit 3. As the superuser, `REVOKE drishti_auth FROM ckdrishti_owner CASCADE`: 0 members left (the
+     grant to `anon` went with it); then, as the owner, GRANT, `ALTER ROLE ... PASSWORD` and `SET ROLE drishti_auth` were all
+     refused; `bootstrap.sql` again succeeded.
+   - On a fresh install (`ckdrishti_r4`), as the owner: "permission denied to grant role "drishti_auth"", "permission denied to
+     set role", "permission denied to alter role"; `drishti_auth` has 0 members.
+2. **Check 75 on a converted install**: README says a FAIL there (or on 74) means rebuilding schema `auth` from a clean migrate,
+   never updating the pin. Check 74 now also reports CHECK and other constraints, column defaults, index expressions and policies on
+   Auth's tables that call a function outside `pg_catalog` (through `pg_depend`; cheap). A planted `CHECK (public.r4_evil(email))`
+   on `auth.users` and a default `public.r4_evil_d()` on `auth.sessions.user_agent`: 74 FAIL naming both; removed: every check passed.
+3. **Migrator login**: `bootstrap.sql` makes `drishti_auth_migrator` NOLOGIN and leaves its LOGIN state alone afterwards;
+   `auth-ownership.sql` switches it off; check 71 warns while it can log in. With it NOLOGIN, `auth migrate` failed with "is not
+   permitted to log in" (exit 1); switched on, migrate exit 0; after `auth-ownership.sql` it was NOLOGIN again. Switched on by hand:
+   71 warn.
+4. **Auth upgrades**: README "Upgrading Supabase Auth": migrate a throwaway cluster, list the `auth.*` bodies and triggers, review
+   the difference, update the pins in a reviewed change, then production; a FAIL with the new pins on production means rebuild.
+5. **Role `postgres`**: `bootstrap.sql` makes it NOLOGIN with no attribute and no privilege when no role of that name exists;
+   check 76 accepts a superuser `postgres` (the DBA's, as on the usual Windows install and on this cluster: "superuser LOGIN") or
+   that NOLOGIN role with no membership and no member, and FAILs otherwise (a non-superuser that can log in, or one another role
+   holds or administers). No clash: no migration names `postgres` since P2 (0066), and `public.db_owner_role()` returns the owner of
+   `public.organizations`.
+6. **Fresh install `ckdrishti_r4`** (migrations of HEAD, 71 files, level 20261021000071): bootstrap, bootstrap-owner, migrator
+   LOGIN, `auth migrate` as the migrator (exit 0), `auth-ownership.sql` (exit 0, migrator NOLOGIN), the runner, `backup-login.sql`,
+   check.sql: "RESULT: every check passed" (one warn, 18, `log_min_error_statement`), 23 and 70 to 76 ok, `privilege_violations()` 0
+   rows. Supabase Auth v2.197.0 served as `drishti_auth`: admin create user 200, password sign-in 200, `/user` 200, refresh 200,
+   two-step enrolment and challenge 200, sign-out 204, no error line.
+7. Tests: `tests/unit/migration-runner.test.ts` 38 passed; `tests/integration/access-model.test.ts` 26 passed (development
+   database); lint and typecheck clean. The cluster was stopped.
+
+Not proved: anything on a CityKart server; the scripts' side (switching the migrator's login on and off around `auth migrate`,
+the runbook's steps) is DW-2's.
