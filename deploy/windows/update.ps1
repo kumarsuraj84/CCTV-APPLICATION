@@ -10,7 +10,10 @@
                  the standalone server, write release.json (build id, migration level it needs).
   3. Back up     backup.ps1 -Tag pre-update-<build id> (database dump + manifest; the Vault root key is checked by hash).
   4. Stop        DrishtiWeb, DrishtiGateway, DrishtiWorker (in this order; go2rtc keeps running unless -RestartGo2rtc).
-  5. Migrate     npx supabase migration up (forward migrations of the new release only; the password only in the child's environment).
+  5. Migrate     npx supabase migration up (forward migrations of the new release only; the password only in the child's environment);
+                 with MigrationMode 'Runner' (a plain PostgreSQL server, DW-1): the release's scripts\db-migrate.mjs as the database
+                 owner, which refuses a gap, a file out of order or a changed file. Its plan is read in the preflight (step 1), before
+                 anything is built, stopped or changed.
   6. Switch      <InstallRoot>\app\current -> the new release (a directory junction; the old target is remembered).
   7. Start       DrishtiWorker, DrishtiGateway, DrishtiWeb.
   8. Check       /api/version = the new build id and /api/health = ok, within HealthTimeoutSec.
@@ -101,6 +104,15 @@ else {
     throw "Refused: the test fixture switch of database $dbName is on: it was seeded for tests (supabase/seed.sql), which a production database must never be. Nothing was changed. As the database owner: UPDATE public.test_fixture_switch SET honoured = false; then find out how the seed was applied (docs/drishti/runbooks/update-rollback.md section 1)."
   }
 }
+# DW-1: with the runner, its plan first (it reads the database only): a gap, a file out of order or a changed file is refused here,
+# before anything is built, backed up or stopped.
+if ([string]$config.MigrationMode -eq 'Runner') {
+  try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Plan -DryRun:$dry }
+  catch {
+    if ($lock) { $lock.Dispose() }
+    throw "Refused before anything was changed: $($_.Exception.Message)"
+  }
+}
 if (-not $dry -and $drive) {
   $free = (Get-PSDrive -Name $drive.PSDrive.Name).Free
   if ($free -lt 5GB) { throw "Less than 5 GB free on $($drive.PSDrive.Name): (a build and a backup need room)." }
@@ -135,6 +147,8 @@ function Get-DrishtiMigrationCommand {
 }
 
 function Invoke-DrishtiMigrations {
+  # DW-1: a plain PostgreSQL server: the release's own runner (Drishti.Common.ps1, Invoke-DrishtiRunner).
+  if ([string]$config.MigrationMode -eq 'Runner') { Invoke-DrishtiRunner -Config $config -Release $release -DryRun:$dry; return }
   $m = Get-DrishtiMigrationCommand
   if ($dry) { Write-DrishtiStep -Kind plan -Message "would run: $($m.Shown)"; return }
   $had = Test-Path Env:PGPASSWORD

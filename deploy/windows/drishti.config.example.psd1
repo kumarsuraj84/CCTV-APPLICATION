@@ -61,6 +61,10 @@
   # Migrations (review M-13). The pairs:
   #   Container + 'DbUrl'   production, a self-hosted Supabase in Docker here (this example).
   #   Direct    + 'DbUrl'   production, PostgreSQL elsewhere.
+  #   Direct    + 'Runner'  production, a PLAIN PostgreSQL server without the Supabase stack (DW-1; CityKart: Drishti's own instance
+  #                         on 10.0.0.205, database ckdrishti, deploy/windows/postgres/README.md): the release's
+  #                         scripts\db-migrate.mjs applies the migrations as MigrateUser (the database owner, e.g. ckdrishti_owner) with
+  #                         PgBin's psql.exe; it refuses a gap, a file out of order or a changed file before anything changes.
   #   Container + 'Local'   the Supabase CLI's own local stack ("supabase start"), which is SEEDED for tests (supabase/seed.sql turns
   #                         the test fixture switch on): a TEST server only, and only with TestServer = $true below.
   #   Direct    + 'Local'   refused.

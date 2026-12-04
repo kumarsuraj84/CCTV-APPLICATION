@@ -71,6 +71,14 @@ $sha = Get-DrishtiFileSha256 -Path $dump
 if ($sha -ne $manifest.dump.sha256) { throw 'The dump does not match its manifest (SHA-256 differs): the file is damaged or was changed.' }
 Write-DrishtiStep -Kind ok -Message "backup $((Split-Path -Leaf $BackupPath)): dump intact ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $($manifest.migration))"
 if (-not $ExpectedMigration -and $SourcePath) { $ExpectedMigration = Get-DrishtiExpectedMigration -SourcePath $SourcePath }
+# DW-1: what applies a release's missing migrations depends on the server: the Supabase CLI, or on a plain PostgreSQL server the release's
+# runner (MigrationMode 'Runner'). A restore never applies them itself (update.ps1 does, or the operator after a restore by hand).
+function Get-DrishtiPendingAdvice {
+  $mode = if ($config.ContainsKey('MigrationMode')) { [string]$config.MigrationMode } else { '' }
+  $rel = if ($SourcePath) { $SourcePath } else { '<the release folder>' }
+  if ($mode -eq 'Runner') { return "apply them with the release's runner as the database owner: $((Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $TargetDatabase).Shown)" }
+  return 'run npx supabase migration up for this database next'
+}
 $suffix = (Get-Date).ToString('yyyyMMddHHmmss')
 $work = if ($isLive) { "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_restored_$suffix" } else { $TargetDatabase }
 $kept = "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_before_restore_$suffix"
@@ -82,6 +90,7 @@ if ($dry) {
     Write-DrishtiStep -Kind plan -Message "would restore into a new database $work and prove it there, then swap: $TargetDatabase -> $kept (kept), $work -> $TargetDatabase (services stopped)"
   }
   Write-DrishtiStep -Kind plan -Message 'would compare the row counts, the migration level and the Vault (every secret, the canary, the root key hash)'
+  if ($ExpectedMigration) { Write-DrishtiStep -Kind plan -Message "would compare the level with this release's ($ExpectedMigration); when it is lower: $(Get-DrishtiPendingAdvice)" }
   if ($DropAfterVerify) { Write-DrishtiStep -Kind plan -Message "would drop $TargetDatabase afterwards" }
   return
 }
@@ -194,7 +203,7 @@ WHERE d.datname = '$TargetDatabase';
   $diff = @($countRows.Keys | Where-Object { -not $countRows[$_].equal })
   Write-DrishtiStep -Kind $(if ($allEqual) { 'ok' } else { 'fail' }) -Message "row counts: $(if ($allEqual) { "all $($countRows.Count) tables equal" } else { "differ: $($diff -join ', ')" })"
   Write-DrishtiStep -Kind $(if ($result.migration.equalToBackup) { 'ok' } else { 'fail' }) -Message "migration level: $level (backup $($manifest.migration)$(if ($ExpectedMigration) { ", this release needs $ExpectedMigration" }))"
-  if ($result.migration.pending) { Write-DrishtiStep -Kind warn -Message 'migrations of this release are not applied yet: run npx supabase migration up for this database next' }
+  if ($result.migration.pending) { Write-DrishtiStep -Kind warn -Message "migrations of this release are not applied yet: $(Get-DrishtiPendingAdvice)" }
   Write-DrishtiStep -Kind $(if ($result.vault.allDecrypt -and $result.vault.canaryOk) { 'ok' } else { 'fail' }) -Message "Vault: $($result.vault.decryptable) of $($result.vault.secrets) secrets decrypt; canary $(if ($result.vault.canaryOk) { 'ok' } else { 'NOT ok: the root key of this server is not the backup''s' })"
   Write-DrishtiStep -Kind $(if ($keyMatches -ne $false) { 'ok' } else { 'fail' }) -Message "Vault root key of this server: $(if ($null -eq $keyMatches) { 'not compared (not reachable from here)' } elseif ($keyMatches) { 'the one recorded in the backup' } else { 'NOT the one recorded in the backup' })"
   if (-not $result['passed']) {

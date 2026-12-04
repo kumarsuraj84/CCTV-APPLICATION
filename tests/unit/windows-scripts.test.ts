@@ -11,6 +11,7 @@
 // DRISHTI_WINDOWS_LAB=1, run on the production server before the install). Elsewhere in the default run, the integration backup test
 // lets backup.ps1 lock its own new folders under the temp folder through .NET (no icacls), and execSync starts cmd.exe as its shell.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -510,6 +511,44 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const url = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', containerUrl, '-BuildId', 'm13b', '-DryRun'])
     expect(url.status, url.out).toBe(0)
     expect(url.out).toContain('--db-url postgresql://postgres@127.0.0.1:54322/postgres')
+  })
+
+  // DW-1: a plain PostgreSQL server (no Supabase CLI): MigrationMode 'Runner' runs the release's scripts\db-migrate.mjs as the owner.
+  it("DW-1 Runner: update -DryRun reads the runner's plan before anything is built, then migrates with the runner; no password, no Supabase CLI", () => {
+    const runner = path.join(dir, 'runner.config.psd1')
+    writeFileSync(runner, readFileSync(config, 'utf8')
+      .replace(/  Database = @\{[^\n]*\n/, "  Database = @{ Mode = 'Direct'; PgBin = 'C:\\pg\\bin'; Host = '10.9.9.9'; Port = 5433; User = 'ckdrishti_app'; MigrateUser = 'ckdrishti_owner'; Name = 'ckdrishti'; PasswordEnv = 'DRISHTI_DB_PASSWORD' }\n")
+      .replace("  MigrationMode = 'DbUrl'", "  MigrationMode = 'Runner'"))
+    const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'])
+    expect(r.status, r.out).toBe(0)
+    const plan = `would run: node ${ROOT}\\scripts\\db-migrate.mjs --psql C:\\pg\\bin\\psql.exe --dry-run (PGHOST`
+    order(r.out, [plan, 'robocopy', 'would stop DrishtiWorker', 'releases\\dw1\\scripts\\db-migrate.mjs --psql C:\\pg\\bin\\psql.exe (PGHOST','would mark the database as a production one', 'would start DrishtiWeb'])
+    expect(r.out).toMatch(/PGHOST=10\.9\.9\.9.*PGPORT=5433.*PGUSER=ckdrishti_owner.*PGDATABASE=ckdrishti/)
+    expect(r.out).toMatch(/PGPASSWORD to the child only/)
+    expect(r.out).not.toMatch(/npx supabase|--db-url|postgresql:\/\//)
+    // Runner needs a direct connection and the PostgreSQL client's folder.
+    const containerRunner = containerConfig('container-runner', "  MigrationMode = 'Runner'")
+    const c = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', containerRunner, '-BuildId', 'dw1b', '-DryRun'])
+    expect(c.status).not.toBe(0)
+    expect(c.out).toMatch(/Runner/)
+    expect(c.out).not.toMatch(/robocopy|would stop/)
+    const noPgBin = path.join(dir, 'runner-nopgbin.config.psd1')
+    writeFileSync(noPgBin, readFileSync(runner, 'utf8').replace("PgBin = 'C:\\pg\\bin'; ", ''))
+    const n = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', noPgBin, '-BuildId', 'dw1c', '-DryRun'])
+    expect(n.status).not.toBe(0)
+    expect(n.out).toMatch(/PgBin/)
+    expect(n.out).not.toMatch(/robocopy|would stop/)
+    // restore -DryRun on a (made-up) backup: the level is compared with this release's, and missing migrations are the runner's job.
+    const bk = path.join(dir, 'bk-runner')
+    mkdirSync(bk, { recursive: true })
+    const dump = Buffer.from('not a real dump')
+    writeFileSync(path.join(bk, 'db.dump'), dump)
+    writeFileSync(path.join(bk, 'manifest.json'), JSON.stringify({ kind: 'drishti-backup', migration: '20261021000065', dump: { sha256: createHash('sha256').update(dump).digest('hex'), bytes: dump.length } }))
+    const rs = ps('restore.ps1', ['-ConfigPath', runner, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw1', '-CreateDatabase', '-SourcePath', ROOT, '-DryRun'])
+    expect(rs.status, rs.out).toBe(0)
+    expect(rs.out).toMatch(/would compare the level with this release's \(\d{14}\); when it is lower: apply them with the release's runner as the database owner: node \S.*db-migrate\.mjs --psql C:\\pg\\bin\\psql\.exe \(PGHOST=10\.9\.9\.9 .*PGDATABASE=drishti_restore_dw1/)
+    expect(rs.out).not.toMatch(/npx supabase/)
+    rmSync(bk, { recursive: true, force: true })
   })
 
 

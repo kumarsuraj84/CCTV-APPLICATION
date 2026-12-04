@@ -906,15 +906,22 @@ function Assert-DrishtiSafeToRun {
   Review M-13: the database mode and the migration mode must fit together.
     Container + DbUrl  a self-hosted Supabase in Docker on this server (production): migrations through its database address.
     Direct    + DbUrl  PostgreSQL elsewhere, client tools installed here (production).
+    Direct    + Runner DW-1: a PLAIN PostgreSQL server (no Supabase stack, e.g. Drishti's own instance on 10.0.0.205): the release's
+                       scripts\db-migrate.mjs applies the migrations as the database owner (MigrateUser) with PgBin's psql.exe.
+    Container + Runner refused: a Supabase stack is migrated by the Supabase CLI (DbUrl).
     Container + Local  the Supabase CLI's own local stack: a TEST server only, so it needs TestServer = $true.
     Direct    + Local  refused: the CLI's local stack is always a container.
-  DbUrl needs Host, Port, Name, PasswordEnv and a user (MigrateUser or User).
+  DbUrl and Runner need Host, Port, Name, PasswordEnv and a user (MigrateUser or User); Runner also PgBin.
 #>
 function Assert-DrishtiConfigConsistent {
   param([Parameter(Mandatory)]$Config, [switch]$ForUpdate)
   $db = $Config.Database
   $mode = if ($Config.ContainsKey('MigrationMode')) { [string]$Config.MigrationMode } else { '' }
-  if (@('Local', 'DbUrl') -notcontains $mode) { throw "MigrationMode must be 'DbUrl' (production) or 'Local' (the Supabase CLI's stack on a test server); it is '$mode'." }
+  if (@('Local', 'DbUrl', 'Runner') -notcontains $mode) { throw "MigrationMode must be 'DbUrl' (production, Supabase), 'Runner' (production, plain PostgreSQL) or 'Local' (the Supabase CLI's stack on a test server); it is '$mode'." }
+  if ($mode -eq 'Runner') {
+    if ($db.Mode -ne 'Direct') { throw "MigrationMode 'Runner' is for a plain PostgreSQL server reached with the client tools of PgBin: Database.Mode must be 'Direct' (a Supabase stack in Docker uses MigrationMode 'DbUrl')." }
+    if (-not ($db.ContainsKey('PgBin') -and $db.PgBin)) { throw "MigrationMode 'Runner' needs Database.PgBin (the folder of psql.exe)." }
+  }
   if ($mode -eq 'Local') {
     if ($db.Mode -ne 'Container') { throw "MigrationMode 'Local' is the Supabase CLI's own stack, which runs in Docker: Database.Mode must be 'Container' (or use MigrationMode 'DbUrl')." }
     if (-not ($Config.ContainsKey('TestServer') -and $Config.TestServer -eq $true)) {
@@ -926,8 +933,8 @@ function Assert-DrishtiConfigConsistent {
       throw "update.ps1 is for production databases (MigrationMode 'DbUrl'). On a test server with the Supabase CLI's local stack (seeded for tests: its test fixture switch is on), update by hand instead: npx supabase migration up --local, then point app\current at the new release (docs/drishti/runbooks/update-rollback.md section 5). Do NOT switch the test fixture switch off to get past this: the update would then mark the test database as a production one for good."
     }
   } else {
-    foreach ($k in @('Host', 'Port', 'Name', 'PasswordEnv')) { if (-not ($db.ContainsKey($k) -and $db[$k])) { throw "MigrationMode 'DbUrl' needs Database.$k." } }
-    if (-not (($db.ContainsKey('MigrateUser') -and $db.MigrateUser) -or ($db.ContainsKey('User') -and $db.User))) { throw "MigrationMode 'DbUrl' needs Database.MigrateUser (or Database.User)." }
+    foreach ($k in @('Host', 'Port', 'Name', 'PasswordEnv')) { if (-not ($db.ContainsKey($k) -and $db[$k])) { throw "MigrationMode '$mode' needs Database.$k." } }
+    if (-not (($db.ContainsKey('MigrateUser') -and $db.MigrateUser) -or ($db.ContainsKey('User') -and $db.User))) { throw "MigrationMode '$mode' needs Database.MigrateUser (or Database.User)." }
   }
 }
 
@@ -939,6 +946,53 @@ function Assert-DrishtiConfigConsistent {
   Folders: records Name, IsReparse, ManifestKind, HasReparseBelow. Returns records Name, Action (remove, keep, keep-link, skip-link,
   ignore).
 #>
+<#
+  DW-1: MigrationMode 'Runner' (a plain PostgreSQL server, no Supabase CLI): a release's scripts\db-migrate.mjs, run with NodeExe and
+  PgBin's psql.exe as Database.MigrateUser (the database owner; the runner refuses any other login). The connection reaches that one
+  child through PGHOST, PGPORT, PGUSER, PGDATABASE and PGPASSWORD in ITS environment only (the password from the variable named by
+  Database.PasswordEnv): never on a command line, never in this process's environment. -Plan: the runner's --dry-run (it reads the
+  database and says what it would apply, or why it refuses: a gap, a file out of order, a changed file).
+#>
+function Get-DrishtiRunnerCommand {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Release, [string]$Database, [switch]$Plan)
+  $db = $Config.Database
+  $name = if ($Database) { $Database } else { [string]$db.Name }
+  $user = if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User }
+  $runner = Join-Path $Release 'scripts\db-migrate.mjs'
+  $psql = Join-Path ([string]$db.PgBin) 'psql.exe'
+  $list = @($runner, '--psql', $psql, '--dir', (Join-Path $Release 'supabase\migrations'))
+  if ($Plan) { $list += '--dry-run' }
+  return @{
+    FilePath = [string]$Config.NodeExe; Arguments = $list; PasswordEnv = [string]$db.PasswordEnv
+    Environment = [ordered]@{ PGHOST = [string]$db.Host; PGPORT = [string]$db.Port; PGUSER = $user; PGDATABASE = $name }
+    Shown = "node $runner --psql $psql$(if ($Plan) { ' --dry-run' }) (PGHOST=$($db.Host) PGPORT=$($db.Port) PGUSER=$user PGDATABASE=$name; password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to the child only)"
+  }
+}
+
+function Invoke-DrishtiRunner {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Release, [string]$Database, [switch]$Plan, [switch]$DryRun)
+  $c = Get-DrishtiRunnerCommand -Config $Config -Release $Release -Database $Database -Plan:$Plan
+  if ($DryRun) { Write-DrishtiStep -Kind plan -Message "would run: $($c.Shown)"; return }
+  if (-not (Test-Path -LiteralPath $c.Arguments[0])) { throw "$($c.Arguments[0]) is missing: this release has no migration runner (MigrationMode 'Runner' needs a release from DW-1 on)." }
+  $pw = [Environment]::GetEnvironmentVariable($c.PasswordEnv)
+  if (-not $pw) { throw "Environment variable $($c.PasswordEnv) (Database.PasswordEnv) is not set." }
+  Write-DrishtiStep -Message "run: $($c.Shown)"
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $c.FilePath
+  $psi.Arguments = (@($c.Arguments) | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+  foreach ($k in $c.Environment.Keys) { $psi.EnvironmentVariables[$k] = [string]$c.Environment[$k] }
+  $psi.EnvironmentVariables['PGPASSWORD'] = $pw
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $out = $p.StandardOutput.ReadToEndAsync()
+  $err = $p.StandardError.ReadToEndAsync()
+  $p.WaitForExit()
+  foreach ($l in (($out.Result + $err.Result) -split "`r?`n")) { if ($l) { Write-Host "  $l" } }
+  if ($p.ExitCode -ne 0) { throw "The migration runner refused or failed (exit code $($p.ExitCode)): see its lines above." }
+}
+
 function Get-DrishtiRetentionPlan {
   param([object[]]$Folders = @(), [int]$Days = 30, [int]$Keep = 7, [datetime]$Now = (Get-Date))
   $pattern = '^\d{8}-\d{6}-[a-z0-9-]+$'

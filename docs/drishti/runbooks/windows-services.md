@@ -229,7 +229,10 @@ which runs the install scripts of every dependency, here as an Administrator: us
    `C:\Drishti\config\drishti.config.psd1` (a file copied into it takes the folder's lock) and adjust the folders, the database (review
    M-13; the install and the update refuse a pair that does not fit): `Container` + `MigrationMode = 'DbUrl'` for a self-hosted
    Supabase in Docker on this server, `Direct` + `'DbUrl'` for PostgreSQL elsewhere. `Container` + `'Local'` is the Supabase CLI's own
-   stack, which is seeded for tests: only on a test server, with `TestServer = $true`. Then the Vault key location (`KeyBackupDir`, not inside `BackupDir`: backup.ps1 refuses that). For `DbUrl` the database
+   stack, which is seeded for tests: only on a test server, with `TestServer = $true`. `Direct` + `'Runner'` (DW-1, DRAFT, not yet run on
+   a CityKart server) is Drishti's own plain PostgreSQL server without the Supabase CLI: the release's `scriptsdb-migrate.mjs` applies
+   the migrations as the owner (`MigrateUser`, needs `PgBin`) and refuses a gap, a file out of order or a changed file in the update's
+   preflight, before anything changes (`deploy/windows/postgres/README.md`). Then the Vault key location (`KeyBackupDir`, not inside `BackupDir`: backup.ps1 refuses that). For `DbUrl` the database
    password is never written in the file or on a command line: set `$env:DRISHTI_DB_PASSWORD` (the name in `PasswordEnv`) in the
    elevated session before an update and remove it after; the scripts hand it to `pg_dump`, `pg_restore`, `psql` and the Supabase CLI
    as `PGPASSWORD` of that child process only.
