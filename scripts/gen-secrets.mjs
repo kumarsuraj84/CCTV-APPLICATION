@@ -25,6 +25,10 @@
 //   node scripts/gen-secrets.mjs --rotate-service-keys --config-dir <folder> [--dry-run]
 //                                                        DW-2 fix round 1: new anon and service_role keys under the existing JWT
 //                                                        secret, in web.env (names and expiry dates printed only; then update.ps1)
+//   node scripts/gen-secrets.mjs --set-db-ca-file <CA file> --config-dir <folder> [--dry-run]
+//                                                        DW-2 fix round 2: an existing install's database addresses in postgrest.env
+//                                                        and auth.env get sslmode=verify-full and sslrootcert=<CA file> (atomic,
+//                                                        names only printed; then restart DrishtiPostgrest and DrishtiAuth)
 //
 // After writing: restart the processes that read the changed keys (docs/drishti/runbooks/secret-rotation.md says which).
 import { execSync } from 'node:child_process'
@@ -33,7 +37,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnvOutput } from './lib/env-output.mjs'
 import { ALL_KEYS, plan, render, SERVICE_KEYS, valueFor } from './lib/gen-secrets-core.mjs'
-import { dataServiceSettings, envValue, insideDir, PRODUCTION_FILES, productionEnvFiles, rotateApiKeysText } from './lib/prod-env.mjs'
+import { dataServiceSettings, DB_ADDRESS_KEYS, envValue, insideDir, PRODUCTION_FILES, productionEnvFiles, rotateApiKeysText, setDbCaFileText } from './lib/prod-env.mjs'
 import { copyAcl, lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
 
 const args = process.argv.slice(2)
@@ -49,6 +53,64 @@ const fail = (message) => {
   process.exit(1)
 }
 const list = (v) => new Set(String(v).split(',').map((s) => s.trim()).filter(Boolean))
+
+// Re-review RR1-N2 / RR2-N2: a file of the locked configuration folder replaced atomically. The new text goes into a temporary file in a
+// locked folder INSIDE that folder (the same volume, so the rename is atomic; locked before a secret goes in), which then takes the
+// file's own access rules (the service account's read right) and replaces it by a rename: the file is at every moment either the old or
+// the new one, never half written. A file that changed meanwhile is refused; the result is read back. Never prints a value.
+const replaceLockedFile = (dir, file, before, text) => {
+  const name = path.basename(file)
+  const work = lockedWorkDir(dir)
+  try {
+    const tmp = path.join(work.dir, `${name}.tmp-${process.pid}`)
+    writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' })
+    lockPath(tmp)
+    copyAcl(file, tmp)
+    writeFileSync(tmp, text, { mode: 0o600 })
+    if (readFileSync(file, 'utf8') !== before) fail(`${name} changed while the new text was made: nothing was changed. Run it again.`)
+    try {
+      renameSync(tmp, file)
+    } catch (e) {
+      fail(`${name} could not be replaced (${e instanceof Error ? e.message : e}); it is unchanged.`)
+    }
+    if (readFileSync(file, 'utf8') !== text) fail(`${name} did not read back as written: look at it (the previous one is in the configuration backup).`)
+  } finally {
+    work.done()
+  }
+}
+
+// DW-2 fix round 2 (re-review 2, RR2-N2): --set-db-ca-file <CA file> --config-dir <folder>: an install made before the security round
+// gets sslmode=verify-full&sslrootcert=<CA file> in the database addresses of postgrest.env (PGRST_DB_URI) and auth.env
+// (GOTRUE_DB_DATABASE_URL); logins, passwords and other settings are kept. Both are computed first (nothing changes if either is
+// missing or malformed), then each file is replaced atomically. Names only are printed. Then restart DrishtiPostgrest and DrishtiAuth.
+if (args.includes('--set-db-ca-file')) {
+  const caFile = valueOf('set-db-ca-file')
+  const dirArg = valueOf('config-dir')
+  if (!caFile || caFile.startsWith('--')) fail('--set-db-ca-file needs the CA file (a full path, the same as Database.CaFile), for example --set-db-ca-file D:\\Drishti\\config\\db-ca.crt.')
+  if (!dirArg) fail('--set-db-ca-file needs --config-dir <folder> (the folder of postgrest.env and auth.env).')
+  if (!existsSync(caFile)) fail(`${caFile} does not exist: nothing was changed (the services could not check the server with it).`)
+  const dir = path.resolve(dirArg)
+  const jobs = []
+  for (const [name, key] of Object.entries(DB_ADDRESS_KEYS)) {
+    const file = path.join(dir, name)
+    if (!existsSync(file)) fail(`${file} is missing: nothing was changed.`)
+    const before = readFileSync(file, 'utf8')
+    try {
+      jobs.push({ name, key, file, before, ...setDbCaFileText(before, key, caFile) })
+    } catch (e) {
+      fail(`${name}: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+  const what = jobs.map((j) => `${j.key} (${j.name})${j.changed ? '' : ' [already so]'}`).join(' and ')
+  if (args.includes('--dry-run')) {
+    console.log(`Dry run (nothing written): would set sslmode=verify-full and sslrootcert=${caFile} in ${what}.`)
+    process.exit(0)
+  }
+  for (const j of jobs) if (j.changed) replaceLockedFile(dir, j.file, j.before, j.text)
+  console.log(`Set sslmode=verify-full and sslrootcert=${caFile} in ${what}.`)
+  console.log('Next: restart DrishtiPostgrest and DrishtiAuth (drishti-services.ps1 -Action Restart), then -Action Audit (install-citykart.md section 5a).')
+  process.exit(0)
+}
 
 // DW-2 fix round 1 (R5): --rotate-service-keys --config-dir <folder>: new anon and service_role keys (one year) signed with the
 // existing JWT secret (PGRST_JWT_SECRET of postgrest.env), written into web.env in place of the old ones. Everything is computed first;
@@ -74,27 +136,8 @@ if (args.includes('--rotate-service-keys')) {
     console.log(`Dry run (nothing written): would replace ${when.join(' and ')} in ${webFile}.`)
     process.exit(0)
   }
-  // Re-review RR1-N2: written atomically. The new text goes into a temporary file in a locked folder INSIDE the configuration folder
-  // (the same volume, so the rename is atomic; locked before the keys go in, re-review M-new-5), which then takes web.env's own access
-  // rules (the service account's read right) and replaces web.env by a rename: web.env is at every moment either the old or the new
-  // file, never half written. It is then read back.
-  const work = lockedWorkDir(dir)
-  try {
-    const tmp = path.join(work.dir, `web.env.tmp-${process.pid}`)
-    writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' })
-    lockPath(tmp)
-    copyAcl(webFile, tmp)
-    writeFileSync(tmp, result.text, { mode: 0o600 })
-    if (readFileSync(webFile, 'utf8') !== before) fail('web.env changed while the new keys were made: nothing was changed. Run it again.')
-    try {
-      renameSync(tmp, webFile)
-    } catch (e) {
-      fail(`web.env could not be replaced (${e instanceof Error ? e.message : e}); it is unchanged.`)
-    }
-    if (readFileSync(webFile, 'utf8') !== result.text) fail('web.env did not read back as written: look at it (the old keys are in the configuration backup).')
-  } finally {
-    work.done()
-  }
+  // Re-review RR1-N2: written atomically (replaceLockedFile).
+  replaceLockedFile(dir, webFile, before, result.text)
   console.log(`Replaced ${when.join(' and ')} in ${webFile}.`)
   console.log('Next: run deploy\\windows\\update.ps1 with the running release (the anon key is built into the pages); it rebuilds and restarts the')
   console.log('services, which then use the new keys (docs/drishti/runbooks/secret-rotation.md, "API keys of a self-run data API").')

@@ -244,3 +244,29 @@ export function rotateApiKeysText(o) {
   }
   return { text, expires }
 }
+
+/** The data-service addresses gen-secrets --set-db-ca-file rewrites (file name -> key). */
+export const DB_ADDRESS_KEYS = /** @type {const} */ ({ 'postgrest.env': 'PGRST_DB_URI', 'auth.env': 'GOTRUE_DB_DATABASE_URL' })
+
+/**
+ * DW-2 fix round 2 (re-review 2, RR2-N2): an install made before the security round has data-service addresses without TLS settings
+ * (PostgREST and Supabase Auth then default to sslmode=prefer). Returns the env text with the address of `key` given
+ * sslmode=verify-full&sslrootcert=<caFile> (any earlier sslmode / sslrootcert removed; every other setting, the login and its password
+ * kept as they are). The line must be found exactly once; nothing in the message is a secret.
+ * @param {string} text @param {string} key @param {string} caFile
+ * @returns {{ text: string, changed: boolean }}
+ */
+export function setDbCaFileText(text, key, caFile) {
+  if (!/^(?:[A-Za-z]:[\\/]|\/)[^\r\n"'%?#&=]+$/.test(String(caFile))) throw new Error('The database CA file must be a full path (no quotes, %, ?, #, & or =).')
+  const re = new RegExp(String.raw`^([ \t]*${key}[ \t]*=)([^\r\n]*)$`, 'gm')
+  const found = String(text).match(re)?.length ?? 0
+  if (found !== 1) throw new Error(`${key} is ${found === 0 ? 'not found as a KEY=value line' : `found ${found} times`}: nothing was changed.`)
+  const old = envValue(text, key) ?? ''
+  const m = /^(postgres(?:ql)?:\/\/[^?#\s]+)(?:\?([^#\s]*))?$/.exec(old)
+  if (!m) throw new Error(`${key} is not a postgres:// address: nothing was changed.`)
+  const keep = (m[2] ?? '').split('&').filter((kv) => kv && !/^(?:sslmode|sslrootcert)=/i.test(kv))
+  const fresh = `${m[1]}?${[...keep, 'sslmode=verify-full', `sslrootcert=${enc(caFile)}`].join('&')}`
+  const out = String(text).replace(re, (_m, head) => `${head}${fresh}`)
+  if (envValue(out, key) !== fresh) throw new Error(`${key} could not be rewritten: nothing was changed.`)
+  return { text: out, changed: fresh !== old }
+}
