@@ -58,6 +58,7 @@ const list = (v) => new Set(String(v).split(',').map((s) => s.trim()).filter(Boo
 // locked folder INSIDE that folder (the same volume, so the rename is atomic; locked before a secret goes in), which then takes the
 // file's own access rules (the service account's read right) and replaces it by a rename: the file is at every moment either the old or
 // the new one, never half written. A file that changed meanwhile is refused; the result is read back. Never prints a value.
+// Fix round 3 (re-review 3, RR3-N2): it throws (the caller says what changed), so its temporary folder is always removed.
 const replaceLockedFile = (dir, file, before, text) => {
   const name = path.basename(file)
   const work = lockedWorkDir(dir)
@@ -67,13 +68,13 @@ const replaceLockedFile = (dir, file, before, text) => {
     lockPath(tmp)
     copyAcl(file, tmp)
     writeFileSync(tmp, text, { mode: 0o600 })
-    if (readFileSync(file, 'utf8') !== before) fail(`${name} changed while the new text was made: nothing was changed. Run it again.`)
+    if (readFileSync(file, 'utf8') !== before) throw new Error(`${name} changed while the new text was made; it was not replaced. Run it again.`)
     try {
       renameSync(tmp, file)
     } catch (e) {
-      fail(`${name} could not be replaced (${e instanceof Error ? e.message : e}); it is unchanged.`)
+      throw new Error(`${name} could not be replaced (${e instanceof Error ? e.message : e}); it is unchanged.`)
     }
-    if (readFileSync(file, 'utf8') !== text) fail(`${name} did not read back as written: look at it (the previous one is in the configuration backup).`)
+    if (readFileSync(file, 'utf8') !== text) throw new Error(`${name} did not read back as written: look at it (the previous one is in the configuration backup).`)
   } finally {
     work.done()
   }
@@ -106,7 +107,32 @@ if (args.includes('--set-db-ca-file')) {
     console.log(`Dry run (nothing written): would set sslmode=verify-full and sslrootcert=${caFile} in ${what}.`)
     process.exit(0)
   }
-  for (const j of jobs) if (j.changed) replaceLockedFile(dir, j.file, j.before, j.text)
+  // Fix round 3 (re-review 3, RR3-N2): each file is replaced atomically; when a later one fails, the ones already replaced are put back
+  // (the same atomic replace, from the text read before), so the two addresses never disagree. What could not be put back is named.
+  const replaced = []
+  for (const j of jobs) {
+    if (!j.changed) continue
+    try {
+      replaceLockedFile(dir, j.file, j.before, j.text)
+      replaced.push(j)
+    } catch (e) {
+      const back = []
+      const notBack = []
+      for (const d of replaced.reverse()) {
+        try {
+          replaceLockedFile(dir, d.file, d.text, d.before)
+          back.push(d.name)
+        } catch (e2) {
+          notBack.push(`${d.name} (${e2 instanceof Error ? e2.message : e2})`)
+        }
+      }
+      const said = [`${e instanceof Error ? e.message : e}`.replace(/\.$/, '')]
+      if (back.length) said.push(`${back.join(' and ')} was replaced already and has been put back as it was`)
+      if (notBack.length) said.push(`CHANGED and could not be put back: ${notBack.join('; ')}: it now has sslmode=verify-full and sslrootcert, the other file not; run this again once the cause is fixed`)
+      else said.push('neither file is changed')
+      fail(`${said.join('. ')}.`)
+    }
+  }
   console.log(`Set sslmode=verify-full and sslrootcert=${caFile} in ${what}.`)
   console.log('Next: restart DrishtiPostgrest and DrishtiAuth (drishti-services.ps1 -Action Restart), then -Action Audit (install-citykart.md section 5a).')
   process.exit(0)
@@ -137,7 +163,11 @@ if (args.includes('--rotate-service-keys')) {
     process.exit(0)
   }
   // Re-review RR1-N2: written atomically (replaceLockedFile).
-  replaceLockedFile(dir, webFile, before, result.text)
+  try {
+    replaceLockedFile(dir, webFile, before, result.text)
+  } catch (e) {
+    fail(String(e instanceof Error ? e.message : e))
+  }
   console.log(`Replaced ${when.join(' and ')} in ${webFile}.`)
   console.log('Next: run deploy\\windows\\update.ps1 with the running release (the anon key is built into the pages); it rebuilds and restarts the')
   console.log('services, which then use the new keys (docs/drishti/runbooks/secret-rotation.md, "API keys of a self-run data API").')
