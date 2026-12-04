@@ -280,12 +280,41 @@ describe('scripts/db-migrate.mjs refuses before connecting', () => {
   })
 })
 
-// Fix round 3 (re-review 2, N6): the DBA's check.sql runs as a superuser, so outside the bodies of its temporary SECURITY DEFINER
-// functions (owned by the application owner) it may reach only pg_catalog and pg_temp objects. This reads the script as text.
+// Fix round 3 (re-review 2, N6), security review 1 (SEC-5): the DBA's check.sql runs as a superuser, so outside the bodies of its
+// temporary SECURITY DEFINER functions (owned by the application owner) it may reach only pg_catalog and pg_temp objects. This reads
+// the script as text. It catches the usual forms (quoted identifiers, comma joins, DO blocks with any dollar tag, a second search_path,
+// SET/RESET ROLE, psql \connect and \i); check.sql's own runtime guards (owner checks before each call, the definers) are the real
+// defence. The scanner is the security reviewer's (dwsec-review.md SEC-5), unchanged except for the types.
+function superuserPartProblems(raw: string): string[] {
+  const bad: string[] = []
+  let code = raw.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ')
+  // only the bodies of the owner-owned pg_temp.drishti_* definers are skipped; their headers stay
+  const defs = /(CREATE FUNCTION pg_temp\.drishti_\w+\(\)[^$]*?SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS )\$\$[\s\S]*?\$\$/g
+  code = code.replace(defs, '$1 BODY')
+  // every other dollar-quoted text (DO blocks, tagged or not) is code run as the superuser: unwrap, do not drop
+  code = code.replace(/\$([A-Za-z_]*)\$([\s\S]*?)\$\1\$/g, ' $2 ')
+  code = code.replace(/(?<!:):(?:'[A-Za-z_]+'|"[A-Za-z_]+"|\{\?[A-Za-z_]+\}|[A-Za-z_]+\b)(?!:)/g, ' VAR ') // psql variables, not ::casts
+    .replace(/[Ee]?'(?:[^']|'')*'/g, ' LIT ')
+    .replace(/"((?:[^"]|"")+)"/g, (_, s: string) => s.replace(/""/g, '"').toLowerCase()) // fold quoted identifiers
+  const aliases = new Set<string>()
+  for (const m of code.matchAll(/(?:\bfrom|\bjoin|,)(?=\s+(?:lateral\s+)?[\w.]+\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s+(?:as\s+)?([a-z_]\w*))/gi)) aliases.add(m[1].toLowerCase())
+  for (const m of code.matchAll(/(?:\bwith|,)\s*([a-z_]\w*)\s*(?:\([^)]*\))?\s+as\s*\(/gi)) aliases.add(m[1].toLowerCase())
+  for (const k of ['on', 'where', 'join', 'left', 'cross', 'inner', 'group', 'order', 'union', 'limit', 'select']) aliases.delete(k)
+  for (const s of ['public', 'vault', 'auth', 'extensions', 'supabase_migrations']) if (aliases.has(s)) bad.push(`alias named like a schema: ${s}`)
+  for (const m of code.matchAll(/\b([a-z_]\w*)\s*\.\s*([a-z_]\w*)/gi)) { // ANY qualified name, not only after FROM/JOIN/...
+    const q = m[1].toLowerCase()
+    if (!['pg_catalog', 'pg_temp'].includes(q) && !aliases.has(q)) bad.push(`qualified ${m[0]}`)
+  }
+  const paths = (code.match(/\bsearch_path\b/gi) ?? []).length
+  if (paths !== 1 + [...raw.matchAll(defs)].length) bad.push(`search_path appears ${paths} times`) // the SET LOCAL + one per definer
+  if (/\b(set|reset)\s+(local\s+|session\s+)?(role|session\s+authorization)\b/i.test(code)) bad.push('SET/RESET ROLE or SESSION AUTHORIZATION')
+  if (/^\s*\\(c|connect|i|ir|include|include_relative|o|out|copy|setenv)\b|^\s*\\!/mi.test(code)) bad.push('psql \\connect, \\i, \\!, \\o, \\copy or \\setenv')
+  return bad
+}
+
 describe('deploy/windows/postgres/check.sql: the superuser part reaches only pg_catalog and pg_temp', () => {
   const raw = readFileSync(path.join(ROOT, 'deploy', 'windows', 'postgres', 'check.sql'), 'utf8').replace(/\r\n/g, '\n')
-  // Without comments, dollar-quoted bodies (the definer functions' bodies, the final DO) and string literals, in that order (no
-  // literal of the script contains '--'; comments contain apostrophes).
+  // For the ordering test: without comments, dollar-quoted bodies and string literals, in that order.
   const code = raw
     .replace(/--[^\n]*/g, ' ')
     .replace(/\$\$[\s\S]*?\$\$/g, ' BODY ')
@@ -295,26 +324,21 @@ describe('deploy/windows/postgres/check.sql: the superuser part reaches only pg_
     const begin = code.indexOf('BEGIN;')
     const setPath = code.indexOf('SET LOCAL search_path = pg_catalog, pg_temp;')
     const evt = code.indexOf('pg_catalog.pg_event_trigger')
+    const evtSetting = code.search(/pg_catalog\.current_setting\(\s*LIT\s*,\s*true\s*\)/)
     const firstDdl = code.search(/\b(CREATE|ALTER|DROP|GRANT|REVOKE)\b/)
     expect(begin).toBeGreaterThanOrEqual(0)
     expect(setPath).toBeGreaterThan(begin)
     expect(code.slice(begin + 6, setPath).trim()).toBe('')
     expect(evt).toBeGreaterThan(setPath)
-    expect(firstDdl).toBeGreaterThan(evt)
+    expect(evtSetting).toBeGreaterThan(setPath)
+    expect(firstDdl).toBeGreaterThan(Math.max(evt, evtSetting))
+    // SEC-4: any event trigger (enabled or not) and, on PostgreSQL 17+, event_triggers not off stop the script.
+    expect(raw).toContain("current_setting('event_triggers', true)")
+    expect(raw).not.toMatch(/evtenabled\s*<>\s*'D'/)
   })
 
-  it('every qualified relation or function outside the definer bodies is in pg_catalog or pg_temp; application objects only in the bodies', () => {
-    const bad: string[] = []
-    for (const m of code.matchAll(/\b([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)\s*\(/gi)) {
-      if (!['pg_catalog', 'pg_temp'].includes(m[1].toLowerCase())) bad.push(`function ${m[0]}`)
-    }
-    for (const m of code.matchAll(/\b(?:from|join|into|table|update|view|function|lateral)\s+([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)/gi)) {
-      if (!['pg_catalog', 'pg_temp'].includes(m[1].toLowerCase())) bad.push(`relation ${m[0]}`)
-    }
-    expect(bad).toEqual([])
-    for (const schema of ['vault', 'public', 'supabase_migrations', 'auth', 'extensions']) {
-      expect(code, schema).not.toMatch(new RegExp(`\\b${schema}\\s*\\.`, 'i'))
-    }
+  it('the superuser part has no qualified name outside pg_catalog and pg_temp, one search_path, no role switch, no \\connect (the reviewer\'s scanner)', () => {
+    expect(superuserPartProblems(raw)).toEqual([])
     // The three reads of application objects are inside the definer bodies, and each body's function is given to the owner.
     for (const body of ['vault._decrypt', 'public.privilege_violations()', 'supabase_migrations.schema_migrations']) expect(raw).toContain(body)
     for (const fn of ['drishti_vault_read', 'drishti_pv_count', 'drishti_level_read']) {
@@ -322,4 +346,24 @@ describe('deploy/windows/postgres/check.sql: the superuser part reaches only pg_
       expect(raw).toContain(`ALTER FUNCTION pg_temp.${fn}() OWNER TO :"owner";`)
     }
   })
+
+  // SEC-5: each evasion of the earlier scanner, inserted right after SET LOCAL search_path, is caught.
+  const at = 'SET LOCAL search_path = pg_catalog, pg_temp;\n'
+  const evasions: [string, string, RegExp][] = [
+    ['(a) quoted identifiers', 'SELECT count(*) FROM "public"."recorders";\n', /qualified public\s*\.\s*recorders/],
+    ['(b) a comma join', 'SELECT count(*) FROM pg_catalog.pg_class c, public.recorders x;\n', /qualified public\.recorders/],
+    ['(c) a DO block', 'DO $$ BEGIN PERFORM public.privilege_violations(); END $$;\n', /qualified public\.privilege_violations/],
+    ['(d) a second search_path', 'SET LOCAL search_path = public, pg_catalog;\n', /search_path appears/],
+    ['(e) a $x$-tagged DO block', 'DO $x$ BEGIN PERFORM 1 FROM vault.secrets; END $x$;\n', /qualified vault\.secrets/],
+    ['(f) RESET ROLE', 'RESET ROLE;\n', /SET\/RESET ROLE/],
+    ['(g) psql \\connect', '\\connect ckdrishti\n', /psql \\connect/],
+    ['(h) an alias named like a schema', 'SELECT vault.relname FROM pg_catalog.pg_class vault;\n', /alias named like a schema: vault/],
+  ]
+  for (const [name, insert, expected] of evasions) {
+    it(`flags ${name}`, () => {
+      expect(raw).toContain(at)
+      const problems = superuserPartProblems(raw.replace(at, at + insert))
+      expect(problems.join('\n')).toMatch(expected)
+    })
+  }
 })
