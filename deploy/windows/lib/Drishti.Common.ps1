@@ -113,7 +113,8 @@ function ConvertFrom-DrishtiEnvText {
 function Hide-DrishtiSecretText {
   param([string]$Text = '')
   $t = $Text -replace '(?i)([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@\s]+@', '$1***@'
-  return ($t -replace '(?i)\b(password|passwd|pwd|secret|token|apikey)(\s*[=:]\s*)("[^"]*"|\S+)', '$1$2***')
+  # DW-2 fix R10: also JSON (Supabase Auth logs with logrus JSON: "password":"x"), and names that end in one (db_password, jwt_secret).
+  return ($t -replace '(?i)\b([a-z_]*(?:password|passwd|pwd|secret|token|apikey))("?\s*[=:]\s*)("[^"]*"|\S+)', '$1$2***')
 }
 
 <#
@@ -163,6 +164,159 @@ function Get-DrishtiConfiguredBinaryPlan {
   if (-not ($Config.ContainsKey('DataServices') -and $Config.DataServices -and $Config.DataServices.Files)) { return @() }
   $hash = { param($p) if ([IO.File]::Exists($p) -and -not ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)) { Get-DrishtiFileSha256 -Path $p } else { $null } }
   return @(Get-DrishtiBinaryPlan -Files @($Config.DataServices.Files) -ApprovedDir ([string]$Config.DataServices.ApprovedDir) -InstallRoot ([string]$Config.InstallRoot) -ServiceDirs (Get-DrishtiDataServiceDirs -Config $Config) -Hash $hash)
+}
+
+<#
+  DW-2 fix R6: the pinned files of one data service (DataServices.Files below its program folder): full path and SHA-256. They are written
+  into the service's .conf (pin= lines), so the service host checks them before EVERY start of the program (boot, restart after a crash),
+  and drishti-services.ps1 checks them at Install, Start and Audit.
+#>
+function Get-DrishtiServicePins {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name)
+  $dirs = Get-DrishtiDataServiceDirs -Config $Config
+  if (-not $dirs.ContainsKey($Name)) { return @() }
+  if (-not ($Config.ContainsKey('DataServices') -and $Config.DataServices -and $Config.DataServices.Files)) { return @() }
+  $want = [IO.Path]::GetFullPath([string]$dirs[$Name]).TrimEnd('\')
+  $out = @()
+  foreach ($f in @($Config.DataServices.Files)) {
+    $t = Join-Path ([string]$Config.InstallRoot) ([string]$f.File)
+    if ([IO.Path]::GetFullPath((Split-Path -Parent $t)).TrimEnd('\') -ieq $want) { $out += [pscustomobject]@{ Path = $t; Sha256 = ([string]$f.Sha256).Trim().ToLowerInvariant() } }
+  }
+  return $out
+}
+
+<#
+  DW-2 fix R6 (read only): what is wrong with a data service's program folder: its program not pinned, a pinned file missing or not
+  the pinned one, or any other file in the folder (a planted DLL would be loaded by the program). Empty = every file is the pinned one.
+#>
+function Get-DrishtiServicePinProblems {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Name)
+  $def = @(Get-DrishtiServiceDefinitions -Config $Config | Where-Object { $_.Name -eq $Name })
+  if ($def.Count -eq 0) { return @() }
+  $pins = @(Get-DrishtiServicePins -Config $Config -Name $Name)
+  $problems = @()
+  if (@($pins | Where-Object { $_.Path -ieq [string]$def[0].Exe }).Count -eq 0) { $problems += "$($def[0].Exe) is not pinned in DataServices.Files: $Name runs only pinned programs" }
+  foreach ($p in $pins) {
+    if (-not [IO.File]::Exists($p.Path)) { $problems += "$($p.Path) is missing"; continue }
+    if ([IO.File]::GetAttributes($p.Path) -band [IO.FileAttributes]::ReparsePoint) { $problems += "$($p.Path) is a link, not a file"; continue }
+    $h = Get-DrishtiFileSha256 -Path $p.Path
+    if ($h -ne $p.Sha256) { $problems += "$($p.Path) has SHA-256 $h, not the pinned $($p.Sha256)" }
+  }
+  $dir = Split-Path -Parent ([string]$def[0].Exe)
+  if ([IO.Directory]::Exists($dir)) {
+    $known = @($pins | ForEach-Object { [IO.Path]::GetFullPath($_.Path).ToLowerInvariant() })
+    foreach ($e in [IO.Directory]::GetFileSystemEntries($dir)) {
+      if ($known -notcontains [IO.Path]::GetFullPath($e).ToLowerInvariant()) { $problems += "$e is in $Name's program folder but not pinned (only the pinned files may be there)" }
+    }
+  }
+  return $problems
+}
+
+<#
+  DW-2 fix R1: encryption of a backup that leaves the server (the NAS copy). AES-256-CBC, then HMAC-SHA256 over everything written
+  before the tag (encrypt-then-MAC), streamed (a dump of any size). File: 'DRBKENC1' (8 bytes), IV (16), ciphertext, tag (32). The two
+  keys are derived from one 32-byte key file (64 hexadecimal characters, Nas.EncryptionKeyFile: in the locked configuration folder, and
+  its offline copy kept with the Vault key's offline copy, never with the dumps). The key id (16 hex) names the key, not the key itself.
+#>
+$script:DrishtiBackupMagic = [Text.Encoding]::ASCII.GetBytes('DRBKENC1')
+function Read-DrishtiBackupKey {
+  param([Parameter(Mandatory)][string]$Path)
+  if (-not [IO.File]::Exists($Path)) { throw "The backup encryption key $Path is missing (backup.ps1 -CreateEncryptionKey makes it; a restore needs the offline copy)." }
+  if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) { throw "Refused: the backup encryption key $Path is a link." }
+  $hex = ([IO.File]::ReadAllText($Path)).Trim()
+  if ($hex -notmatch '^[0-9a-fA-F]{64}$') { throw "$Path is not a backup encryption key (64 hexadecimal characters)." }
+  $k = New-Object byte[] 32
+  for ($i = 0; $i -lt 32; $i++) { $k[$i] = [Convert]::ToByte($hex.Substring(2 * $i, 2), 16) }
+  $h = New-Object System.Security.Cryptography.HMACSHA256 (, $k)
+  try {
+    $enc = $h.ComputeHash([Text.Encoding]::ASCII.GetBytes('drishti-backup-v1 encryption'))
+    $mac = $h.ComputeHash([Text.Encoding]::ASCII.GetBytes('drishti-backup-v1 authentication'))
+    $id = (($h.ComputeHash([Text.Encoding]::ASCII.GetBytes('drishti-backup-v1 key id')))[0..7] | ForEach-Object { $_.ToString('x2') }) -join ''
+  } finally { $h.Dispose() }
+  return @{ Enc = $enc; Mac = $mac; Id = $id }
+}
+
+<# DW-2 fix R1: a new backup encryption key as text (64 hexadecimal characters). Never printed by the scripts. #>
+function New-DrishtiBackupKeyText {
+  $b = New-Object byte[] 32
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($b) } finally { $rng.Dispose() }
+  return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+function Protect-DrishtiBackupFile {
+  param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][hashtable]$Key)
+  $aes = [System.Security.Cryptography.Aes]::Create()
+  $aes.KeySize = 256; $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC; $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
+  $aes.Key = $Key.Enc
+  $aes.GenerateIV()
+  $hmac = New-Object System.Security.Cryptography.HMACSHA256 (, $Key.Mac)
+  $src = [IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  $dst = New-Object IO.FileStream($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  $macStream = $null; $encStream = $null
+  try {
+    # The MAC stream passes every byte on to the file and hashes it; the file itself stays open for the tag (leaveOpen).
+    $macStream = New-Object System.Security.Cryptography.CryptoStream($dst, $hmac, [System.Security.Cryptography.CryptoStreamMode]::Write, $true)
+    $header = [byte[]]($script:DrishtiBackupMagic + $aes.IV)
+    $macStream.Write($header, 0, $header.Length)
+    $encStream = New-Object System.Security.Cryptography.CryptoStream($macStream, $aes.CreateEncryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write)
+    $src.CopyTo($encStream, 1048576)
+    $encStream.FlushFinalBlock()
+    if (-not $macStream.HasFlushedFinalBlock) { $macStream.FlushFinalBlock() }
+    $tag = $hmac.Hash
+    $dst.Write($tag, 0, $tag.Length)
+    $dst.Flush($true)
+  } finally {
+    if ($encStream) { $encStream.Dispose() } elseif ($macStream) { $macStream.Dispose() }
+    $dst.Dispose(); $src.Dispose(); $hmac.Dispose(); $aes.Dispose()
+  }
+}
+
+<#
+  Decrypts into a NEW file while the tag is computed in the same pass (the source is opened so nobody may write it meanwhile); the
+  result counts only when the tag matches: otherwise it is deleted and nothing else happens (a wrong key or a changed file).
+#>
+function Unprotect-DrishtiBackupFile {
+  param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][hashtable]$Key)
+  $src = [IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  $ok = $false
+  try {
+    if ($src.Length -lt 56) { throw "$Source is not an encrypted Drishti backup (too short)." }
+    $header = New-Object byte[] 24
+    if ($src.Read($header, 0, 24) -ne 24) { throw "$Source could not be read." }
+    for ($i = 0; $i -lt 8; $i++) { if ($header[$i] -ne $script:DrishtiBackupMagic[$i]) { throw "$Source is not an encrypted Drishti backup (no DRBKENC1 header)." } }
+    $aes = [System.Security.Cryptography.Aes]::Create()
+    $aes.KeySize = 256; $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC; $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
+    $aes.Key = $Key.Enc
+    $aes.IV = [byte[]]$header[8..23]
+    $hmac = New-Object System.Security.Cryptography.HMACSHA256 (, $Key.Mac)
+    $null = $hmac.TransformBlock($header, 0, 24, $null, 0)
+    $dst = New-Object IO.FileStream($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $dec = New-Object System.Security.Cryptography.CryptoStream($dst, $aes.CreateDecryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write, $true)
+    try {
+      $remaining = $src.Length - 24 - 32
+      $buf = New-Object byte[] 1048576
+      while ($remaining -gt 0) {
+        $n = $src.Read($buf, 0, [int][Math]::Min([int64]$buf.Length, $remaining))
+        if ($n -le 0) { throw "$Source ended early." }
+        $null = $hmac.TransformBlock($buf, 0, $n, $null, 0)
+        $dec.Write($buf, 0, $n)
+        $remaining -= $n
+      }
+      $null = $hmac.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+      $tag = New-Object byte[] 32
+      if ($src.Read($tag, 0, 32) -ne 32) { throw "$Source ended early." }
+      $diff = 0
+      for ($i = 0; $i -lt 32; $i++) { $diff = $diff -bor ($tag[$i] -bxor $hmac.Hash[$i]) }
+      if ($diff -ne 0) { throw "the encrypted backup $Source does not pass its integrity check (HMAC): a wrong key, or the file was changed. Nothing was restored." }
+      $dec.FlushFinalBlock()
+      $ok = $true
+    } finally {
+      try { $dec.Dispose() } catch { }
+      $dst.Dispose(); $hmac.Dispose(); $aes.Dispose()
+      if (-not $ok) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+    }
+  } finally { $src.Dispose() }
 }
 
 <# DW-2: the variable that holds the application owner's password: Database.MigratePasswordEnv, else Database.PasswordEnv. #>
@@ -258,6 +412,8 @@ function ConvertTo-DrishtiHostConf {
     "workdir=$($Definition.WorkDir)", "envfile=$($Definition.EnvFile)", "logdir=$(Join-Path $Config.LogDir $Definition.Name)",
     "logmaxbytes=$max", "logkeep=$keep", "stoptimeoutsec=$($Definition.StopTimeoutSec)", 'restartdelaysec=5', 'restartmaxdelaysec=60'
   )
+  # DW-2 fix R6: the host checks these files (SHA-256) before every start of the program and refuses to start it otherwise.
+  foreach ($p in @(Get-DrishtiServicePins -Config $Config -Name $Definition.Name)) { $lines += "pin=$($p.Sha256) $($p.Path)" }
   return ($lines -join "`r`n") + "`r`n"
 }
 

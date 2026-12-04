@@ -12,8 +12,11 @@
   4. Stop        DrishtiWeb, DrishtiGateway, DrishtiWorker (in this order; go2rtc keeps running unless -RestartGo2rtc); DW-2: with
                  MigrationMode Runner also DrishtiPostgrest (it reads the schema when it starts), and a data service whose pinned
                  program files change (DataServices.Files, checked in the preflight: an approved copy that is missing or not the
-                 pinned SHA-256 is refused before anything changes). Those files are copied in (the old ones kept as .previous and put
-                 back on a roll back); a new auth.exe runs its own migrations (drishti-services.ps1 -Action AuthMigrate).
+                 pinned SHA-256 is refused before anything changes). Those files are copied in; a new auth.exe runs its own migrations
+                 (drishti-services.ps1 -Action AuthMigrate). Fix round 1 (R3): the files each copy replaces are kept first in
+                 <InstallRoot>\program-backup\<build id>\ (locked), with a record (replaced.json) of exactly the files this run replaced
+                 and their SHA-256; a roll back puts exactly those back (each checked) and removes a file that did not exist before.
+                 Those folders are removed with their releases (KeepReleases).
   5. Migrate     npx supabase migration up (forward migrations of the new release only; the password only in the child's environment);
                  with MigrationMode 'Runner' (a plain PostgreSQL server, DW-1): the release's scripts\db-migrate.mjs as the database
                  owner, which refuses a gap, a file out of order or a changed file. Its plan is read from the database in the
@@ -26,11 +29,18 @@
   On a failure in steps 4-8 (review I-1): EVERY Drishti service is stopped (go2rtc too); when the database level changed and
   -RollbackDatabase is Restore (the default), restore.ps1 backs the live database up again, restores the step 3 backup into a new
   database, proves it, and only then swaps it in (the old one is kept); then current is switched back and the old release started
-  and checked. If the restore fails, NOTHING is started: the system is left STOPPED with a plain message (never the old release on
-  the new schema). -RollbackDatabase None leaves the database as it is and says loudly that the old release runs on the new level.
+  and checked. Fix round 1 (R3): the program files are put back FIRST and on their own, so they are put back even when the database
+  restore fails; the junction is switched back too. If the restore (or any step of the roll back) fails, NOTHING is started: the
+  system is left STOPPED with a plain message saying exactly what changed (read from restore.ps1's result) and never the old release
+  on the new schema. -RollbackDatabase None leaves the database as it is and says loudly that the old release runs on the new level.
+  Fix round 1 (R4): with MigrationMode Runner and -RollbackDatabase Restore, the preflight refuses unless the roll back could run: the
+  restore login (Database.RestoreUser, its password in the variable Database.RestorePasswordEnv) is configured, its variable is set
+  for this whole run, and it connects as a superuser (read only; also in a dry run). After the backup step the backup is checked again
+  (manifest, the dump's SHA-256) before anything is stopped. Remove the variable when the update has ended (install-citykart.md).
   Steps 1-3 failing change nothing that runs. Services are called in this process (review C-1), with their names as an array.
   -DryRun / -WhatIf: the whole plan, nothing changed (the service script's own plan included). -SimulateFailure
-  Migrate|Start|Health|Restore (with -DryRun): the roll back's plan.
+  Migrate|Start|Health|Restore|Binaries (with -DryRun): the roll back's plan (Restore: the database restore fails; Binaries: a program
+  file cannot be put back; in both the roll back still does every other step and then leaves the system stopped).
 
 .EXAMPLE
   .\update.ps1 -SourcePath C:\Drishti\incoming\drishti-1.0.1 -DryRun
@@ -44,7 +54,7 @@ param(
   [ValidateSet('Restore', 'None')][string]$RollbackDatabase = 'Restore',
   [switch]$RestartGo2rtc,
   [switch]$SkipBuild,
-  [ValidateSet('', 'Migrate', 'Start', 'Health', 'Restore', 'Environment')][string]$SimulateFailure = '',
+  [ValidateSet('', 'Migrate', 'Start', 'Health', 'Restore', 'Binaries', 'Environment')][string]$SimulateFailure = '',
   [switch]$DryRun
 )
 
@@ -126,6 +136,33 @@ if ($binRefused.Count -gt 0) {
 $binCopies = @($binPlan | Where-Object { $_.Action -eq 'copy' })
 $authChanged = @($binCopies | Where-Object { $_.Service -eq 'DrishtiAuth' -and $_.Target -ieq [string]$config.AuthExe }).Count -gt 0
 foreach ($svc in @($binCopies | ForEach-Object { $_.Service } | Select-Object -Unique)) { if ($appServices -notcontains $svc) { $appServices = @($svc) + $appServices } }
+# Fix round 1 (R4): a roll back on a plain PostgreSQL server restores the database as a superuser (restore.ps1 with Database.RestoreUser
+# and RestorePasswordEnv). Refused HERE, before anything is built or changed, when that roll back could not run.
+if ([string]$config.MigrationMode -eq 'Runner' -and $RollbackDatabase -eq 'Restore') {
+  $rdb = $config.Database
+  $rUser = if ($rdb.ContainsKey('RestoreUser') -and $rdb.RestoreUser) { [string]$rdb.RestoreUser } else { $null }
+  $rEnv = if ($rdb.ContainsKey('RestorePasswordEnv') -and $rdb.RestorePasswordEnv) { [string]$rdb.RestorePasswordEnv } else { $null }
+  $why = $null
+  if (-not $rUser -or -not $rEnv) { $why = 'Database.RestoreUser and Database.RestorePasswordEnv are not both set in the configuration: a roll back could not restore the database (a superuser task on a plain PostgreSQL server)' }
+  elseif (-not [Environment]::GetEnvironmentVariable($rEnv)) { $why = "the variable $rEnv (the password of the restore login $rUser) is not set in this PowerShell: a roll back could not restore the database. Set it for the whole update (install-citykart.md), or use -RollbackDatabase None knowingly" }
+  else {
+    $rcopy = @{}
+    foreach ($k in @($rdb.Keys)) { $rcopy[$k] = $rdb[$k] }
+    $rcopy['User'] = $rUser; $rcopy['PasswordEnv'] = $rEnv; $rcopy.Remove('PassFile')
+    $rconfig = @{}
+    foreach ($k in @($config.Keys)) { $rconfig[$k] = $config[$k] }
+    $rconfig['Database'] = $rcopy
+    try {
+      $super = (Invoke-DrishtiSql -Config $rconfig -Database 'template1' -Sql 'SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user;')[0]
+      if ($super -ne 't') { $why = "the restore login $rUser is not a superuser: a roll back could not restore the database" }
+    } catch { $why = "the restore login $rUser could not connect ($($_.Exception.Message)): a roll back could not restore the database" }
+  }
+  if ($why) {
+    if ($lock) { $lock.Dispose() }
+    throw "Refused before anything was changed: $why.$(if ($dry) { ' (dry run: the real run would refuse here too)' })"
+  }
+  Write-DrishtiStep -Kind ok -Message "the roll back could restore the database: the restore login $rUser connects as a superuser (its password from `$env:$rEnv; remove that variable when the update has ended)"
+}
 # DW-1: with the runner, its plan first (it reads the database only): a gap, a file out of order or a changed file is refused here,
 # before anything is built, backed up or stopped. Fix round 1 (R4): read for real in a dry run too (db-migrate.mjs --dry-run changes
 # nothing), so a dry run fails exactly when the real run would refuse.
@@ -173,24 +210,82 @@ function Get-DrishtiMigrationCommand {
 }
 
 <#
-  DW-2: copies the planned program files in (each target kept as <file>.previous first), then checks each copy against its pin. Run
-  while the data services are stopped. Restore-DrishtiBinaries puts the .previous files back (the roll back).
+  DW-2, fix round 1 (R3): copies the planned program files in, then checks each copy against its pin. Run while the data services are
+  stopped. Before a file is replaced, the installed one is kept in <InstallRoot>\program-backup\<build id>\ (locked; never in the
+  program folders, whose content the pins check) and recorded, with its SHA-256, in $script:binReplaced and replaced.json there; a
+  target that did not exist is recorded too. Restore-DrishtiBinaries puts back exactly what this run replaced.
 #>
+$progBackup = Join-Path (Join-Path $config.InstallRoot 'program-backup') $BuildId
+$script:binReplaced = New-Object System.Collections.Generic.List[object]
+function Save-DrishtiBinaryRecord {
+  ConvertTo-Json -InputObject $script:binReplaced.ToArray() -Depth 3 | Set-Content -LiteralPath (Join-Path $progBackup 'replaced.json') -Encoding UTF8
+}
 function Copy-DrishtiBinaries {
+  if ($binCopies.Count -eq 0) { return }
+  if ($dry) {
+    Write-DrishtiStep -Kind plan -Message "would keep each program file this update replaces in $progBackup (locked), recorded with its SHA-256 in replaced.json"
+    foreach ($b in $binCopies) { Write-DrishtiStep -Kind plan -Message "would copy $($b.Source) -> $($b.Target) (SHA-256 checked: $($b.Pin))" }
+    return
+  }
+  if (Test-Path -LiteralPath $progBackup) { throw "$progBackup exists already: it was not made by this update. Nothing was copied." }
+  Set-DrishtiAcl -Path $progBackup
   foreach ($b in $binCopies) {
-    if ($dry) { Write-DrishtiStep -Kind plan -Message "would copy $($b.Source) -> $($b.Target) (the installed one kept as $($b.Target).previous; SHA-256 checked: $($b.Pin))"; continue }
-    if (Test-Path -LiteralPath $b.Target) { Copy-Item -LiteralPath $b.Target -Destination "$($b.Target).previous" -Force }
+    $existed = Test-Path -LiteralPath $b.Target -PathType Leaf
+    $entry = [ordered]@{ File = [string]$b.File; Target = [string]$b.Target; Existed = $existed; Sha256 = $null; Kept = $null }
+    if ($existed) {
+      $kept = Join-Path $progBackup ([string]$b.File)
+      $keptDir = Split-Path -Parent $kept
+      if (-not (Test-Path -LiteralPath $keptDir)) { New-Item -ItemType Directory -Path $keptDir | Out-Null }
+      Copy-Item -LiteralPath $b.Target -Destination $kept
+      $entry.Sha256 = Get-DrishtiFileSha256 -Path $kept
+      $entry.Kept = $kept
+    }
+    # Recorded BEFORE the new file is copied in: a copy that fails half way is put back too.
+    $script:binReplaced.Add([pscustomobject]$entry)
+    Save-DrishtiBinaryRecord
     Copy-Item -LiteralPath $b.Source -Destination $b.Target -Force
     $got = Get-DrishtiFileSha256 -Path $b.Target
     if ($got -ne $b.Pin) { throw "$($b.Target) has SHA-256 $got after the copy, not the pinned $($b.Pin)." }
-    Write-DrishtiStep -Kind ok -Message "$($b.File) is the pinned $($b.Pin)"
+    Write-DrishtiStep -Kind ok -Message "$($b.File) is the pinned $($b.Pin)$(if ($existed) { " (the one it replaced is kept in $progBackup)" })"
   }
 }
+<# Fix round 1 (R3): puts back exactly the files this run replaced (each checked against its recorded SHA-256) and removes the ones that
+   did not exist before; every file is tried, then one error lists what could not be put back. #>
 function Restore-DrishtiBinaries {
-  foreach ($b in $binCopies) {
-    if ($dry) { Write-DrishtiStep -Kind plan -Message "would put $($b.Target).previous back"; continue }
-    $prev = "$($b.Target).previous"
-    if (Test-Path -LiteralPath $prev) { Copy-Item -LiteralPath $prev -Destination $b.Target -Force; Write-DrishtiStep -Kind ok -Message "$($b.File): the previous program put back" }
+  if ($dry) {
+    if ($binCopies.Count -gt 0) { Write-DrishtiStep -Kind plan -Message "would put back exactly the program files this update replaced, from $progBackup (each checked against the SHA-256 recorded in replaced.json; a file that did not exist before is removed), before anything else of the roll back" }
+    return
+  }
+  $failed = @()
+  foreach ($r in $script:binReplaced.ToArray()) {
+    try {
+      if ($r.Existed) {
+        Copy-Item -LiteralPath $r.Kept -Destination $r.Target -Force
+        $got = Get-DrishtiFileSha256 -Path $r.Target
+        if ($got -ne $r.Sha256) { throw "it has SHA-256 $got after the copy, not the recorded $($r.Sha256)" }
+        Write-DrishtiStep -Kind ok -Message "$($r.File): the program it replaced is back (SHA-256 $($r.Sha256))"
+      } else {
+        if (Test-Path -LiteralPath $r.Target) { Remove-Item -LiteralPath $r.Target -Force }
+        Write-DrishtiStep -Kind ok -Message "$($r.File): removed (it did not exist before this update)"
+      }
+    } catch { $failed += "$($r.File): $($_.Exception.Message)" }
+  }
+  if ($failed.Count -gt 0) { throw "program files NOT put back: $($failed -join '; ') (the kept copies are in $progBackup)" }
+}
+<# Fix round 1 (R2): what restore.ps1 changed, read from its -ResultPath, in one sentence. #>
+function Get-DrishtiRestoreOutcome([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return "restore.ps1 wrote no result: its lines above say what was and was not changed" }
+  $r = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+  $state = if ($r.PSObject.Properties.Name -contains 'swapState') { [string]$r.swapState } else { '' }
+  switch ($state) {
+    'swapped' { return "the database $dbName WAS replaced by the restored backup; the database as it was is kept as $($r.keptAs)" }
+    'put back' { return "the database $dbName is as it was (on the NEW release's level): the swap stopped half way and was put back; the restored copy is kept as $($r.restoredCopy)" }
+    'no live database' { return "THERE IS NO DATABASE NAMED $dbName NOW: the old one is $($r.keptAs), the restored copy $($r.restoredCopy) (update-rollback.md section 3)" }
+    'closed' { return "the database $dbName was not changed (on the NEW release's level) but REFUSES CONNECTIONS: ALTER DATABASE $dbName ALLOW_CONNECTIONS true;" }
+    default {
+      if ($r.PSObject.Properties.Name -contains 'swapped' -and $r.swapped) { return "the database $dbName WAS replaced by the restored backup; the database as it was is kept as $($r.keptAs)" }
+      return "the database $dbName was NOT changed: it is still on the NEW release's level (the restored copy did not pass its checks, or the restore stopped before the swap)"
+    }
   }
 }
 
@@ -268,9 +363,20 @@ if ($tag.Length -gt 40) { $tag = $tag.Substring(0, 40) }
 if ($dry) { Write-DrishtiStep -Kind plan -Message "would run: backup.ps1 -Tag $tag (database dump in one snapshot, manifest, Vault root key hash)" }
 else {
   & $script:PowerShellExe -NoProfile -NonInteractive -File $backup -ConfigPath $ConfigPath -Tag $tag -ResultPath $backupResult
-  if ($LASTEXITCODE -ne 0) { throw 'The backup failed: nothing was stopped or changed.' }
+  if ($LASTEXITCODE -ne 0) { if ($lock) { $lock.Dispose() }; throw 'The backup failed: nothing was stopped or changed.' }
 }
 $backupFolder = if ($dry) { '<the backup just made>' } else { (Get-Content -LiteralPath $backupResult -Raw | ConvertFrom-Json).folder }
+# Fix round 1 (R4): the roll back restores this backup: it is checked again before anything is stopped.
+if ($dry) { Write-DrishtiStep -Kind plan -Message 'would check the backup just made again (manifest.json, the SHA-256 of db.dump) before anything is stopped' }
+else {
+  $bm = Join-Path $backupFolder 'manifest.json'
+  $bd = Join-Path $backupFolder 'db.dump'
+  $bad = if (-not (Test-Path -LiteralPath $bm) -or -not (Test-Path -LiteralPath $bd)) { 'manifest.json or db.dump is missing' }
+         elseif ((Get-DrishtiFileSha256 -Path $bd) -ne (Get-Content -LiteralPath $bm -Raw | ConvertFrom-Json).dump.sha256) { 'the dump does not match its manifest' }
+         else { $null }
+  if ($bad) { if ($lock) { $lock.Dispose() }; throw "The backup $backupFolder cannot be used for a roll back ($bad): nothing was stopped or changed." }
+  Write-DrishtiStep -Kind ok -Message "the backup $backupFolder is intact (a roll back can restore it)"
+}
 $levelBefore = Get-DrishtiDbLevel
 
 function Write-DrishtiStopped([string]$Why) {
@@ -342,7 +448,7 @@ try {
   Set-DrishtiProductionMark
   Set-DrishtiCurrent -Target $release
   $switched = $true
-  if ($SimulateFailure -eq 'Start' -or $SimulateFailure -eq 'Restore') { throw 'simulated failure: a service did not start' }
+  if ($SimulateFailure -eq 'Start' -or $SimulateFailure -eq 'Restore' -or $SimulateFailure -eq 'Binaries') { throw 'simulated failure: a service did not start' }
   Invoke-DrishtiServices -Action Start -Names $appServices
   if ($SimulateFailure -eq 'Health') { throw 'simulated failure: the new release does not answer' }
   # Final review C-I5: only a failure that shows the NEW RELEASE is broken rolls back (and may restore the database). A degraded Health
@@ -366,40 +472,73 @@ try {
   else {
     $old = @(Get-ChildItem -LiteralPath $releases -Directory | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object CreationTime -Descending | Select-Object -Skip $keep | Where-Object { $_.FullName -ne $release -and $_.FullName -ne $previous })
     foreach ($o in $old) { if ($PSCmdlet.ShouldProcess($o.FullName, 'remove old release')) { & $script:CmdExe /d /c "rmdir /s /q `"$($o.FullName)`"" | Out-Host } }
+    # Fix round 1 (R3): the kept program files go with their release (never this run's).
+    $pbRoot = Join-Path $config.InstallRoot 'program-backup'
+    if (Test-Path -LiteralPath $pbRoot) {
+      foreach ($pb in @(Get-ChildItem -LiteralPath $pbRoot -Directory | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Name -ne $BuildId -and -not (Test-Path -LiteralPath (Join-Path $releases $_.Name)) })) {
+        if ($PSCmdlet.ShouldProcess($pb.FullName, 'remove the kept program files of a removed release')) { & $script:CmdExe /d /c "rmdir /s /q `"$($pb.FullName)`"" | Out-Host }
+      }
+    }
   }
 } catch {
   Write-DrishtiStep -Kind fail -Message "update failed: $($_.Exception.Message). Rolling back."
   $exitCode = 1
+  # Fix round 1 (R2 / R3): every step of the roll back is tried on its own; what could not be done is collected, and then nothing is
+  # started (the system is left stopped with exactly what changed). The program files come first, so they are put back even when the
+  # database restore fails.
+  $rollbackProblems = @()
+  $done = @()
+  try { Invoke-DrishtiServices -Action Stop -Names $everyService } # Review I-1: everything stops, go2rtc included (restore.ps1 refuses while any runs)
+  catch { $rollbackProblems += "not every service could be stopped ($($_.Exception.Message))" }
+  # A migration run that failed half way may still have applied its first files: compare the level with the one before.
+  if (-not $migrated -and -not $dry) { try { $migrated = (Get-DrishtiDbLevel) -ne $levelBefore } catch { $migrated = $true } }
+  # 1. The program files.
   try {
-    # Review I-1: everything stops, go2rtc included (restore.ps1 refuses while any Drishti service runs).
-    Invoke-DrishtiServices -Action Stop -Names $everyService
-    # A migration run that failed half way may still have applied its first files: compare the level with the one before.
-    if (-not $migrated -and -not $dry) { try { $migrated = (Get-DrishtiDbLevel) -ne $levelBefore } catch { $migrated = $true } }
-    $databaseOk = $true
-    if ($migrated -and $RollbackDatabase -eq 'Restore') {
+    if ($SimulateFailure -eq 'Binaries') { Restore-DrishtiBinaries; throw 'simulated failure: a program file could not be put back' }
+    Restore-DrishtiBinaries
+    if ($script:binReplaced.Count -gt 0) { $done += 'the program files this update replaced are back' }
+  } catch { $rollbackProblems += $_.Exception.Message }
+  # 2. The database (only after the program files, and only when there are no problems that make a restore unsafe: services running).
+  if ($migrated -and $RollbackDatabase -eq 'Restore') {
+    $restoreResult = Join-Path $env:TEMP "drishti-restore-$BuildId.json"
+    try {
+      if ($rollbackProblems | Where-Object { $_ -like 'not every service*' }) { throw 'the database was not restored: not every service is stopped' }
       if ($dry) {
-        Write-DrishtiStep -Kind plan -Message "would run: restore.ps1 -BackupPath $backupFolder -TargetDatabase $dbName -AllowLiveDatabase -PreRestoreBackup (a backup of the database as it is now first; the restored copy proven, then swapped in; the current one kept)"
-        if ($SimulateFailure -eq 'Restore') { throw 'simulated failure: the database restore' }
+        Write-DrishtiStep -Kind plan -Message "would run: restore.ps1 -BackupPath $backupFolder -TargetDatabase $dbName -AllowLiveDatabase -PreRestoreBackup -ResultPath $restoreResult (a backup of the database as it is now first; the restored copy proven$(if ([string]$config.MigrationMode -eq 'Runner') { ', the runner and check.sql run on it' }), and only then swapped in; the current one kept)"
+        if ($SimulateFailure -eq 'Restore') { throw "simulated failure: the database restore (the database $dbName was NOT changed: it is still on the NEW release's level)" }
       } else {
-        & $script:PowerShellExe -NoProfile -NonInteractive -File $restore -ConfigPath $ConfigPath -BackupPath $backupFolder -TargetDatabase $dbName -AllowLiveDatabase -PreRestoreBackup -UnderUpdateLock -SourcePath $(if ($previous) { $previous } else { $SourcePath })
-        if ($LASTEXITCODE -ne 0) { throw "the database restore failed (restore.ps1 exit code $LASTEXITCODE; its lines above say what was and was not changed)" }
+        if (Test-Path -LiteralPath $restoreResult) { Remove-Item -LiteralPath $restoreResult -Force }
+        & $script:PowerShellExe -NoProfile -NonInteractive -File $restore -ConfigPath $ConfigPath -BackupPath $backupFolder -TargetDatabase $dbName -AllowLiveDatabase -PreRestoreBackup -UnderUpdateLock -ResultPath $restoreResult -SourcePath $(if ($previous) { $previous } else { $SourcePath })
+        $restoreExit = $LASTEXITCODE
+        $outcome = Get-DrishtiRestoreOutcome -Path $restoreResult
+        if ($restoreExit -ne 0) { throw "the database restore failed (restore.ps1 exit code $restoreExit): $outcome" }
+        $done += $outcome
       }
-    } elseif ($migrated) {
-      Write-DrishtiStep -Kind warn -Message 'WARNING: migrations were applied and -RollbackDatabase None: the OLD release is started on the NEW database level (only safe when the new migrations are additive; check the Health page "Database version")'
-    }
-    if ($binCopies.Count -gt 0) { Restore-DrishtiBinaries }
-    if ($databaseOk -and $switched) {
-      if ($previous) { Set-DrishtiCurrent -Target $previous } elseif ($dry) { Set-DrishtiCurrent -Target '<the previous release>' } else { throw 'there is no earlier release to go back to (first installation)' }
-    }
-    if ($previous -or $dry) {
+    } catch { $rollbackProblems += $_.Exception.Message }
+  } elseif ($migrated) {
+    Write-DrishtiStep -Kind warn -Message 'WARNING: migrations were applied and -RollbackDatabase None: the OLD release is started on the NEW database level (only safe when the new migrations are additive; check the Health page "Database version")'
+  }
+  # 3. The junction (also after a failed restore: the program files and the release then match again; nothing is started).
+  if ($switched) {
+    try {
+      if ($previous) { Set-DrishtiCurrent -Target $previous; $done += "current points to the previous release $previous again" }
+      elseif ($dry) { Set-DrishtiCurrent -Target '<the previous release>' }
+      else { throw 'there is no earlier release to go back to (the first installation: update-rollback.md section 3, "the first release")' }
+    } catch { $rollbackProblems += $_.Exception.Message }
+  } elseif (-not $previous -and -not $dry) { $rollbackProblems += 'there is no earlier release to start (the first installation: update-rollback.md section 3, "the first release")' }
+  # 4. Start the old release only when everything above was put back.
+  if ($rollbackProblems.Count -eq 0) {
+    try {
       Invoke-DrishtiServices -Action Start -Names $restartServices
       $oldId = if ($dry) { '<the previous build>' } else { (Get-Content -LiteralPath (Join-Path $previous 'release.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).buildId }
       if (Wait-DrishtiHealthy -Config $config -BuildId $oldId -TimeoutSec $timeout -DryRun:$dry) { Write-DrishtiStep -Kind ok -Message "rolled back to $oldId" }
       else { Write-DrishtiStep -Kind fail -Message "the old release $oldId started but is not healthy: see the Health page and docs/drishti/runbooks/incidents.md" }
-    }
-  } catch {
+    } catch { $rollbackProblems += $_.Exception.Message }
+  }
+  if ($rollbackProblems.Count -gt 0) {
     try { Invoke-DrishtiServices -Action Stop -Names $everyService } catch { }
-    Write-DrishtiStopped -Why $_.Exception.Message
+    foreach ($d in $done) { Write-DrishtiStep -Kind ok -Message "roll back: $d" }
+    Write-DrishtiStopped -Why ($rollbackProblems -join '; ')
     $exitCode = 2
   }
   if ($dry -and $SimulateFailure) { Write-DrishtiStep -Kind plan -Message 'end of the simulated roll back'; $exitCode = 0 }

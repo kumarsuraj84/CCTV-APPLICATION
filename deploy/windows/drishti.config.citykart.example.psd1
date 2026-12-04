@@ -79,5 +79,7 @@
 
   Retention = @{ Days = 14; KeepAtLeast = 7 }
   # The NAS copy of each nightly backup (dumps and manifests only). The scheduled task's account must be able to write the share.
-  Nas = @{ Path = '\\10.0.0.25\ckapplications_data\CKDRISHTI_DATA'; Days = 90; KeepAtLeast = 14 }
+  # Fix round 1 (R1): encrypted before it leaves this server, with EncryptionKeyFile (backup.ps1 -CreateEncryptionKey; its offline copy
+  # goes with the Vault key's offline copy, never with the dumps or on the NAS).
+  Nas = @{ Path = '\\10.0.0.25\ckapplications_data\CKDRISHTI_DATA'; Days = 90; KeepAtLeast = 14; EncryptionKeyFile = 'D:\Citykart_Applications\Citykart_Drishti_App\config\backup-nas.key' }
 }

@@ -27,6 +27,11 @@
   Database.PassFile (a libpq password file in the locked configuration folder). The Vault root key lives on the database server
   (VaultKey.Mode 'None' here): the DBA backs it up there, encrypted, never into a dump folder. -CopyToNas copies the new backup to
   Nas.Path and checks it there; -ApplyRetention then applies Nas.Days / Nas.KeepAtLeast on the NAS too.
+  DW-2 fix R1 / R8: the NAS never receives a plain dump (it holds the sign-in system's two-step secrets and refresh tokens; review M-8).
+  The dump is encrypted first, in a locked staging folder on this server (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC, streamed; the
+  key file Nas.EncryptionKeyFile, made once with -CreateEncryptionKey); db.dump.enc and manifest.json go to <name>.partial on the NAS,
+  the SHA-256 of db.dump.enc is checked there, and only then is the folder renamed to its backup name. A failed copy is removed (or, if
+  that fails too, left named .partial, which the retention never counts as a backup). restore.ps1 decrypts and checks the MAC first.
 
   -DryRun / -WhatIf: says what would be done, writes and deletes nothing. -RetentionOnly: no dump, only the retention.
 
@@ -47,6 +52,9 @@ param(
   # DW-2: also copy the new backup to Nas.Path (checked there by SHA-256) and, with -ApplyRetention, apply Nas.Days / Nas.KeepAtLeast
   # there. The nightly task (backup-restore.md) passes it; update.ps1's pre-update backup does not (an update never waits on the NAS).
   [switch]$CopyToNas,
+  # DW-2 fix R1: makes the backup encryption key (Nas.EncryptionKeyFile, 32 random bytes as 64 hexadecimal characters) when it does
+  # not exist yet, locked to SYSTEM and the Administrators before the key goes in; prints its key id, never the key. Nothing else runs.
+  [switch]$CreateEncryptionKey,
   # Final review C-I11: how a good backup of the live database is recorded for the Health page ('backup:test' for a test run).
   [ValidateSet('backup', 'backup:test')][string]$RecordAs = 'backup',
   [string]$ResultPath,
@@ -86,6 +94,33 @@ if ($CopyToNas) {
     $o = [IO.Path]::GetFullPath($other).TrimEnd('\') + '\'
     if ($n.StartsWith($o, [StringComparison]::OrdinalIgnoreCase) -or $o.StartsWith($n, [StringComparison]::OrdinalIgnoreCase)) { throw "Nas.Path ($nasRoot) must not be, contain or lie inside $other (the key folder never goes with the dumps; the NAS copy is a second place)." }
   }
+}
+# DW-2 fix R1: the NAS copy is encrypted with the key file Nas.EncryptionKeyFile; it never lies on the NAS or among the dumps.
+$nasKeyFile = if ($config.ContainsKey('Nas') -and $config.Nas -is [hashtable] -and $config.Nas.ContainsKey('EncryptionKeyFile') -and $config.Nas.EncryptionKeyFile) { [string]$config.Nas.EncryptionKeyFile } else { $null }
+if ($CopyToNas -or $CreateEncryptionKey) {
+  if (-not $nasKeyFile) { throw 'Nas.EncryptionKeyFile is needed: the NAS copy is encrypted with it (backup.ps1 -CreateEncryptionKey makes the key; install-citykart.md step A11).' }
+  $kf = [IO.Path]::GetFullPath($nasKeyFile)
+  $nasConfigured = if ($config.ContainsKey('Nas') -and $config.Nas -is [hashtable] -and $config.Nas.ContainsKey('Path') -and $config.Nas.Path) { [string]$config.Nas.Path } else { $null }
+  foreach ($other in @($nasConfigured, $root) | Where-Object { $_ }) {
+    $o = [IO.Path]::GetFullPath($other).TrimEnd('\') + '\'
+    if ($kf.StartsWith($o, [StringComparison]::OrdinalIgnoreCase)) { throw "Nas.EncryptionKeyFile ($nasKeyFile) must not lie in ${other}: whoever has a dump and its key has every two-step secret." }
+  }
+}
+if ($CreateEncryptionKey) {
+  if (Test-Path -LiteralPath $nasKeyFile) { throw "$nasKeyFile exists already: nothing was changed (a new key would make the NAS copies made with it unreadable)." }
+  if ($dry) { Write-DrishtiStep -Kind plan -Message "would create $nasKeyFile (32 random bytes, locked to SYSTEM and the Administrators before the key goes in) and print its key id"; return }
+  $fs = New-Object IO.FileStream($nasKeyFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  $fs.Dispose()
+  Set-DrishtiAcl -Path $nasKeyFile -IsFile
+  [IO.File]::WriteAllText($nasKeyFile, (New-DrishtiBackupKeyText))
+  Write-DrishtiStep -Kind ok -Message "created the backup encryption key $nasKeyFile (key id $((Read-DrishtiBackupKey -Path $nasKeyFile).Id)). Copy it NOW to the offline medium that holds the Vault key's copy (never next to the dumps, never on the NAS): without it no NAS copy can be restored."
+  return
+}
+$nasKey = $null
+if ($CopyToNas -and -not $dry -and -not $RetentionOnly) {
+  $keyProblems = @(Test-DrishtiPathAcl -Path $nasKeyFile -Secret -TrustOperator)
+  if ($keyProblems.Count -gt 0) { throw "Refused: others may change or read the backup encryption key ($($keyProblems -join '; ')). Nothing was written. Run drishti-services.ps1 -Action RepairAcl." }
+  $nasKey = Read-DrishtiBackupKey -Path $nasKeyFile
 }
 if (-not $dry) { Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot }
 # The web app may read the free space of the backup disk (review M-4), nothing in it.
@@ -238,21 +273,48 @@ function Invoke-DrishtiBackupRetention {
   }
 }
 
-# DW-2: the copy to the NAS (Nas.Path, e.g. \\10.0.0.25\ckapplications_data\CKDRISHTI_DATA): the backup folder as written (db.dump and
-# manifest.json; never the Vault root key or the configuration, which stay in KeyBackupDir), then the dump's SHA-256 checked ON the NAS.
+# DW-2: the copy to the NAS (Nas.Path, e.g. \\10.0.0.25\ckapplications_data\CKDRISHTI_DATA): never the Vault root key or the
+# configuration (they stay in KeyBackupDir). Fix R1: the dump ENCRYPTED (db.dump.enc) with manifest.json, never the plain dump. Fix R8:
+# copied to <name>.partial, its SHA-256 checked ON the NAS, then renamed to the backup name: only a checked copy carries one, so the
+# NAS retention (which counts backup names only) never keeps a broken copy instead of a good one.
 # The account running this (the scheduled task's named account) must be able to write the share; nothing here stores its password.
 if ($CopyToNas -and -not $RetentionOnly) {
   $nasTarget = Join-Path $nasRoot (Split-Path -Leaf $folder)
-  if ($dry) { Write-DrishtiStep -Kind plan -Message "would copy $folder to $nasTarget (robocopy, never through a link), then check the dump's SHA-256 on the NAS" }
-  else {
-    if (Test-Path -LiteralPath $nasTarget) { throw "$nasTarget exists already on the NAS: it was not made by this backup. The local backup $folder is good; nothing was copied." }
+  $nasPartial = "$nasTarget.partial"
+  $stage = Join-Path $root ".nas-$(Split-Path -Leaf $folder)"
+  if ($dry) {
+    Write-DrishtiStep -Kind plan -Message "would encrypt db.dump with $nasKeyFile (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC) into $stage\db.dump.enc (a locked folder on this server); the NAS never receives the plain dump"
+    Write-DrishtiStep -Kind plan -Message "would copy $folder to $nasTarget (robocopy, never through a link): db.dump.enc and manifest.json into $nasPartial, check the SHA-256 of db.dump.enc there, then rename it to $(Split-Path -Leaf $nasTarget); a failed copy is removed (or left as .partial, never counted by the retention)"
+  } else {
+    foreach ($t in @($nasTarget, $nasPartial, $stage)) { if (Test-Path -LiteralPath $t) { throw "$t exists already: it was not made by this backup. The local backup $folder is good; nothing was copied." } }
     try {
-      Invoke-DrishtiCommand -FilePath $script:RobocopyExe -ArgumentList @($folder, $nasTarget, '/E', '/XJ', '/COPY:DT', '/R:2', '/W:10', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Display "robocopy $folder -> $nasTarget" -AllowExitCodes @(0, 1, 2, 3)
-      $nasSha = Get-DrishtiFileSha256 -Path (Join-Path $nasTarget 'db.dump')
-      if ($nasSha -ne $manifest.dump.sha256) { throw "the dump on the NAS has SHA-256 $nasSha, not $($manifest.dump.sha256)" }
-      if (-not (Test-Path -LiteralPath (Join-Path $nasTarget 'manifest.json'))) { throw 'manifest.json did not reach the NAS' }
-      Write-DrishtiStep -Kind ok -Message "copied to the NAS: $nasTarget (dump SHA-256 checked there)"
-    } catch { throw "The copy to the NAS failed: $($_.Exception.Message). The local backup $folder is good." }
+      Set-DrishtiAcl -Path $stage
+      $enc = Join-Path $stage 'db.dump.enc'
+      Protect-DrishtiBackupFile -Source $dump -Destination $enc -Key $nasKey
+      $encSha = Get-DrishtiFileSha256 -Path $enc
+      $nasManifest = [ordered]@{}
+      foreach ($k in $manifest.Keys) { $nasManifest[$k] = $manifest[$k] }
+      $nasManifest['encryption'] = [ordered]@{ scheme = 'AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC), DRBKENC1'; file = 'db.dump.enc'; bytes = (Get-Item -LiteralPath $enc).Length; sha256 = $encSha; keyId = $nasKey.Id }
+      $nasManifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Encoding UTF8
+      Write-DrishtiStep -Message "encrypted the dump for the NAS (key id $($nasKey.Id))"
+      Invoke-DrishtiCommand -FilePath $script:RobocopyExe -ArgumentList @($stage, $nasPartial, '/E', '/XJ', '/COPY:DT', '/R:2', '/W:10', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Display "robocopy $stage -> $nasPartial" -AllowExitCodes @(0, 1, 2, 3)
+      if (Test-Path -LiteralPath (Join-Path $nasPartial 'db.dump')) { throw 'a plain db.dump reached the NAS' }
+      $nasSha = Get-DrishtiFileSha256 -Path (Join-Path $nasPartial 'db.dump.enc')
+      if ($nasSha -ne $encSha) { throw "the encrypted dump on the NAS has SHA-256 $nasSha, not $encSha" }
+      if (-not (Test-Path -LiteralPath (Join-Path $nasPartial 'manifest.json'))) { throw 'manifest.json did not reach the NAS' }
+      Rename-Item -LiteralPath $nasPartial -NewName (Split-Path -Leaf $nasTarget)
+      Write-DrishtiStep -Kind ok -Message "copied to the NAS: $nasTarget (encrypted; the SHA-256 of db.dump.enc checked there)"
+    } catch {
+      $why = $_.Exception.Message
+      if (Test-Path -LiteralPath $nasPartial) {
+        & $script:CmdExe /d /c "rmdir /s /q `"$nasPartial`"" | Out-Null
+        if (Test-Path -LiteralPath $nasPartial) { Write-DrishtiStep -Kind warn -Message "the failed copy $nasPartial could not be removed: it stays named .partial, which the retention never counts as a backup; remove it by hand" }
+        else { Write-DrishtiStep -Message "removed the failed copy $nasPartial from the NAS" }
+      }
+      throw "The copy to the NAS failed: $why. The local backup $folder is good."
+    } finally {
+      if (Test-Path -LiteralPath $stage) { & $script:CmdExe /d /c "rmdir /s /q `"$stage`"" | Out-Null }
+    }
   }
 }
 

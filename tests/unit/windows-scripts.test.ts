@@ -40,6 +40,8 @@ const psCommon = (lines: string[]) => {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input, encoding: 'utf8', timeout: 120_000 })
   return `${r.stdout}\n${r.stderr}`
 }
+/** PowerShell wraps a long error at the console width: compare messages with the whitespace collapsed. */
+const flat = (s: string) => s.replace(/\s+/g, ' ')
 const order = (text: string, parts: string[]) => {
   let at = -1
   for (const p of parts) {
@@ -523,13 +525,13 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     writeFileSync(runner, readFileSync(config, 'utf8')
       .replace(/  Database = @\{[^\n]*\n/, "  Database = @{ Mode = 'Direct'; PgBin = 'C:\\pg\\bin'; Host = '10.9.9.9'; Port = 5433; User = 'ckdrishti_app'; MigrateUser = 'ckdrishti_owner'; Name = 'ckdrishti'; PasswordEnv = 'DRISHTI_DB_PASSWORD' }\n")
       .replace("  MigrationMode = 'DbUrl'", "  MigrationMode = 'Runner'"))
-    const noPw = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'], 'Remove-Item Env:DRISHTI_DB_PASSWORD -ErrorAction SilentlyContinue; ')
+    const noPw = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-RollbackDatabase', 'None', '-DryRun'], 'Remove-Item Env:DRISHTI_DB_PASSWORD -ErrorAction SilentlyContinue; ')
     expect(noPw.status).not.toBe(0)
     expect(noPw.out).toMatch(/reading the migration runner's plan from the database/)
     expect(noPw.out).toMatch(/Refused before anything was changed: Environment variable DRISHTI_DB_PASSWORD \(Database\.PasswordEnv\) is not set/)
     expect(noPw.out).toMatch(/dry run: the runner's plan could not be read or would refuse/)
     expect(noPw.out).not.toMatch(/robocopy|would stop|npm ci/)
-    const refused = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-DryRun'], "$env:DRISHTI_DB_PASSWORD = 'not-a-real-password'; ")
+    const refused = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', runner, '-BuildId', 'dw1', '-RollbackDatabase', 'None', '-DryRun'], "$env:DRISHTI_DB_PASSWORD = 'not-a-real-password'; ")
     expect(refused.status).not.toBe(0)
     expect(refused.out).toMatch(/\[fail\] psql was not found: give its full path with --psql/)
     expect(refused.out).toMatch(/The migration runner refused or failed \(exit code 1\)/)
@@ -547,7 +549,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     expect(c.out).not.toMatch(/robocopy|would stop/)
     const noPgBin = path.join(dir, 'runner-nopgbin.config.psd1')
     writeFileSync(noPgBin, readFileSync(runner, 'utf8').replace("PgBin = 'C:\\pg\\bin'; ", ''))
-    const n = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', noPgBin, '-BuildId', 'dw1c', '-DryRun'])
+    const n = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', noPgBin, '-BuildId', 'dw1c', '-RollbackDatabase', 'None', '-DryRun'])
     expect(n.status).not.toBe(0)
     expect(n.out).toMatch(/PgBin/)
     expect(n.out).not.toMatch(/robocopy|would stop/)
@@ -666,7 +668,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
         "  MigrationMode = 'Runner'",
         `  PostgrestExe = '${ir}\\postgrest\\postgrest.exe'; AuthExe = '${ir}\\auth\\auth.exe'`,
         `  DataServices = @{ ApprovedDir = '${dir}\\approved'; Files = @(@{ File = 'postgrest\\pin-a.txt'; Sha256 = '${createHash('sha256').update('pinned-a').digest('hex')}' }, @{ File = 'auth\\pin-b.txt'; Sha256 = '${createHash('sha256').update('pinned-b').digest('hex')}' }) }`,
-        `  Nas = @{ Path = '${dir}\\nas'; Days = 90; KeepAtLeast = 14 }`,
+        `  Nas = @{ Path = '${dir}\\nas'; Days = 90; KeepAtLeast = 14; EncryptionKeyFile = '${ir}\\config\\backup-nas.key' }`,
         extra,
       ].join('\r\n')))
     return file
@@ -674,8 +676,21 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
 
   it('DW-2 install -WhatIf: DrishtiPostgrest and DrishtiAuth first, own accounts and program folders, env files read by their own service only, no secret on a command line', () => {
     const file = dataConfig('data')
+    // Fix round 1 (R6): without the approved copies the install refuses, after the folders are made and locked, before any service.
+    const refused = ps('drishti-services.ps1', ['-Action', 'Install', '-ConfigPath', file, '-WhatIf'])
+    expect(refused.status).not.toBe(0)
+    expect(refused.out).toMatch(/Refused: \S+\\approved\\postgrest\\pin-a\.txt is missing/)
+    expect(refused.out).not.toMatch(/New-Service/)
+    mkdirSync(path.join(dir, 'approved', 'postgrest'), { recursive: true })
+    mkdirSync(path.join(dir, 'approved', 'auth'), { recursive: true })
+    writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
+    writeFileSync(path.join(dir, 'approved', 'auth', 'pin-b.txt'), 'pinned-b')
     const r = ps('drishti-services.ps1', ['-Action', 'Install', '-ConfigPath', file, '-WhatIf'])
+    rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
     expect(r.status, r.out).toBe(0)
+    // Fix round 1 (R6): the program files are copied only into the locked program folders, then every pin is checked, before the host.
+    order(r.out, [`would lock ${dir}\\Drishti\\postgrest:`, `would copy ${dir}\\approved\\postgrest\\pin-a.txt -> ${dir}\\Drishti\\postgrest\\pin-a.txt (into the locked folder; SHA-256 checked`,
+      `would copy ${dir}\\approved\\auth\\pin-b.txt -> ${dir}\\Drishti\\auth\\pin-b.txt`, 'would then check DrishtiPostgrest, DrishtiAuth: every pinned file the pinned one, no other file', 'New-Service -Name DrishtiPostgrest'])
     order(r.out, ['New-Service -Name DrishtiPostgrest', 'New-Service -Name DrishtiAuth', 'New-Service -Name DrishtiGo2rtc', 'New-Service -Name DrishtiWeb'])
     for (const s of ['DrishtiPostgrest', 'DrishtiAuth']) {
       expect(r.out).toContain(`sc.exe config ${s} start= delayed-auto obj= NT SERVICE\\${s}`)
@@ -721,6 +736,8 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
       '$e = ConvertFrom-DrishtiEnvText -Text "# c`r`nA=1`r`n  B = \'two\' `r`nC=`"x=y`"`r`nnot a line`r`n"',
       '"env=$($e.Keys -join \',\')|$($e[\'A\'])|$($e[\'B\'])|$($e[\'C\'])"',
       '"mask=$(Hide-DrishtiSecretText -Text \'level=error msg=failed dsn=postgres://drishti_auth:S3cr3t-Value@10.0.0.205:5432/ckdrishti password=hunter22 token: abc\')"',
+      // Fix round 1 (R10): a JSON log line (Supabase Auth logs JSON) is masked too.
+      `"mask2=$(Hide-DrishtiSecretText -Text '{"level":"error","db_password":"hunter22","jwt_secret": "S3cr3t","msg":"ok"}')"`,
     ])
     expect(out).toMatch(/^bin=pg\\same\.dll\|same\|DrishtiPostgrest\|$/m)
     expect(out).toMatch(/^bin=pg\\new\.dll\|copy\|DrishtiPostgrest\|$/m)
@@ -731,12 +748,13 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     expect(out).toMatch(/^bin=other\\x\.dll\|refuse\|\|other\\x\.dll is not in the folder of a configured data service/m)
     expect(out).toMatch(/^env=A,B,C\|1\|two\|x=y$/m)
     expect(out).toMatch(/^mask=level=error msg=failed dsn=postgres:\/\/drishti_auth:\*\*\*@10\.0\.0\.205:5432\/ckdrishti password=\*\*\* token: \*\*\*$/m)
+    expect(out).toMatch(/^mask2=\{"level":"error","db_password":\*\*\*,"jwt_secret": \*\*\*,"msg":"ok"\}$/m)
     expect(out).not.toMatch(/S3cr3t|hunter22/)
   })
 
   it('DW-2 update -DryRun: a missing or wrong approved program file is refused before anything else; the plan names each file', () => {
     const file = dataConfig('upd')
-    const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
+    const r = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-RollbackDatabase', 'None', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
     expect(r.status).not.toBe(0)
     expect(r.out).toMatch(/program file postgrest\\pin-a\.txt: refuse \(\S+\\approved\\postgrest\\pin-a\.txt is missing/)
     expect(r.out).toMatch(/Refused before anything was changed: /)
@@ -747,7 +765,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     mkdirSync(path.join(dir, 'approved', 'auth'), { recursive: true })
     writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
     writeFileSync(path.join(dir, 'approved', 'auth', 'pin-b.txt'), 'pinned-b')
-    const r2 = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
+    const r2 = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'dw2', '-RollbackDatabase', 'None', '-DryRun'], 'Remove-Item Env:DRISHTI_OWNER_PASSWORD -ErrorAction SilentlyContinue; ')
     expect(r2.out).toMatch(/program file postgrest\\pin-a\.txt: copy/)
     expect(r2.out).toMatch(/program file auth\\pin-b\.txt: copy/)
     order(r2.out, ['program file auth', "reading the migration runner's plan", 'Environment variable DRISHTI_OWNER_PASSWORD'])
@@ -759,7 +777,26 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const file = dataConfig('nas')
     const r = ps('backup.ps1', ['-ConfigPath', file, '-Tag', 'nightly', '-CopyToNas', '-ApplyRetention', '-DryRun'])
     expect(r.status, r.out).toBe(0)
-    expect(r.out).toMatch(/would copy \S+-nightly to \S+\\nas\\\d{8}-\d{6}-nightly \(robocopy, never through a link\), then check the dump's SHA-256 on the NAS/)
+    // Fix round 1 (R1 / R8): encrypted first on this server; copied to .partial, checked there, then renamed.
+    order(r.out, ['would encrypt db.dump with ', 'backup-nas.key (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC)', 'the NAS never receives the plain dump',
+      'into ', '.partial, check the SHA-256 of db.dump.enc there, then rename it to ', 'never counted by the retention'])
+    expect(r.out).toMatch(/would copy \S+-nightly to \S+\\nas\\\d{8}-\d{6}-nightly \(robocopy, never through a link\): db\.dump\.enc and manifest\.json into \S+\\nas\\\d{8}-\d{6}-nightly\.partial/)
+    // -CopyToNas without Nas.EncryptionKeyFile, or with the key among the dumps or on the NAS, is refused.
+    const noKey = path.join(dir, 'nas-nokey.config.psd1')
+    writeFileSync(noKey, readFileSync(file, 'utf8').replace(/; EncryptionKeyFile = '[^']*'/, ''))
+    expect(ps('backup.ps1', ['-ConfigPath', noKey, '-Tag', 'x', '-CopyToNas', '-DryRun']).out).toMatch(/Nas\.EncryptionKeyFile is needed: the NAS copy is encrypted with it/)
+    for (const where of [`${dir}\\nas\\k.key`, `${dir}\\backups\\k.key`]) {
+      const inside = path.join(dir, 'nas-keyin.config.psd1')
+      writeFileSync(inside, readFileSync(file, 'utf8').replace(/EncryptionKeyFile = '[^']*'/, `EncryptionKeyFile = '${where}'`))
+      const k = ps('backup.ps1', ['-ConfigPath', inside, '-Tag', 'x', '-CopyToNas', '-DryRun'])
+      expect(k.status).not.toBe(0)
+      expect(k.out).toMatch(/Nas\.EncryptionKeyFile \(\S+\) must not lie in /)
+    }
+    // -CreateEncryptionKey: a plan only in a dry run; it refuses to replace an existing key.
+    const ck0 = ps('backup.ps1', ['-ConfigPath', file, '-CreateEncryptionKey', '-DryRun'])
+    expect(ck0.status, ck0.out).toBe(0)
+    expect(ck0.out).toMatch(/would create \S+backup-nas\.key \(32 random bytes, locked to SYSTEM and the Administrators before the key goes in\) and print its key id/)
+    expect(ck0.out).not.toMatch(/would dump|pg_dump/)
     expect(r.out).toMatch(/would apply the retention on \S+\\nas \(older than 90 days, beyond the newest 14\)/)
     // The NAS path may not be, contain or lie inside the key folder (or the local backup folder).
     const bad = path.join(dir, 'nas-bad.config.psd1')
@@ -774,7 +811,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     writeFileSync(none, readFileSync(file, 'utf8').replace(/  VaultKey = @\{[^\n]*\n/, "  VaultKey = @{ Mode = 'None' }\n"))
     const n = ps('backup.ps1', ['-ConfigPath', none, '-Tag', 'nightly', '-CopyToNas', '-DryRun'])
     expect(n.status, n.out).toBe(0)
-    expect(n.out).toMatch(/would copy \S+-nightly to \S+\\nas\\/)
+    expect(n.out).toMatch(/would copy \S+-nightly to \S+\\nas\\\S+ \(robocopy/)
     // The CityKart example: a plain PostgreSQL server (Direct + Runner), the six services, every program file pinned, no Docker.
     const ck = psCommon([
       `$c = Read-DrishtiConfig -Path ${quote(path.join(WIN, 'drishti.config.citykart.example.psd1'))}`,
@@ -803,9 +840,187 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const r = ps('restore.ps1', ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_dw2', '-CreateDatabase', '-SourcePath', ROOT, '-DbUser', 'postgres', '-DbPasswordEnv', 'DRISHTI_DBA_PASSWORD', '-ApplyMigrations', '-DryRun'])
     expect(r.status, r.out).toBe(0)
     order(r.out, ['would create the new database OWNED by ckdrishti_owner', 'PUBLIC may not connect; CONNECT for authenticator, drishti_auth, ckdrishti_backup', 'would connect as postgres (password from $env:DRISHTI_DBA_PASSWORD',
-      "would then run the release's migration runner on drishti_restore_dw2 (applying the missing migrations)", 'PGUSER=ckdrishti_owner', 'password from $env:DRISHTI_OWNER_PASSWORD',
-      'check.sql on drishti_restore_dw2 as postgres (-v owner=ckdrishti_owner; exit code 3 = a check failed)'])
+      "would then run the release's migration runner on the restored copy drishti_restore_dw2, BEFORE any swap (applying the missing migrations)", 'PGUSER=ckdrishti_owner', 'password from $env:DRISHTI_OWNER_PASSWORD',
+      'check.sql on the restored copy drishti_restore_dw2, BEFORE any swap, as postgres (-v owner=ckdrishti_owner; exit code 3 = a check failed)'])
+    // Fix round 1 (R2): the live path runs the runner and check.sql on the restored copy, and swaps only after both.
+    const live = ps('restore.ps1', ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'ckdrishti', '-AllowLiveDatabase', '-PreRestoreBackup', '-SourcePath', ROOT, '-DbUser', 'postgres', '-DbPasswordEnv', 'DRISHTI_DBA_PASSWORD', '-DryRun'])
+    expect(live.status, live.out).toBe(0)
+    order(live.out, ['would back up the live database first', 'would restore into a new database ckdrishti_restored_', '(the live database ckdrishti untouched)',
+      "would copy the live database's owner, rights and settings onto ckdrishti_restored_", "migration runner on the restored copy ckdrishti_restored_", 'check.sql on the restored copy ckdrishti_restored_',
+      'only when every check passed: swap ckdrishti -> ckdrishti_before_restore_', 'otherwise ckdrishti_restored_', 'is dropped and ckdrishti is not changed'])
+    expect(live.out).not.toMatch(/runner on ckdrishti \(|check\.sql on ckdrishti as/)
     rmSync(bk, { recursive: true, force: true })
+  })
+
+  it('fix round 1 (R6): the pin check of a program folder on made-up data files; the host .conf carries every pin', () => {
+    const pin = (s: string) => createHash('sha256').update(s).digest('hex')
+    const file = dataConfig('pins').replace(/$/, '')
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/Files = @\([^\n]*\) \}/, `Files = @(@{ File = 'postgrest\\postgrest.exe'; Sha256 = '${pin('exe')}' }, @{ File = 'postgrest\\a.dll'; Sha256 = '${pin('dll')}' }, @{ File = 'auth\\auth.exe'; Sha256 = '${pin('auth')}' }) }`))
+    const pg = path.join(dir, 'Drishti', 'postgrest')
+    const au = path.join(dir, 'Drishti', 'auth')
+    mkdirSync(pg, { recursive: true })
+    mkdirSync(au, { recursive: true })
+    try {
+      writeFileSync(path.join(pg, 'postgrest.exe'), 'exe') // a plain data file here, named like the program
+      writeFileSync(path.join(pg, 'a.dll'), 'planted')
+      writeFileSync(path.join(pg, 'extra.dll'), 'x')
+      writeFileSync(path.join(au, 'auth.exe'), 'auth')
+      const out = psCommon([
+        `$c = Read-DrishtiConfig -Path ${quote(file)}`,
+        "@(Get-DrishtiServicePinProblems -Config $c -Name 'DrishtiPostgrest') | ForEach-Object { \"pg=$_\" }",
+        "\"auth=$(@(Get-DrishtiServicePinProblems -Config $c -Name 'DrishtiAuth').Count)\"",
+        '$d = @(Get-DrishtiServiceDefinitions -Config $c)',
+        "ConvertTo-DrishtiHostConf -Definition ($d | Where-Object Name -eq 'DrishtiPostgrest') -Config $c",
+      ])
+      expect(out).toMatch(new RegExp(`^pg=\\S+\\\\postgrest\\\\a\\.dll has SHA-256 ${pin('planted')}, not the pinned ${pin('dll')}$`, 'm'))
+      expect(out).toMatch(/^pg=\S+\\postgrest\\extra\.dll is in DrishtiPostgrest's program folder but not pinned/m)
+      expect(out).not.toMatch(/^pg=\S+postgrest\.exe/m)
+      expect(out).toMatch(/^auth=0$/m)
+      expect(out).toMatch(new RegExp(`^pin=${pin('exe')} \\S+\\\\postgrest\\\\postgrest\\.exe\\r?$`, 'm'))
+      expect(out).toMatch(new RegExp(`^pin=${pin('dll')} \\S+\\\\postgrest\\\\a\\.dll\\r?$`, 'm'))
+      expect(out).not.toMatch(/^pin=\S+ \S+auth\.exe/m)
+      // An unpinned program is a problem by itself.
+      rmSync(path.join(pg, 'extra.dll'))
+      writeFileSync(path.join(pg, 'a.dll'), 'dll')
+      const unpinned = path.join(dir, 'pins2.config.psd1')
+      writeFileSync(unpinned, readFileSync(file, 'utf8').replace(`@{ File = 'postgrest\\postgrest.exe'; Sha256 = '${pin('exe')}' }, `, ''))
+      const out2 = psCommon([`$c = Read-DrishtiConfig -Path ${quote(unpinned)}`, "@(Get-DrishtiServicePinProblems -Config $c -Name 'DrishtiPostgrest') | ForEach-Object { \"pg=$_\" }"])
+      expect(out2).toMatch(/^pg=\S+\\postgrest\\postgrest\.exe is not pinned in DataServices\.Files: DrishtiPostgrest runs only pinned programs$/m)
+    } finally {
+      rmSync(path.join(dir, 'Drishti'), { recursive: true, force: true })
+    }
+  })
+
+  it('fix round 1 (R1): the backup encryption: a round trip, a wrong key, a changed file (nothing left behind), a key file that is not a key', () => {
+    const work = path.join(dir, 'enc')
+    mkdirSync(work, { recursive: true })
+    const plain = path.join(work, 'db.dump')
+    // Made-up bytes (not a dump), larger than one buffer and not a multiple of the block size.
+    const bytes = Buffer.alloc(200_003)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 251
+    writeFileSync(plain, bytes)
+    const keyA = 'ab'.repeat(32)
+    const keyB = 'cd'.repeat(32)
+    writeFileSync(path.join(work, 'a.key'), keyA)
+    writeFileSync(path.join(work, 'b.key'), keyB)
+    writeFileSync(path.join(work, 'short.key'), 'abc')
+    const w = (f: string) => quote(path.join(work, f))
+    const out = psCommon([
+      `$a = Read-DrishtiBackupKey -Path ${w('a.key')}`,
+      `$b = Read-DrishtiBackupKey -Path ${w('b.key')}`,
+      '"ids=$($a.Id)|$($b.Id)|$($a.Id -match \'^[0-9a-f]{16}$\')"',
+      `Protect-DrishtiBackupFile -Source ${w('db.dump')} -Destination ${w('db.dump.enc')} -Key $a`,
+      `"head=$([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(${w('db.dump.enc')}), 0, 8))"`,
+      `Unprotect-DrishtiBackupFile -Source ${w('db.dump.enc')} -Destination ${w('back.dump')} -Key $a`,
+      `"same=$((Get-DrishtiFileSha256 -Path ${w('db.dump')}) -eq (Get-DrishtiFileSha256 -Path ${w('back.dump')}))"`,
+      `try { Unprotect-DrishtiBackupFile -Source ${w('db.dump.enc')} -Destination ${w('wrong.dump')} -Key $b; 'wrong=accepted' } catch { "wrong=$($_.Exception.Message)" }`,
+      `"wrongLeft=$(Test-Path -LiteralPath ${w('wrong.dump')})"`,
+      `$x = [IO.File]::ReadAllBytes(${w('db.dump.enc')}); $x[5000] = $x[5000] -bxor 1; [IO.File]::WriteAllBytes(${w('changed.enc')}, $x)`,
+      `try { Unprotect-DrishtiBackupFile -Source ${w('changed.enc')} -Destination ${w('changed.dump')} -Key $a; 'changed=accepted' } catch { "changed=$($_.Exception.Message)" }`,
+      `"changedLeft=$(Test-Path -LiteralPath ${w('changed.dump')})"`,
+      `$y = [IO.File]::ReadAllBytes(${w('db.dump.enc')}); [IO.File]::WriteAllBytes(${w('cut.enc')}, $y[0..($y.Length - 2)])`,
+      `try { Unprotect-DrishtiBackupFile -Source ${w('cut.enc')} -Destination ${w('cut.dump')} -Key $a; 'cut=accepted' } catch { "cut=refused" }`,
+      `try { Read-DrishtiBackupKey -Path ${w('short.key')} | Out-Null; 'short=accepted' } catch { "short=refused" }`,
+    ])
+    expect(out).toMatch(/^ids=[0-9a-f]{16}\|[0-9a-f]{16}\|True$/m)
+    expect(out.match(/^ids=(\w+)\|(\w+)/m)![1]).not.toBe(out.match(/^ids=(\w+)\|(\w+)/m)![2])
+    expect(out).toMatch(/^head=DRBKENC1$/m)
+    expect(out).toMatch(/^same=True$/m)
+    expect(out).toMatch(/^wrong=.*does not pass its integrity check \(HMAC\): a wrong key, or the file was changed\. Nothing was restored\.$/m)
+    expect(out).toMatch(/^wrongLeft=False$/m)
+    expect(out).toMatch(/^changed=.*does not pass its integrity check/m)
+    expect(out).toMatch(/^changedLeft=False$/m)
+    expect(out).toMatch(/^cut=refused$/m)
+    expect(out).toMatch(/^short=refused$/m)
+    // The ciphertext never contains the plain bytes' first block in the clear.
+    expect(readFileSync(path.join(work, 'db.dump.enc')).includes(bytes.subarray(0, 64))).toBe(false)
+    expect(out).not.toContain(keyA)
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('fix round 1 (R1): restore of a NAS copy: the key id must match; the dry run plans the decryption (HMAC first) before anything else', () => {
+    const file = dataConfig('rs-enc')
+    const bk = path.join(dir, 'bk-enc')
+    mkdirSync(bk, { recursive: true })
+    writeFileSync(path.join(bk, 'db.dump.enc'), Buffer.from('DRBKENC1 not a real encrypted dump'))
+    writeFileSync(path.join(dir, 'restore-a.key'), 'ab'.repeat(32))
+    const id = psCommon([`(Read-DrishtiBackupKey -Path ${quote(path.join(dir, 'restore-a.key'))}).Id`]).trim()
+    const manifest = (keyId: string) => JSON.stringify({ kind: 'drishti-backup', migration: '20261021000066', dump: { sha256: '0'.repeat(64), bytes: 10 }, encryption: { file: 'db.dump.enc', keyId } })
+    writeFileSync(path.join(bk, 'manifest.json'), manifest(id))
+    const args = ['-ConfigPath', file, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_enc', '-CreateDatabase', '-EncryptionKeyFile', path.join(dir, 'restore-a.key'), '-DryRun']
+    const r = ps('restore.ps1', args)
+    expect(r.status, r.out).toBe(0)
+    order(r.out, [`would decrypt db.dump.enc (key id ${id}) into `, 'checking its HMAC while decrypting and then the dump\'s SHA-256 against the manifest, before anything else', 'would create the database drishti_restore_enc'])
+    writeFileSync(path.join(bk, 'manifest.json'), manifest('0123456789abcdef'))
+    const wrong = ps('restore.ps1', args)
+    expect(wrong.status).not.toBe(0)
+    expect(flat(wrong.out)).toMatch(new RegExp(`the key file \\S+ has key id ${id}; this backup was encrypted with key id 0123456789abcdef\\. Nothing was done\\.`))
+    const noKey = ps('restore.ps1', ['-ConfigPath', config, '-BackupPath', bk, '-TargetDatabase', 'drishti_restore_enc', '-CreateDatabase', '-DryRun'])
+    expect(flat(noKey.out)).toMatch(/is encrypted: give the key file with -EncryptionKeyFile/)
+    rmSync(bk, { recursive: true, force: true })
+  })
+
+  it('fix round 1 (R3 / R4): update roll back plans: the program files first and on their own; a failed restore or file still switches back and stays stopped; the restore login checked first', () => {
+    const file = dataConfig('upd-rb', "  ")
+    mkdirSync(path.join(dir, 'approved', 'postgrest'), { recursive: true })
+    mkdirSync(path.join(dir, 'approved', 'auth'), { recursive: true })
+    writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
+    writeFileSync(path.join(dir, 'approved', 'auth', 'pin-b.txt'), 'pinned-b')
+    // The plain-PostgreSQL roll back needs the restore login: refused before anything (also before the runner's plan) when it is not
+    // configured, or when its password variable is not set for this run.
+    const noRestoreUser = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', file, '-BuildId', 'r4', '-DryRun'])
+    expect(noRestoreUser.status).not.toBe(0)
+    expect(flat(noRestoreUser.out)).toMatch(/Refused before anything was changed: Database\.RestoreUser and Database\.RestorePasswordEnv are not both set in the configuration: a roll back could not restore the database/)
+    expect(flat(noRestoreUser.out)).toMatch(/dry run: the real run would refuse here too/)
+    const withUser = path.join(dir, 'upd-rb-user.config.psd1')
+    writeFileSync(withUser, readFileSync(file, 'utf8').replace("MigratePasswordEnv = 'DRISHTI_OWNER_PASSWORD';", "MigratePasswordEnv = 'DRISHTI_OWNER_PASSWORD'; RestoreUser = 'postgres'; RestorePasswordEnv = 'DRISHTI_DBA_PASSWORD';"))
+    const noVar = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', withUser, '-BuildId', 'r4b', '-DryRun'], 'Remove-Item Env:DRISHTI_DBA_PASSWORD -ErrorAction SilentlyContinue; ')
+    expect(noVar.status).not.toBe(0)
+    expect(flat(noVar.out)).toMatch(/Refused before anything was changed: the variable DRISHTI_DBA_PASSWORD \(the password of the restore login postgres\) is not set in this PowerShell/)
+    // With the variable set the login is tried (read only): here the client program does not exist, so it is refused too.
+    const noConn = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', withUser, '-BuildId', 'r4c', '-DryRun'], "$env:DRISHTI_DBA_PASSWORD = 'not-a-real-password'; ")
+    expect(noConn.status).not.toBe(0)
+    expect(flat(noConn.out)).toMatch(/Refused before anything was changed: the restore login postgres could not connect/)
+    for (const x of [noRestoreUser, noVar, noConn]) {
+      expect(x.out).not.toMatch(/reading the migration runner's plan|robocopy|would stop|npm ci|not-a-real-password/)
+    }
+    rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
+    // The roll back plan with the program files (Supabase-CLI configuration with pinned files: no runner, no restore login needed).
+    const cli = path.join(dir, 'upd-rb-cli.config.psd1')
+    writeFileSync(cli, readFileSync(config, 'utf8')
+      .replace("Services = @('DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb')", "Services = @('DrishtiPostgrest', 'DrishtiGo2rtc', 'DrishtiWorker', 'DrishtiGateway', 'DrishtiWeb')")
+      .replace("  MigrationMode = 'DbUrl'", [
+        "  MigrationMode = 'DbUrl'",
+        `  PostgrestExe = '${dir}\\Drishti\\postgrest\\postgrest.exe'`,
+        `  DataServices = @{ ApprovedDir = '${dir}\\approved'; Files = @(@{ File = 'postgrest\\pin-a.txt'; Sha256 = '${createHash('sha256').update('pinned-a').digest('hex')}' }) }`,
+      ].join('\r\n')))
+    mkdirSync(path.join(dir, 'approved', 'postgrest'), { recursive: true })
+    writeFileSync(path.join(dir, 'approved', 'postgrest', 'pin-a.txt'), 'pinned-a')
+    try {
+      const ok = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', cli, '-BuildId', 'r3', '-DryRun'])
+      expect(ok.status, ok.out).toBe(0)
+      order(ok.out, ['would check the backup just made again (manifest.json, the SHA-256 of db.dump) before anything is stopped', 'would stop DrishtiPostgrest',
+        `would keep each program file this update replaces in ${dir}\\Drishti\\program-backup\\r3 (locked)`, 'would copy '])
+      expect(ok.out).not.toMatch(/\.previous/)
+      const health = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', cli, '-BuildId', 'r3h', '-DryRun', '-SimulateFailure', 'Health'])
+      const h = health.out.slice(health.out.indexOf('Rolling back'))
+      order(h, ['would stop DrishtiGo2rtc', 'would put back exactly the program files this update replaced, from ', 'program-backup\\r3h', 'restore.ps1 -BackupPath', '-ResultPath', 'current to <the previous release>', 'would start DrishtiWeb'])
+      // The database restore fails: the program files were already put back, the junction is still switched back, nothing starts.
+      const failed = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', cli, '-BuildId', 'r3r', '-DryRun', '-SimulateFailure', 'Restore'])
+      expect(failed.status, failed.out).toBe(0)
+      const f = failed.out.slice(failed.out.indexOf('Rolling back'))
+      order(f, ['would put back exactly the program files', 'restore.ps1 -BackupPath', 'current to <the previous release>', "THE SYSTEM IS STOPPED: simulated failure: the database restore (the database postgres was NOT changed: it is still on the NEW release's level)"])
+      expect(f.slice(f.indexOf('THE SYSTEM IS STOPPED'))).not.toMatch(/would start/)
+      expect(f.slice(0, f.indexOf('THE SYSTEM IS STOPPED'))).not.toMatch(/would start/)
+      // A program file cannot be put back: the database is still restored and the junction switched back; nothing starts.
+      const bin = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', cli, '-BuildId', 'r3b', '-DryRun', '-SimulateFailure', 'Binaries'])
+      expect(bin.status, bin.out).toBe(0)
+      const b = bin.out.slice(bin.out.indexOf('Rolling back'))
+      order(b, ['would put back exactly the program files', 'restore.ps1 -BackupPath', 'current to <the previous release>', 'THE SYSTEM IS STOPPED: simulated failure: a program file could not be put back'])
+      expect(b).not.toMatch(/would start/)
+    } finally {
+      rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
+    }
   })
 })
 

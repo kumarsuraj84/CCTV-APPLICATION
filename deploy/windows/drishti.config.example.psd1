@@ -113,5 +113,7 @@
   Retention = @{ Days = 30; KeepAtLeast = 7 }
   # DW-2: backup.ps1 -CopyToNas copies each new backup (dump and manifest only) to this share and checks it there; -ApplyRetention
   # applies Days / KeepAtLeast there too. The account of the scheduled task must be able to write it (backup-restore.md).
-  # Nas = @{ Path = '\\nas\share\DRISHTI_DATA'; Days = 90; KeepAtLeast = 14 }
+  # Fix round 1 (R1): the NAS copy is ENCRYPTED with EncryptionKeyFile (made once with backup.ps1 -CreateEncryptionKey, in the locked
+  # ConfigDir; its offline copy kept with the Vault key's, never with the dumps or on the NAS); restore.ps1 decrypts it.
+  # Nas = @{ Path = '\\nas\share\DRISHTI_DATA'; Days = 90; KeepAtLeast = 14; EncryptionKeyFile = 'C:\Drishti\config\backup-nas.key' }
 }

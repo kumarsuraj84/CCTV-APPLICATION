@@ -42,6 +42,8 @@ namespace Drishti
         public int RestartDelaySec = 5;
         public int RestartMaxDelaySec = 60;
         public int RollRetrySec = 60;
+        // DW-2 fix R6: files checked by SHA-256 before every start of the program (pin=<sha256> <path>): the program and its DLLs.
+        public List<string[]> Pins = new List<string[]>();
 
         public static HostConfig Load(string path)
         {
@@ -68,6 +70,14 @@ namespace Drishti
                     case "restartdelaysec": c.RestartDelaySec = int.Parse(v); break;
                     case "restartmaxdelaysec": c.RestartMaxDelaySec = int.Parse(v); break;
                     case "rollretrysec": c.RollRetrySec = int.Parse(v); break;
+                    case "pin":
+                        {
+                            int sp = v.IndexOf(' ');
+                            string sha = sp > 0 ? v.Substring(0, sp).Trim().ToLowerInvariant() : "";
+                            if (sha.Length != 64) throw new InvalidDataException("pin= needs '<sha256> <path>' in " + path);
+                            c.Pins.Add(new string[] { sha, v.Substring(sp + 1).Trim() });
+                            break;
+                        }
                     default: throw new InvalidDataException("Unknown key '" + k + "' in " + path);
                 }
             }
@@ -322,8 +332,36 @@ namespace Drishti
             return sb.ToString();
         }
 
+        // DW-2 fix R6: the pinned files stay open for reading only (nobody may change or replace them) while the program runs.
+        private readonly List<FileStream> pinned = new List<FileStream>();
+
+        private void ReleasePins()
+        {
+            foreach (FileStream f in pinned) { try { f.Dispose(); } catch (Exception) { } }
+            pinned.Clear();
+        }
+
+        private void CheckPins()
+        {
+            ReleasePins();
+            foreach (string[] pin in cfg.Pins)
+            {
+                FileStream f;
+                try { f = new FileStream(pin[1], FileMode.Open, FileAccess.Read, FileShare.Read); }
+                catch (Exception e) { ReleasePins(); throw new InvalidDataException("REFUSED: the pinned file " + pin[1] + " cannot be read (" + e.Message + "); the program is not started"); }
+                pinned.Add(f);
+                string got;
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    got = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
+                }
+                if (got != pin[0]) { ReleasePins(); throw new InvalidDataException("REFUSED: " + pin[1] + " has SHA-256 " + got + ", not the pinned " + pin[0] + "; the program is not started (put the approved file back: update.ps1, install-citykart.md)"); }
+            }
+        }
+
         private Process Launch()
         {
+            CheckPins();
             ProcessStartInfo psi = new ProcessStartInfo(cfg.Exe);
             List<string> quoted = new List<string>();
             foreach (string a in cfg.Args) quoted.Add(Quote(a));
@@ -359,6 +397,7 @@ namespace Drishti
                 try { p = Launch(); }
                 catch (Exception e)
                 {
+                    ReleasePins();
                     log.Host("could not start: " + e.Message);
                     if (stopRequested.WaitOne(TimeSpan.FromSeconds(delay))) break;
                     delay = Math.Min(delay * 2, cfg.RestartMaxDelaySec);
@@ -368,6 +407,7 @@ namespace Drishti
                 p.WaitForExit();
                 int code = p.ExitCode;
                 lock (gate) { child = null; }
+                ReleasePins();
                 if (stopRequested.WaitOne(0)) { log.Host("stopped (exit code " + code + ")"); break; }
                 if ((DateTime.UtcNow - startedAt).TotalMinutes >= 10) delay = cfg.RestartDelaySec;
                 log.Host("ended by itself (exit code " + code + "); starting again in " + delay + " s");

@@ -23,9 +23,13 @@
   anybody else read; -Action RepairAcl applies the locks again; -Action Status shows the services, the health and the audit's verdict.
   Why not NSSM: it is a separate download and global install, and it keeps the environment (the secrets) in the registry; the host
   reads the service's ACL-protected env file instead (docs/drishti/runbooks/windows-services.md).
-  DW-2: DrishtiPostgrest (PostgREST, the data API) and DrishtiAuth (Supabase Auth, the Windows build of deploywindowsauth) when
+  DW-2: DrishtiPostgrest (PostgREST, the data API) and DrishtiAuth (Supabase Auth, the Windows build of deploy/windows/auth) when
   the configuration sets PostgrestExe / AuthExe and lists them in Services: same host, own virtual account, own locked program folder,
   settings and secrets in postgrest.env / auth.env (gen-secrets.mjs --data-services). -Action AuthMigrate runs Auth's own migrations.
+  DW-2 fix R6: their program files (DataServices.Files) are copied from DataServices.ApprovedDir ONLY into the program folders this
+  script has made and locked, and checked against their pins after the copy; -Action Start refuses a data service whose folder holds
+  a file that is not the pinned one (or any other file), the service host checks the pins before every start of the program, and
+  -Action Audit reports any difference.
   -WhatIf / -DryRun: says what would be done, changes nothing (no administrator rights needed).
 
 .EXAMPLE
@@ -65,7 +69,8 @@ foreach ($d in $defs) { $byName[$d.Name] = $d }
 $inStartOrder = @($script:DrishtiStartOrder | Where-Object { $byName.ContainsKey($_) } | ForEach-Object { $byName[$_] })
 $inStopOrder = @($script:DrishtiStopOrder | Where-Object { $byName.ContainsKey($_) } | ForEach-Object { $byName[$_] })
 
-if (-not $dry -and @('Status', 'Audit', 'AuthMigrate') -notcontains $Action -and -not (Test-DrishtiAdministrator)) { throw 'Run this from an elevated PowerShell (Administrator), or add -WhatIf to see what it would do.' }
+# DW-2 fix R10: AuthMigrate reads the locked auth.env: it needs an elevated PowerShell as well.
+if (-not $dry -and @('Status', 'Audit') -notcontains $Action -and -not (Test-DrishtiAdministrator)) { throw 'Run this from an elevated PowerShell (Administrator), or add -WhatIf to see what it would do.' }
 
 $bin = Join-Path $config.InstallRoot 'bin'
 $hostExe = Join-Path $bin 'DrishtiServiceHost.exe'
@@ -161,7 +166,6 @@ function Install-DrishtiService {
     $more = if ($script:DrishtiDataServices -contains $d.Name) { ' --data-services' } else { '' }
     throw "$($d.EnvFile) is missing: make it with node scripts/gen-secrets.mjs --production$more --out-dir $($config.ConfigDir)"
   }
-  if ($script:DrishtiDataServices -contains $d.Name -and -not $dry -and -not (Test-Path -LiteralPath $d.Exe)) { throw "$($d.Exe) is missing: copy the pinned files in with update.ps1 (from DataServices.ApprovedDir; never downloaded), or by hand after checking their SHA-256 (install-citykart.md)." }
   if ($dry) { Write-DrishtiStep -Kind plan -Message "would write $conf (no secret: it names $($d.EnvFile))" }
   else { Set-Content -LiteralPath $conf -Value (ConvertTo-DrishtiHostConf -Definition $d -Config $config) -Encoding UTF8 -NoNewline }
   if ($d.Name -eq 'DrishtiProxy') {
@@ -212,6 +216,8 @@ function Get-DrishtiAuditProblems {
   if ($config.Database.ContainsKey('PassFile') -and $config.Database.PassFile) { $problems += @(Test-DrishtiPathAcl -Path ([string]$config.Database.PassFile) -Secret) }
   $go = @($allDefs | Where-Object { $_.Name -eq 'DrishtiGo2rtc' })
   if ($go.Count -gt 0) { $problems += @(Test-DrishtiPathAcl -Path (Join-Path $config.ConfigDir 'go2rtc.yaml') -ReadAccounts @(Get-DrishtiServiceAccount -Config $config -Name 'DrishtiGo2rtc') -Secret) }
+  # DW-2 fix R6: the data services' program folders hold their pinned files and nothing else.
+  foreach ($n in @($allDefs | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) { $problems += @(Get-DrishtiServicePinProblems -Config $config -Name $n) }
   foreach ($d in $allDefs) {
     $account = Get-DrishtiServiceAccount -Config $config -Name $d.Name
     $problems += @(Test-DrishtiPathAcl -Path $d.EnvFile -ReadAccounts @($account) -Secret)
@@ -228,6 +234,31 @@ function Get-DrishtiAuditProblems {
     catch { $problems += "$($p): its contents cannot be read from here (run elevated)" }
   }
   return $problems
+}
+
+<#
+  DW-2 fix R6: the data services' program files, AFTER Set-DrishtiFolderLocks has made and locked their folders: each file that is not
+  the pinned one yet is copied from DataServices.ApprovedDir (refused when the approved copy is missing or not the pinned one), then
+  every program folder is checked: each pinned file is the pinned one and nothing else is there. Any problem stops the install.
+#>
+function Install-DrishtiProgramFiles {
+  $names = @($inStartOrder | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })
+  if ($names.Count -eq 0) { return }
+  $plan = @(Get-DrishtiConfiguredBinaryPlan -Config $config)
+  $refused = @($plan | Where-Object { $_.Action -eq 'refuse' })
+  if ($refused.Count -gt 0) { throw "Refused: $(@($refused | ForEach-Object { $_.Reason }) -join '; '). The program folders are made and locked; put the checked copies into DataServices.ApprovedDir, then run -Action Install again." }
+  foreach ($b in $plan) {
+    if ($b.Action -ne 'copy') { Write-DrishtiStep -Message "program file $($b.File): the pinned one is in place"; continue }
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would copy $($b.Source) -> $($b.Target) (into the locked folder; SHA-256 checked: $($b.Pin))"; continue }
+    Copy-Item -LiteralPath $b.Source -Destination $b.Target -Force
+    $got = Get-DrishtiFileSha256 -Path $b.Target
+    if ($got -ne $b.Pin) { throw "$($b.Target) has SHA-256 $got after the copy, not the pinned $($b.Pin)." }
+    Write-DrishtiStep -Kind ok -Message "$($b.File) copied in: the pinned $($b.Pin)"
+  }
+  if ($dry) { Write-DrishtiStep -Kind plan -Message "would then check $($names -join ', '): every pinned file the pinned one, no other file in their program folders"; return }
+  $problems = @($names | ForEach-Object { Get-DrishtiServicePinProblems -Config $config -Name $_ })
+  if ($problems.Count -gt 0) { throw "Refused: $($problems -join '; ')" }
+  Write-DrishtiStep -Kind ok -Message "program files of $($names -join ', '): every one the pinned one"
 }
 
 function Stop-DrishtiServices {
@@ -248,6 +279,11 @@ function Start-DrishtiServices {
     if ($dry) { Write-DrishtiStep -Kind plan -Message "would start $($d.Name)"; continue }
     $s = Get-Service -Name $d.Name -ErrorAction SilentlyContinue
     if (-not $s) { throw "$($d.Name) is not installed" }
+    # DW-2 fix R6: a data service starts only on its pinned program files (the host checks them again at every start of the program).
+    if ($script:DrishtiDataServices -contains $d.Name -and $s.Status -ne 'Running') {
+      $pinProblems = @(Get-DrishtiServicePinProblems -Config $config -Name $d.Name)
+      if ($pinProblems.Count -gt 0) { throw "Refused to start $($d.Name): $($pinProblems -join '; ')" }
+    }
     if ($s.Status -ne 'Running' -and $PSCmdlet.ShouldProcess($d.Name, 'start')) {
       Start-Service -Name $d.Name
       $s.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
@@ -265,6 +301,7 @@ switch ($Action) {
     Assert-DrishtiConfigConsistent -Config $config # review M-13
     Write-DrishtiStep -Message "install $($inStartOrder.Name -join ', ')$(if ($dry) { ' (dry run: nothing is changed)' })"
     Set-DrishtiFolderLocks
+    Install-DrishtiProgramFiles
     Copy-DrishtiScripts
     Install-DrishtiHost
     foreach ($d in $inStartOrder) { Install-DrishtiService -d $d }
@@ -274,6 +311,7 @@ switch ($Action) {
   'RepairAcl' {
     Set-DrishtiFolderLocks
     Set-DrishtiFileLocks
+    if (-not $dry) { foreach ($n in @($inStartOrder | Where-Object { $script:DrishtiDataServices -contains $_.Name } | ForEach-Object { $_.Name })) { foreach ($p in @(Get-DrishtiServicePinProblems -Config $config -Name $n)) { Write-DrishtiStep -Kind fail -Message $p } } }
     Write-DrishtiStep -Kind ok -Message 'access rules applied again; -Action Audit checks them'
   }
   'Audit' {
@@ -296,7 +334,7 @@ switch ($Action) {
   }
   'AuthMigrate' {
     # DW-2: Supabase Auth's own migrations (auth.exe migrate with the settings of auth.env, in that child only), then the owner's grants
-    # on Auth's tables (postgresootstrap-owner-after-auth.sql). Run once at install, before -Action Start, and by update.ps1 when the
+    # on Auth's tables (postgres/bootstrap-owner-after-auth.sql). Run once at install, before -Action Start, and by update.ps1 when the
     # pinned auth.exe changes.
     if (-not ($config.ContainsKey('AuthExe') -and $config.AuthExe)) { throw 'AuthExe is not set in the configuration: this computer runs no sign-in service.' }
     Invoke-DrishtiAuthMigrate -Config $config -ScriptRoot $PSScriptRoot -DryRun:$dry

@@ -18,8 +18,14 @@
      fails (partitioned realtime tables), so the copy-and-swap is the only path, and a failure at any step leaves the live database as
      it was. Tested on disposable databases only (tests/integration/backup-restore.test.ts); never against the owner's live database.
   DW-2 (MigrationMode Runner, a plain PostgreSQL server such as CityKart's 10.0.0.205): run by the DBA or with a superuser login
-  (-DbUser, -DbPasswordEnv, or Database.RestoreUser / RestorePasswordEnv); after the proof (and the swap) the release's runner (its
-  plan, or -ApplyMigrations with -SourcePath) and postgres\check.sql run on the result; a check that fails makes the restore fail.
+  (-DbUser, -DbPasswordEnv, or Database.RestoreUser / RestorePasswordEnv). DW-2 fix R2: after the proof, the release's runner (its
+  plan, or -ApplyMigrations with -SourcePath) and postgres\check.sql run on the RESTORED COPY, BEFORE the swap (with the live database's
+  owner, rights and settings already copied onto it, as it will be after the swap); the swap happens only when both pass, so a check
+  that fails leaves the live database exactly as it was.
+  DW-2 fix R1: a NAS copy holds db.dump.enc (encrypted by backup.ps1 -CopyToNas). It is decrypted FIRST, before anything else is done,
+  with the key file -EncryptionKeyFile (else Nas.EncryptionKeyFile), into a locked folder under BackupDir; its HMAC is checked while
+  decrypting (a wrong key or a changed file stops the restore with nothing done), then the dump's SHA-256 against the manifest. The
+  decrypted dump is deleted when the restore ends.
   -ResultPath writes the proof as JSON (counts, levels, verdicts; no secret, no row value). -DryRun / -WhatIf: plan only.
   Exit code 0 when every check passed, 1 otherwise (and for the live path: the live database unchanged unless the swap was reported).
 
@@ -50,6 +56,8 @@ param(
   # (MigrateUser; its password from Database.MigratePasswordEnv). Without it the runner only shows its plan.
   [switch]$ApplyMigrations,
   [switch]$SkipCheckSql,
+  # DW-2 fix R1: the key file of an encrypted backup (a NAS copy); without it Nas.EncryptionKeyFile of the configuration.
+  [string]$EncryptionKeyFile,
   # Tests only, on a disposable database named drishti_restore*: makes the swap fail after one of its steps (re-review M-new-3).
   [ValidateSet('', 'AfterClose', 'AfterFirstRename')][string]$SimulateSwapFailure = '',
   [switch]$DryRun
@@ -72,6 +80,8 @@ if ($restoreUser -or $restorePwEnv) {
   $copy = @{}
   foreach ($k in @($config.Database.Keys)) { $copy[$k] = $config.Database[$k] }
   if ($restoreUser) { $copy['User'] = $restoreUser }
+  # Fix round 1 (R4): only this in-memory COPY loses PassFile (so the restore login's password comes from its variable, not from the
+  # backup login's password file); the password file itself, and the configuration file, are never changed or deleted by this script.
   if ($restorePwEnv) { $copy['PasswordEnv'] = $restorePwEnv; $copy.Remove('PassFile') }
   $config['Database'] = $copy
 }
@@ -90,14 +100,56 @@ if ($isLive -and $CreateDatabase) { throw '-CreateDatabase cannot be used with t
 if ($isLive -and $DropAfterVerify) { throw '-DropAfterVerify never applies to the live database.' }
 if ($SimulateSwapFailure -and $TargetDatabase -notmatch '^drishti_restore') { throw '-SimulateSwapFailure is for the disposable test databases (drishti_restore...) only.' }
 
+$suffix = (Get-Date).ToString('yyyyMMddHHmmss')
 $manifestPath = Join-Path $BackupPath 'manifest.json'
 $dump = Join-Path $BackupPath 'db.dump'
-if (-not (Test-Path -LiteralPath $manifestPath) -or -not (Test-Path -LiteralPath $dump)) { throw "$BackupPath is not a Drishti backup (manifest.json and db.dump are needed)." }
+$encDump = Join-Path $BackupPath 'db.dump.enc'
+$encrypted = (-not (Test-Path -LiteralPath $dump)) -and (Test-Path -LiteralPath $encDump)
+if (-not (Test-Path -LiteralPath $manifestPath) -or -not ((Test-Path -LiteralPath $dump) -or $encrypted)) { throw "$BackupPath is not a Drishti backup (manifest.json and db.dump, or db.dump.enc for a NAS copy, are needed)." }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.kind -ne 'drishti-backup') { throw 'manifest.json is not a Drishti backup manifest.' }
-$sha = Get-DrishtiFileSha256 -Path $dump
-if ($sha -ne $manifest.dump.sha256) { throw 'The dump does not match its manifest (SHA-256 differs): the file is damaged or was changed.' }
-Write-DrishtiStep -Kind ok -Message "backup $((Split-Path -Leaf $BackupPath)): dump intact ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $($manifest.migration))"
+# DW-2 fix R1: an encrypted backup (a NAS copy) is decrypted and its HMAC checked before anything else is done.
+$decDir = $null
+$backupKey = $null
+if ($encrypted) {
+  $enc = if ($manifest.PSObject.Properties.Name -contains 'encryption') { $manifest.encryption } else { $null }
+  if (-not $enc -or -not $enc.keyId) { throw "$BackupPath holds db.dump.enc but its manifest has no encryption block: it was not made by backup.ps1 -CopyToNas. Nothing was done." }
+  $keyPath = if ($EncryptionKeyFile) { $EncryptionKeyFile } elseif ($config.ContainsKey('Nas') -and $config.Nas -is [hashtable] -and $config.Nas.ContainsKey('EncryptionKeyFile') -and $config.Nas.EncryptionKeyFile) { [string]$config.Nas.EncryptionKeyFile } else { $null }
+  if (-not $keyPath) { throw "$BackupPath is encrypted: give the key file with -EncryptionKeyFile (the offline copy kept with the Vault key's), or set Nas.EncryptionKeyFile. Nothing was done." }
+  $backupKey = Read-DrishtiBackupKey -Path $keyPath
+  if ($backupKey.Id -ne [string]$enc.keyId) { throw "the key file $keyPath has key id $($backupKey.Id); this backup was encrypted with key id $($enc.keyId). Nothing was done." }
+  if (-not $config.ContainsKey('BackupDir') -or -not $config.BackupDir) { throw 'BackupDir is needed: the encrypted backup is decrypted into a locked folder there.' }
+  $decDir = Join-Path ([string]$config.BackupDir) ".restore-$suffix"
+  if ($dry) {
+    Write-DrishtiStep -Kind plan -Message "would decrypt db.dump.enc (key id $($backupKey.Id)) into $decDir\db.dump (a locked folder; deleted when the restore ends), checking its HMAC while decrypting and then the dump's SHA-256 against the manifest, before anything else"
+  } else {
+    Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot
+    try {
+      Set-DrishtiAcl -Path $decDir
+      $plain = Join-Path $decDir 'db.dump'
+      Unprotect-DrishtiBackupFile -Source $encDump -Destination $plain -Key $backupKey
+      $dump = $plain
+      Write-DrishtiStep -Kind ok -Message "decrypted the backup (key id $($backupKey.Id)); its HMAC is correct"
+    } catch {
+      if (Test-Path -LiteralPath $decDir) { & $script:CmdExe /d /c "rmdir /s /q `"$decDir`"" | Out-Null }
+      throw
+    }
+  }
+}
+# Any error that is not caught below still removes the decrypted dump (the error then stops the script as before).
+trap { if ((Test-Path variable:decDir) -and $decDir -and (Test-Path -LiteralPath $decDir)) { & $script:CmdExe /d /c "rmdir /s /q `"$decDir`"" | Out-Null }; break }
+function Remove-DrishtiDecrypted {
+  if ($decDir -and (Test-Path -LiteralPath $decDir)) {
+    & $script:CmdExe /d /c "rmdir /s /q `"$decDir`"" | Out-Null
+    if (Test-Path -LiteralPath $decDir) { Write-DrishtiStep -Kind warn -Message "the decrypted dump in $decDir could not be removed: delete that folder by hand" }
+    else { Write-DrishtiStep -Message 'removed the decrypted dump' }
+  }
+}
+if (-not ($dry -and $encrypted)) {
+  $sha = Get-DrishtiFileSha256 -Path $dump
+  if ($sha -ne $manifest.dump.sha256) { Remove-DrishtiDecrypted; throw 'The dump does not match its manifest (SHA-256 differs): the file is damaged or was changed. Nothing was restored.' }
+  Write-DrishtiStep -Kind ok -Message "backup $((Split-Path -Leaf $BackupPath)): dump intact ($([math]::Round($manifest.dump.bytes / 1MB, 1)) MB, migration $($manifest.migration))"
+}
 if (-not $ExpectedMigration -and $SourcePath) { $ExpectedMigration = Get-DrishtiExpectedMigration -SourcePath $SourcePath }
 # DW-1: what applies a release's missing migrations depends on the server: the Supabase CLI, or on a plain PostgreSQL server the release's
 # runner (MigrationMode 'Runner'). A restore never applies them itself (update.ps1 does, or the operator after a restore by hand).
@@ -112,7 +164,6 @@ function Get-DrishtiPendingAdvice {
 # owners from the dump), and the proof below refuses a copy whose objects belong to someone else.
 $runnerOwner = if ($isRunner) { if ($db.ContainsKey('MigrateUser') -and $db.MigrateUser) { [string]$db.MigrateUser } else { [string]$db.User } } else { $null }
 if ($runnerOwner -and $runnerOwner -notmatch '^[a-z_][a-z0-9_]*$') { throw "Database.MigrateUser '$runnerOwner' is not a plain lower-case role name." }
-$suffix = (Get-Date).ToString('yyyyMMddHHmmss')
 $work = if ($isLive) { "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_restored_$suffix" } else { $TargetDatabase }
 $kept = "$($TargetDatabase.Substring(0, [Math]::Min(30, $TargetDatabase.Length)))_before_restore_$suffix"
 
@@ -122,26 +173,27 @@ if ($dry) {
     $connectPlan = @('authenticator', 'drishti_auth') + @($configUser | Where-Object { $_ -match '^[a-z_][a-z0-9_]*$' -and $_ -ne $runnerOwner })
     Write-DrishtiStep -Kind plan -Message "would set the new database's rights (not in a dump): PUBLIC may not connect; CONNECT for $($connectPlan -join ', ') (those that exist)"
   }
+  if ($db.Mode -eq 'Direct') { Write-DrishtiStep -Kind plan -Message "would connect as $($db.User) (password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to each client program only)" }
   if ($CreateDatabase) { Write-DrishtiStep -Kind plan -Message "would create the database $TargetDatabase (from template0) and pg_restore --exit-on-error the dump into it" }
   else {
     if ($PreRestoreBackup) { Write-DrishtiStep -Kind plan -Message "would back up the live database first (backup.ps1 -Database $TargetDatabase -Tag before-restore)" }
-    Write-DrishtiStep -Kind plan -Message "would restore into a new database $work and prove it there, then swap: $TargetDatabase -> $kept (kept), $work -> $TargetDatabase (services stopped)"
+    Write-DrishtiStep -Kind plan -Message "would restore into a new database $work and prove it there (the live database $TargetDatabase untouched)"
   }
   Write-DrishtiStep -Kind plan -Message 'would compare the row counts, the migration level and the Vault (every secret, the canary, the root key hash)'
   if ($ExpectedMigration) { Write-DrishtiStep -Kind plan -Message "would compare the level with this release's ($ExpectedMigration); when it is lower: $(Get-DrishtiPendingAdvice)" }
-  if ($db.Mode -eq 'Direct') { Write-DrishtiStep -Kind plan -Message "would connect as $($db.User) (password from `$env:$($db.PasswordEnv), passed as PGPASSWORD to each client program only)" }
+  if ($isLive) { Write-DrishtiStep -Kind plan -Message "would copy the live database's owner, rights and settings onto $work (as it will be after the swap)" }
   if ($isRunner) {
-    $final = if ($isLive) { $TargetDatabase } else { $work }
-    $rel = if ($SourcePath) { $SourcePath } else { '<the release: -SourcePath>' }
-    $rc = Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $final -Plan:(-not $ApplyMigrations)
-    Write-DrishtiStep -Kind plan -Message "would then run the release's migration runner on $final$(if ($ApplyMigrations) { ' (applying the missing migrations)' } else { ' (its plan only; -ApplyMigrations applies)' }): $($rc.Shown)"
-    if (-not $SkipCheckSql) { Write-DrishtiStep -Kind plan -Message "would then run $checkSql on $final as $($db.User) (-v owner=$runnerOwner; exit code 3 = a check failed)" }
+    $rel = if ($SourcePath) { $SourcePath } else { '<the release (-SourcePath)>' }
+    $rc = Get-DrishtiRunnerCommand -Config $config -Release $rel -Database $work -Plan:(-not $ApplyMigrations)
+    Write-DrishtiStep -Kind plan -Message "would then run the release's migration runner on the restored copy $work, BEFORE any swap$(if ($ApplyMigrations) { ' (applying the missing migrations)' } else { ' (its plan only; -ApplyMigrations applies)' }): $($rc.Shown)"
+    if (-not $SkipCheckSql) { Write-DrishtiStep -Kind plan -Message "would then run $checkSql on the restored copy $work, BEFORE any swap, as $($db.User) (-v owner=$runnerOwner; exit code 3 = a check failed)" }
   }
+  if ($isLive) { Write-DrishtiStep -Kind plan -Message "only when every check passed: swap $TargetDatabase -> $kept (kept), $work -> $TargetDatabase (services stopped); otherwise $work is dropped and $TargetDatabase is not changed" }
   if ($DropAfterVerify) { Write-DrishtiStep -Kind plan -Message "would drop $TargetDatabase afterwards" }
   return
 }
 
-Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot
+if (-not $encrypted) { Assert-DrishtiSafeToRun -Config $config -ConfigPath $ConfigPath -ScriptRoot $PSScriptRoot }
 $lock = $null
 if ($isLive -and -not $UnderUpdateLock) { $lock = Enter-DrishtiLock -Config $config -What "restore of $TargetDatabase" }
 if ($isLive -and -not $SkipServiceCheck) {
@@ -214,10 +266,12 @@ try {
   $serverKey = $null
   try { $serverKey = Get-DrishtiVaultKeyHash -Config $config } catch { $serverKey = $null }
   $keyMatches = if ($manifest.vaultKey.sha256 -and $serverKey) { $manifest.vaultKey.sha256 -eq $serverKey } else { $null }
-  $ok = $allEqual -and ($level -eq $manifest.migration) -and ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]) -and ($canary -eq 't') -and ($keyMatches -ne $false) -and $ownerOk
+  $proofOk = $allEqual -and ($level -eq $manifest.migration) -and ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]) -and ($canary -eq 't') -and ($keyMatches -ne $false) -and $ownerOk
+  $ok = $proofOk
 
-  # ── The live path: swap only a proven copy ──
-  if ($isLive -and $ok -and $PSCmdlet.ShouldProcess($TargetDatabase, "replace with the restored copy (the current one is kept as $kept)")) {
+  # Fix round 1 (R2): the live database's owner, rights and per-database settings are copied onto the restored copy BEFORE the checks,
+  # so check.sql sees the database exactly as it will be after the swap (nothing live changes here).
+  if ($isLive -and $ok -and $PSCmdlet.ShouldProcess($work, "copy the owner, rights and settings of $TargetDatabase")) {
     $owner = (Invoke-DrishtiSql -Config $config -Database $maint -Sql "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$TargetDatabase';")[0]
     $grants = Invoke-DrishtiSql -Config $config -Database $maint -Sql @"
 SELECT pg_catalog.format('GRANT %s ON DATABASE %I TO %s;', pg_catalog.string_agg(DISTINCT a.privilege_type, ', '), '$work', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(a.grantee)) END)
@@ -230,6 +284,35 @@ WHERE d.datname = '$TargetDatabase';
 "@
     $sql = @("ALTER DATABASE $work OWNER TO `"$owner`";") + @($grants | Where-Object { $_ })
     Invoke-DrishtiSql -Config $config -Database $maint -Sql ($sql -join "`n") | Out-Null
+  }
+
+  # Fix round 1 (R2): on a plain PostgreSQL server the release's runner (its plan, or -ApplyMigrations) and check.sql run on the
+  # RESTORED COPY before any swap; the swap happens only when both pass.
+  $runnerResult = 'not run'
+  $checkResult = $null
+  if ($isRunner -and $ok) {
+    if ($SourcePath) {
+      try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Database $work -Plan:(-not $ApplyMigrations); $runnerResult = 'passed' }
+      catch { $ok = $false; $runnerResult = 'failed'; Write-DrishtiStep -Kind fail -Message "the migration runner on the restored copy ${work}: $($_.Exception.Message)" }
+    } else { Write-DrishtiStep -Kind warn -Message "no -SourcePath: the migration runner was not run on $work ($(Get-DrishtiPendingAdvice))" }
+    if ($ok -and -not $SkipCheckSql) {
+      $psi = New-DrishtiPgStartInfo -Config $config -Tool psql -Arguments "-X -q -d $work -v owner=$runnerOwner -f `"$checkSql`""
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $p = [System.Diagnostics.Process]::Start($psi)
+      $o = $p.StandardOutput.ReadToEndAsync()
+      $e = $p.StandardError.ReadToEndAsync()
+      $p.WaitForExit()
+      # check.sql prints one line per check and no secret.
+      foreach ($l in (($o.Result + $e.Result) -split "`r?`n")) { if ($l.Trim()) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
+      $checkResult = $p.ExitCode
+      if ($p.ExitCode -ne 0) { $ok = $false; Write-DrishtiStep -Kind fail -Message "check.sql on the restored copy $work did not pass (exit code $($p.ExitCode))" }
+      else { Write-DrishtiStep -Kind ok -Message "check.sql on the restored copy ${work}: every check passed" }
+    }
+  }
+
+  # ── The live path: swap only a proven and checked copy ──
+  if ($isLive -and $ok -and $PSCmdlet.ShouldProcess($TargetDatabase, "replace with the restored copy (the current one is kept as $kept)")) {
     Invoke-DrishtiSql -Config $config -Database $maint -Sql "ALTER DATABASE $TargetDatabase ALLOW_CONNECTIONS false;" | Out-Null
     $closed = $true
     if ($SimulateSwapFailure -eq 'AfterClose') { throw 'simulated failure after closing the live database' }
@@ -250,7 +333,8 @@ WHERE d.datname = '$TargetDatabase';
 
   $result = [ordered]@{
     backup = (Split-Path -Leaf $BackupPath); target = $TargetDatabase; live = $isLive; swapped = $swapped; keptAs = $(if ($swapped) { $kept } else { $null }); swapState = $swapState
-    preRestoreBackup = [bool]($isLive -and $PreRestoreBackup); dumpSha256Ok = $true
+    preRestoreBackup = [bool]($isLive -and $PreRestoreBackup); dumpSha256Ok = $true; encrypted = $encrypted
+    checksBeforeSwap = $true; proofPassed = $proofOk; runner = $runnerResult; checkSql = $checkResult
     counts = $countRows; allCountsEqual = $allEqual
     migration = [ordered]@{ backup = $manifest.migration; restored = $level; expected = $ExpectedMigration; equalToBackup = ($level -eq $manifest.migration); pending = [bool]($ExpectedMigration -and $level -lt $ExpectedMigration) }
     vault = [ordered]@{ secrets = [int64]$vaultRow[0]; decryptable = [int64]$vaultRow[1]; allDecrypt = ([int64]$vaultRow[0] -eq [int64]$vaultRow[1]); canaryOk = ($canary -eq 't') }
@@ -266,33 +350,9 @@ WHERE d.datname = '$TargetDatabase';
   if ($runnerOwner) { Write-DrishtiStep -Kind $(if ($ownerOk) { 'ok' } else { 'fail' }) -Message "owner of the restored objects (public.organizations): $(if ($objectOwner) { $objectOwner } else { 'none (no public.organizations)' })$(if ($ownerOk) { ', the migration login' } else { ", NOT the migration login ${runnerOwner}: the runner would refuse this database (restore a dump made from this server, or have the DBA change the owners)" })" }
   Write-DrishtiStep -Kind $(if ($result.vault.allDecrypt -and $result.vault.canaryOk) { 'ok' } else { 'fail' }) -Message "Vault: $($result.vault.decryptable) of $($result.vault.secrets) secrets decrypt; canary $(if ($result.vault.canaryOk) { 'ok' } else { 'NOT ok: the root key of this server is not the backup''s' })"
   Write-DrishtiStep -Kind $(if ($keyMatches -ne $false) { 'ok' } else { 'fail' }) -Message "Vault root key of this server: $(if ($null -eq $keyMatches) { 'not compared (not reachable from here)' } elseif ($keyMatches) { 'the one recorded in the backup' } else { 'NOT the one recorded in the backup' })"
-  # DW-2: on a plain PostgreSQL server the restore ends with the part-1 runner (its plan, or -ApplyMigrations) and check.sql, on the
-  # database that is now the result (the live name after the swap, or the new database of a rehearsal).
-  if ($isRunner -and $result['passed']) {
-    $final = if ($isLive) { $TargetDatabase } else { $work }
-    if ($SourcePath) {
-      try { Invoke-DrishtiRunner -Config $config -Release $SourcePath -Database $final -Plan:(-not $ApplyMigrations) }
-      catch { $result['passed'] = $false; Write-DrishtiStep -Kind fail -Message "the migration runner on ${final}: $($_.Exception.Message)" }
-    } else { Write-DrishtiStep -Kind warn -Message "no -SourcePath: the migration runner was not run on $final ($(Get-DrishtiPendingAdvice))" }
-    if (-not $SkipCheckSql) {
-      $psi = New-DrishtiPgStartInfo -Config $config -Tool psql -Arguments "-X -q -d $final -v owner=$runnerOwner -f `"$checkSql`""
-      $psi.RedirectStandardOutput = $true
-      $psi.RedirectStandardError = $true
-      $p = [System.Diagnostics.Process]::Start($psi)
-      $o = $p.StandardOutput.ReadToEndAsync()
-      $e = $p.StandardError.ReadToEndAsync()
-      $p.WaitForExit()
-      # check.sql prints one line per check and no secret.
-      foreach ($l in (($o.Result + $e.Result) -split "`r?`n")) { if ($l.Trim()) { Write-Host "  $(Hide-DrishtiSecretText -Text $l)" } }
-      $result['checkSql'] = $p.ExitCode
-      if ($p.ExitCode -ne 0) { $result['passed'] = $false; Write-DrishtiStep -Kind fail -Message "check.sql on $final did not pass (exit code $($p.ExitCode))$(if ($swapped) { "; the database as it was is kept as $kept" })" }
-      else { Write-DrishtiStep -Kind ok -Message "check.sql on ${final}: every check passed" }
-    }
-    if ($ResultPath) { $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ResultPath -Encoding UTF8 }
-  }
   if (-not $result['passed']) {
     $script:restoreFailed = $true
-    if ($isLive) { Write-DrishtiStep -Kind fail -Message "the restored copy did not pass its checks: the live database $TargetDatabase was NOT changed" }
+    if ($isLive) { Write-DrishtiStep -Kind fail -Message "the restored copy did not pass its checks$(if ($isRunner) { ' (the proof, the runner and check.sql all run before any swap)' }): the live database $TargetDatabase was NOT changed; the restored copy $work is dropped" }
   }
 } catch {
   $script:restoreFailed = $true
@@ -333,5 +393,6 @@ WHERE d.datname = '$TargetDatabase';
     Write-DrishtiStep -Message "dropped $work"
   }
   if ($lock) { $lock.Dispose() }
+  Remove-DrishtiDecrypted
 }
 if ($script:restoreFailed) { exit 1 }
