@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -309,6 +309,26 @@ describe('data services (DW-2)', () => {
     expect(dry).toMatch(/Dry run \(nothing written\): would set sslmode=verify-full .* in PGRST_DB_URI \(postgrest.env\) and GOTRUE_DB_DATABASE_URL \(auth.env\)/)
     expect(readFileSync(pg, 'utf8')).toBe(pgBefore)
     expect(readFileSync(auth, 'utf8')).toBe(authBefore)
+    // Fix round 3 (RR3-N2): the second replace fails (auth.env read-only, so the rename onto it is refused): postgrest.env, replaced
+    // already, is put back, and the message says so; no temporary file is left.
+    if (process.platform === 'win32') {
+      chmodSync(auth, 0o444)
+      try {
+        let err = ''
+        try {
+          run('--set-db-ca-file', ca, '--config-dir', dir)
+        } catch (e) {
+          err = String((e as { stderr?: string }).stderr ?? e)
+        }
+        expect(err.replace(/\s+/g, ' ')).toMatch(/auth\.env could not be replaced .*it is unchanged\. postgrest\.env was replaced already and has been put back as it was\. neither file is changed\./)
+        for (const s of secrets) expect(err).not.toContain(s)
+        expect(readFileSync(pg, 'utf8')).toBe(pgBefore)
+        expect(readFileSync(auth, 'utf8')).toBe(authBefore)
+        expect(readdirSync(dir).filter((f) => /tmp|gen-secrets/.test(f))).toEqual([])
+      } finally {
+        chmodSync(auth, 0o644)
+      }
+    }
     const out = run('--set-db-ca-file', ca, '--config-dir', dir)
     expect(out).toMatch(/^Set sslmode=verify-full and sslrootcert=/m)
     for (const s of secrets) {

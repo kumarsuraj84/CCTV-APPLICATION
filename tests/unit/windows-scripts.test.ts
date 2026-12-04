@@ -471,7 +471,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
   // DW-2 fix round 2 (re-review 2, RR2-N1): Windows' recovery actions may queue a restart of a refused service; for the update and roll
   // back window every service the update stops is set to start= disabled first, and its recorded start type comes back only on a
   // consistent state: the new release switched in on the migrated database, or a completed roll back. A failed roll back leaves them
-  // disabled and names the commands. (Dry runs: no sc.exe is run; a service not installed here gets delayed-auto, Install's type.)
+  // disabled and names the commands. (Dry runs: no sc.exe is run; a service not installed here shows its recorded start type as a placeholder.)
   it('RR2-N1: stopped services are set to start= disabled for the window; the start type comes back on success and after a completed roll back only', () => {
     const ok = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'sd1', '-DryRun'])
     expect(ok.status, ok.out).toBe(0)
@@ -489,17 +489,77 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     order(f, ['would set DrishtiGo2rtc to start= disabled', 'would stop DrishtiGo2rtc', 'THE SYSTEM IS STOPPED', 'The Drishti services STAY set to start= disabled',
       'enable them as an administrator: ', 'sc.exe config DrishtiWeb start= ', 'sc.exe config DrishtiGo2rtc start= '])
     expect(f).not.toMatch(/back to start=|would start/)
-    // The start type words and what is put back (a service found disabled already gets Install's delayed-auto).
+    // The start type words.
     const out = psCommon([
       '"$(ConvertTo-DrishtiScStartType -StartMode Auto -Delayed $true),$(ConvertTo-DrishtiScStartType -StartMode Auto),$(ConvertTo-DrishtiScStartType -StartMode Manual),$(ConvertTo-DrishtiScStartType -StartMode Disabled)"',
-      '"$(Get-DrishtiStartTypeToRestore -Recorded demand),$(Get-DrishtiStartTypeToRestore -Recorded disabled),$(Get-DrishtiStartTypeToRestore -Recorded $null)"',
     ])
     expect(out).toMatch(/^delayed-auto,auto,demand,disabled\r?$/m)
-    expect(out).toMatch(/^demand,delayed-auto,delayed-auto\r?$/m)
     // The real run uses sc.exe config <name> start= disabled / start= <recorded>.
     const src = readFileSync(path.join(WIN, 'update.ps1'), 'utf8')
     expect(src).toContain("@('config', $n, 'start=', 'disabled')")
     expect(src).toContain("@('config', $n, 'start=', $t)")
+  })
+
+  // DW-2 fix round 3 (re-review 3, RR3-N1): the start types are written to a file under the install root before the first change and
+  // put back exactly (a service disabled before stays disabled and is not started); a leftover file refuses the next update and is
+  // reported by Audit, with any disabled Drishti service.
+  it('RR3-N1: start types recorded on disk first, put back exactly, disabled ones kept and not started; leftovers refused and audited', () => {
+    const ok = flat(ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'st1', '-DryRun']).out)
+    order(ok, ['would record the start types (DrishtiWeb = <its recorded start type: not installed here>', 'update-state\\service-start-types.json (its folder locked as it is made) before any of them is changed',
+      'would set DrishtiWeb to start= disabled', 'would set DrishtiWeb back to start= <its recorded start type', 'would remove ', 'service-start-types.json (every start type is back)', 'would start DrishtiWeb'])
+    const failed = flat(ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'st2', '-DryRun', '-SimulateFailure', 'Restore']).out)
+    expect(failed).toMatch(/the types recorded in \S+update-state\\service-start-types\.json; a service disabled before the update stays so\), then remove that file/)
+    expect(failed).not.toMatch(/delayed-auto/)
+    // The record: written atomically, read back exactly (disabled kept), anything else refused.
+    const rec = path.join(dir, 'st-record.json')
+    try {
+      const r = psCommon([
+        `Write-DrishtiStartTypeFile -Path ${quote(rec)} -Types ([ordered]@{ DrishtiWeb = 'delayed-auto'; DrishtiWorker = 'disabled'; DrishtiGo2rtc = 'demand' })`,
+        `$t = Read-DrishtiStartTypeFile -Path ${quote(rec)}`,
+        '"read=$(@($t.Keys | ForEach-Object { "$_=$($t[$_])" }) -join \',\')"',
+        `try { Write-DrishtiStartTypeFile -Path ${quote(rec + '.x')} -Types @{ DrishtiWeb = 'delayed' } } catch { "bad=$($_.Exception.Message)" }`,
+        `try { Write-DrishtiStartTypeFile -Path ${quote(rec + '.x')} -Types @{ Other = 'auto' } } catch { "bad=$($_.Exception.Message)" }`,
+      ])
+      expect(r).toMatch(/^read=DrishtiWeb=delayed-auto,DrishtiWorker=disabled,DrishtiGo2rtc=demand\r?$/m)
+      expect(r).toMatch(/^bad=Not a start type for DrishtiWeb: 'delayed'\.\r?$/m)
+      expect(r).toMatch(/^bad=Not a Drishti service name: 'Other'\.\r?$/m)
+      expect(readdirSync(dir).filter((f) => f.startsWith('st-record.json.'))).toEqual([])
+      // Audit's check: a leftover record and a disabled service are problems; a worker kept off on purpose is a warning.
+      const a = psCommon([
+        `$x = Get-DrishtiStartTypeProblems -Types ([ordered]@{ DrishtiWeb = 'disabled'; DrishtiWorker = 'disabled'; DrishtiGateway = 'delayed-auto'; DrishtiGo2rtc = $null }) -StartTypeFile ${quote(rec)} -WorkerExpected $false`,
+        '$x.Problems | ForEach-Object { "P: $_" }', '$x.Warnings | ForEach-Object { "W: $_" }',
+        `$y = Get-DrishtiStartTypeProblems -Types ([ordered]@{ DrishtiWorker = 'disabled' }) -StartTypeFile ${quote(rec + '.none')}`,
+        '"y=$(@($y.Problems).Count),$(@($y.Warnings).Count)"',
+      ])
+      expect(a.match(/^P: /gm)?.length, a).toBe(2)
+      expect(flat(a)).toMatch(/P: \S+st-record\.json is still there: an update or roll back did not finish .*'An interrupted update'/)
+      expect(a).toMatch(/^P: DrishtiWeb is set to start= disabled, so it never starts/m)
+      expect(a).toMatch(/^W: DrishtiWorker is set to start= disabled \(WorkerExpected = \$false: kept stopped on purpose\)/m)
+      expect(a).toMatch(/^y=1,0\r?$/m)
+    } finally {
+      rmSync(rec, { force: true })
+    }
+    // A leftover record under the install root: the update refuses before anything is changed (dry run too).
+    const stDir = path.join(dir, 'Drishti', 'update-state')
+    const hadRoot = existsSync(path.join(dir, 'Drishti'))
+    mkdirSync(stDir, { recursive: true })
+    try {
+      writeFileSync(path.join(stDir, 'service-start-types.json'), '{"version":1,"services":{"DrishtiWorker":"disabled"}}')
+      const upd = ps('update.ps1', ['-SourcePath', ROOT, '-ConfigPath', config, '-BuildId', 'st3', '-DryRun'])
+      expect(upd.status).not.toBe(0)
+      expect(flat(upd.out)).toMatch(/Refused before anything was changed: \S+service-start-types\.json is still there, left by an update or roll back that did not finish/)
+      expect(upd.out).not.toMatch(/would stop|would set \S+ to start= disabled/)
+      expect(flat(ps('drishti-services.ps1', ['-Action', 'Audit', '-ConfigPath', config]).out)).toMatch(/service-start-types\.json is still there/)
+    } finally {
+      if (hadRoot) rmSync(stDir, { recursive: true, force: true })
+      else rmSync(path.join(dir, 'Drishti'), { recursive: true, force: true })
+    }
+    // A service disabled before the update is skipped when the services are started, and never re-enabled.
+    const src = readFileSync(path.join(WIN, 'update.ps1'), 'utf8')
+    expect(src).toContain('Invoke-DrishtiServices -Action Start -Names (Get-DrishtiStartableServices $appServices)')
+    expect(src).toContain('Invoke-DrishtiServices -Action Start -Names (Get-DrishtiStartableServices $restartServices)')
+    expect(src).not.toContain('Get-DrishtiStartTypeToRestore')
+    expect(src.indexOf('if ($new -gt 0) { Save-DrishtiStartTypes }')).toBeLessThan(src.indexOf("@('config', $n, 'start=', 'disabled')"))
   })
 
   // Rehearsal bug 3 (re-review 2, R11): restore.ps1's result JSON names vaultSql, authOwnershipSql and backupLoginSql on every path; under
@@ -783,6 +843,27 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
       expect(psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '"n=$(@(Get-DrishtiDataServiceTlsProblems -Config $c).Count)"'])).toMatch(/^n=0\r?$/m)
       writeFileSync(path.join(cfgDir, 'postgrest.env'), 'PGRST_DB_URI=postgres://authenticator:rest-secret@127.0.0.1:5433/ckdrishti\r\n')
       expect(psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '$c.Database.Host = "127.0.0.1"', '"n=$(@(Get-DrishtiDataServiceTlsProblems -Config $c).Count)"'])).toMatch(/^n=0\r?$/m)
+      // Fix round 3 (re-review 3 nit): Database.Host on loopback, but an address that points at another host (in its authority, or a
+      // host= parameter) is checked all the same; a Unix socket path or loopback is not.
+      writeFileSync(path.join(cfgDir, 'postgrest.env'), 'PGRST_DB_URI=postgres://authenticator:rest-secret@10.9.9.9:5433/ckdrishti\r\n')
+      const loop = psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '$c.Database.Host = "127.0.0.1"', '@(Get-DrishtiDataServiceTlsProblems -Config $c) | ForEach-Object { "P: $_" }'])
+      expect(loop.match(/^P: /gm)?.length, loop).toBe(1)
+      expect(loop).toMatch(/^P: postgrest\.env PGRST_DB_URI has no sslmode .*the connection of postgrest to 10\.9\.9\.9 would not check/m)
+      expect(loop).not.toContain('rest-secret')
+      writeFileSync(path.join(cfgDir, 'postgrest.env'), 'PGRST_DB_URI=postgres://authenticator:rest-secret@127.0.0.1:5433/ckdrishti?host=db.example.test\r\n')
+      expect(psCommon([`$c = Read-DrishtiConfig -Path ${quote(file)}`, '$c.Database.Host = "127.0.0.1"', '"n=$(@(Get-DrishtiDataServiceTlsProblems -Config $c).Count)"'])).toMatch(/^n=1\r?$/m)
+      const hosts = psCommon([
+        '"a=$(@(Get-DrishtiDbUriHosts -Uri \'postgres://u:p%40w@h1:1,[::1]:2/d?hostaddr=10.1.1.1\') -join \'|\')"',
+        '"r1=$(Test-DrishtiDbUriRemote -Uri \'postgres://u:pw@localhost:5432/d\')"',
+        '"r2=$(Test-DrishtiDbUriRemote -Uri \'postgres://u:pw@[::1]:5432/d?host=/var/run/pg\')"',
+        '"r3=$(Test-DrishtiDbUriRemote -Uri \'postgres://u:pw@127.0.0.1/d?host=10.2.2.2\')"',
+        '"r4=$(Test-DrishtiDbUriRemote -Uri \'\')"',
+      ])
+      expect(hosts).toMatch(/^a=h1\|\[::1\]\|10\.1\.1\.1\r?$/m)
+      expect(hosts).toMatch(/^r1=False\r?$/m)
+      expect(hosts).toMatch(/^r2=False\r?$/m)
+      expect(hosts).toMatch(/^r3=True\r?$/m)
+      expect(hosts).toMatch(/^r4=False\r?$/m)
     } finally {
       rmSync(path.join(dir, 'approved'), { recursive: true, force: true })
       if (hadRoot) for (const n of ['postgrest.env', 'auth.env']) rmSync(path.join(cfgDir, n), { force: true })
@@ -866,7 +947,7 @@ $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-7')
     const out = psCommon([
       '$d = Join-Path ([IO.Path]::GetTempPath()) ("drishti-am-" + [guid]::NewGuid().ToString("N")); New-Item -ItemType Directory $d | Out-Null',
       '[IO.File]::WriteAllText((Join-Path $d "auth-stand-in.txt"), "x")',
-      '[IO.File]::WriteAllText((Join-Path $d "auth.env"), "GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:rt@h:5432/ckdrishti`r`nGOTRUE_JWT_SECRET=s`r`n")',
+      '[IO.File]::WriteAllText((Join-Path $d "auth.env"), "GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:rt@127.0.0.1:5432/ckdrishti`r`nGOTRUE_JWT_SECRET=s`r`n")',
       '$env:DRISHTI_AUTH_MIGRATOR_PASSWORD = "m"',
       '$cfg = @{ AuthExe = (Join-Path $d "auth-stand-in.txt"); ConfigDir = $d; Database = @{ Mode = "Direct"; Host = "127.0.0.1"; Name = "ckdrishti"; MigrateUser = "ckdrishti_owner"; User = "b" } }',
       '$su = @{ Database = @{ User = "postgres" }; Superuser = $true }',
