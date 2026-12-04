@@ -142,13 +142,19 @@ foreach ($svc in @($binCopies | ForEach-Object { $_.Service } | Select-Object -U
 foreach ($svc in @(Get-DrishtiHostConfPlan -Config $config | Where-Object { $_.Action -eq 'write' } | ForEach-Object { $_.Name })) { if ($appServices -notcontains $svc) { $appServices = @($svc) + $appServices } }
 # DW-2 fix round 2 (RR2-N2): a database server that is not on loopback is reached by PostgREST and Supabase Auth (and the migrator)
 # only with TLS and its certificate checked: their addresses in postgrest.env and auth.env must say so. Read only, also in a dry run.
-if (Test-DrishtiDataServiceTlsNeeded -Config $config) {
-  $tlsProblems = @(Get-DrishtiDataServiceTlsProblems -Config $config)
-  if ($tlsProblems.Count -gt 0) {
-    if ($lock) { $lock.Dispose() }
-    throw "Refused before anything was changed: $($tlsProblems -join '; ').$(if ($dry) { ' (dry run: the real run would refuse here too)' })"
-  }
-  Write-DrishtiStep -Kind ok -Message "the data services' database addresses use TLS with sslmode=verify-full and Database.CaFile"
+# Fix round 3 (re-review 3 nit): also an address in those files that points at another host while Database.Host is loopback.
+$tlsProblems = @(Get-DrishtiDataServiceTlsProblems -Config $config)
+if ($tlsProblems.Count -gt 0) {
+  if ($lock) { $lock.Dispose() }
+  throw "Refused before anything was changed: $($tlsProblems -join '; ').$(if ($dry) { ' (dry run: the real run would refuse here too)' })"
+}
+if (Test-DrishtiDataServiceTlsNeeded -Config $config) { Write-DrishtiStep -Kind ok -Message "the data services' database addresses use TLS with sslmode=verify-full and Database.CaFile" }
+# DW-2 fix round 3 (re-review 3, RR3-N1): a start type record still there is an update or roll back that did not finish; its services
+# may still be set to disabled, and only that record says what they were before. Refused until it is dealt with (also in a dry run).
+$startTypeFile = Get-DrishtiStartTypeFile -Config $config
+if (Test-Path -LiteralPath $startTypeFile) {
+  if ($lock) { $lock.Dispose() }
+  throw "Refused before anything was changed: $startTypeFile is still there, left by an update or roll back that did not finish (it records the start types the services had before it). Follow update-rollback.md section 3, 'An interrupted update': put those start types back once the release and the database match, remove the file, then run update.ps1 again.$(if ($dry) { ' (dry run: the real run would refuse here too)' })"
 }
 # Fix round 1 (R4): a roll back on a plain PostgreSQL server restores the database as a superuser (restore.ps1 with Database.RestoreUser
 # and RestorePasswordEnv). Refused HERE, before anything is built or changed, when that roll back could not run.
@@ -231,34 +237,58 @@ function Invoke-DrishtiServices([string]$Action, [string[]]$Names) {
   recorded; the recorded type is put back only when the release and the database match again: the new release switched in on the
   migrated database (just before its services start), or a completed roll back (just before the old release starts). After a roll back
   that could not be completed they STAY disabled, and the message says how to enable them again.
+  Fix round 3 (re-review 3, RR3-N1): the start types are written to $startTypeFile (a folder locked as it is made) BEFORE the first
+  sc.exe config, so an update killed or a PC rebooted in the window leaves the record on disk; exactly those types are put back, and a
+  service that was disabled before the update (the worker kept off on purpose, say) stays disabled and is not started. The file is
+  removed only when every start type is back.
 #>
 $script:startTypes = [ordered]@{}
 $script:startsDisabled = $false
+$script:startTypeDirLocked = $false
+function Show-DrishtiStartType([AllowNull()][string]$Type) { if ($Type) { return $Type } else { return '<its recorded start type: not installed here>' } }
+function Save-DrishtiStartTypes {
+  if ($dry) { Write-DrishtiStep -Kind plan -Message "would record the start types ($(@($script:startTypes.Keys | ForEach-Object { "$_ = $(Show-DrishtiStartType $script:startTypes[$_])" }) -join ', ')) in $startTypeFile (its folder locked as it is made) before any of them is changed"; return }
+  if (-not $script:startTypeDirLocked) { Set-DrishtiAcl -Path (Split-Path -Parent $startTypeFile); $script:startTypeDirLocked = $true }
+  Write-DrishtiStartTypeFile -Path $startTypeFile -Types $script:startTypes
+  Write-DrishtiStep -Kind ok -Message "recorded the start types ($(@($script:startTypes.Keys | ForEach-Object { "$_ = $($script:startTypes[$_])" }) -join ', ')) in $startTypeFile"
+}
 function Disable-DrishtiServiceStarts([string[]]$Names) {
+  $new = 0
   foreach ($n in @($Names)) {
-    if (-not $script:startTypes.Contains($n)) {
-      $t = $null
-      try { $t = Get-DrishtiServiceStartType -Name $n } catch { $t = $null }
-      if (-not $t -and -not $dry) { continue } # not installed here
-      if ($t -eq 'disabled') { Write-DrishtiStep -Kind warn -Message "$n was set to disabled already (an earlier update that could not roll back?): it gets delayed-auto back at the end, as -Action Install sets it" }
-      $script:startTypes[$n] = $t
-    }
-    $shown = if ($script:startTypes[$n]) { $script:startTypes[$n] } else { 'not installed here' }
-    if ($dry) { Write-DrishtiStep -Kind plan -Message "would set $n to start= disabled for the update and roll back window (its start type now: $shown), so no queued restart can start it"; continue }
-    Invoke-DrishtiCommand -FilePath $script:ScExe -ArgumentList @('config', $n, 'start=', 'disabled') -Display "sc.exe config $n start= disabled (was $shown; for the update and roll back window)"
+    if ($script:startTypes.Contains($n)) { continue }
+    $t = $null
+    try { $t = Get-DrishtiServiceStartType -Name $n } catch { $t = $null }
+    if (-not $t -and -not $dry) { continue } # not installed here
+    $script:startTypes[$n] = $t
+    $new++
+  }
+  if ($new -gt 0) { Save-DrishtiStartTypes } # the record is on disk before the first change
+  foreach ($n in @($Names | Where-Object { $script:startTypes.Contains($_) })) {
+    $t = $script:startTypes[$n]
+    if ($t -eq 'disabled') { Write-DrishtiStep -Kind warn -Message "$n was set to disabled before this update (by an administrator): it stays disabled, and this update neither enables nor starts it"; continue }
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would set $n to start= disabled for the update and roll back window (its start type now: $(Show-DrishtiStartType $t)), so no queued restart can start it"; continue }
+    Invoke-DrishtiCommand -FilePath $script:ScExe -ArgumentList @('config', $n, 'start=', 'disabled') -Display "sc.exe config $n start= disabled (was $t; for the update and roll back window)"
   }
   $script:startsDisabled = $true
 }
 function Restore-DrishtiServiceStarts([string]$Why) {
   foreach ($n in @($script:startTypes.Keys)) {
-    $t = Get-DrishtiStartTypeToRestore -Recorded $script:startTypes[$n]
-    if ($dry) { Write-DrishtiStep -Kind plan -Message "would set $n back to start= $t ($Why)"; continue }
+    $t = $script:startTypes[$n]
+    if ($t -eq 'disabled') { Write-DrishtiStep -Message "$n stays disabled (so it was before the update)"; continue }
+    if ($dry) { Write-DrishtiStep -Kind plan -Message "would set $n back to start= $(Show-DrishtiStartType $t) ($Why)"; continue }
     Invoke-DrishtiCommand -FilePath $script:ScExe -ArgumentList @('config', $n, 'start=', $t) -Display "sc.exe config $n start= $t ($Why)"
   }
+  if ($dry) { Write-DrishtiStep -Kind plan -Message "would remove $startTypeFile (every start type is back)" }
+  elseif (Test-Path -LiteralPath $startTypeFile) { Remove-Item -LiteralPath $startTypeFile -Force }
   $script:startsDisabled = $false
 }
+# RR3-N1: a service that was disabled before the update is never started by it.
+function Get-DrishtiStartableServices([string[]]$Names) {
+  return ,[string[]]@($Names | Where-Object { -not ($script:startTypes.Contains($_) -and $script:startTypes[$_] -eq 'disabled') })
+}
 function Get-DrishtiStartTypeAdvice {
-  return (@($script:startTypes.Keys | ForEach-Object { "sc.exe config $_ start= $(Get-DrishtiStartTypeToRestore -Recorded $script:startTypes[$_])" }) -join '; ')
+  $cmds = @($script:startTypes.Keys | Where-Object { $script:startTypes[$_] -ne 'disabled' } | ForEach-Object { "sc.exe config $_ start= $(Show-DrishtiStartType $script:startTypes[$_])" })
+  return "$($cmds -join '; ') (the types recorded in $startTypeFile; a service disabled before the update stays so), then remove that file"
 }
 
 function Set-DrishtiCurrent([string]$Target) {
@@ -511,7 +541,7 @@ function Get-DrishtiReleaseVerdict {
   $versionUrl = if ($config.ContainsKey('VersionUrl')) { $config.VersionUrl } else { 'http://127.0.0.1:3212/api/version' }
   $healthUrl = if ($config.ContainsKey('HealthUrl')) { $config.HealthUrl } else { 'http://127.0.0.1:3212/api/health' }
   $gatewayUrl = if ($config.ContainsKey('GatewayHealthUrl')) { $config.GatewayHealthUrl } else { 'http://127.0.0.1:3412/g/health' }
-  $dataChecks = @(Get-DrishtiDataServiceHealthChecks -Config $config -Names $appServices)
+  $dataChecks = @(Get-DrishtiDataServiceHealthChecks -Config $config -Names (Get-DrishtiStartableServices $appServices))
   if ($dry) {
     Write-DrishtiStep -Kind plan -Message "would check the new release for up to $timeout s: $versionUrl = $BuildId, $($appServices -join ', ') running, $gatewayUrl answering, the database at $expected; a release failure rolls back"
     foreach ($c in $dataChecks) { Write-DrishtiStep -Kind plan -Message "would wait (its own time limit, $dataTimeout s, after the version check) for $($c.Name) to answer $($c.Url) on the loopback API site; no answer is a release failure (rolled back)" }
@@ -538,8 +568,8 @@ function Get-DrishtiReleaseVerdict {
     } while (-not $okData -and (Get-Date) -lt $dataDeadline)
     if (-not $okData) { $dataUnhealthy += "$($c.Name) does not answer $($c.Url) (its program files, settings file or log in $(Join-Path $config.LogDir $c.Name))" }
   }
-  $notRunning = @($appServices | Where-Object { $s = Get-Service -Name $_ -ErrorAction SilentlyContinue; -not $s -or $s.Status -ne 'Running' })
-  $gatewayChecked = $appServices -contains 'DrishtiGateway'
+  $notRunning = @((Get-DrishtiStartableServices $appServices) | Where-Object { $s = Get-Service -Name $_ -ErrorAction SilentlyContinue; -not $s -or $s.Status -ne 'Running' })
+  $gatewayChecked = (Get-DrishtiStartableServices $appServices) -contains 'DrishtiGateway'
   $gatewayAnswered = $false
   if ($gatewayChecked) { try { Invoke-RestMethod -Uri $gatewayUrl -TimeoutSec 5 -UseBasicParsing | Out-Null; $gatewayAnswered = $true } catch { $gatewayAnswered = $false } }
   # Re-review 3 m-b: the level is read up to three times; a database that still does not answer is a problem of the server.
@@ -569,7 +599,7 @@ try {
   $switched = $true
   if ($SimulateFailure -eq 'Start' -or $SimulateFailure -eq 'Restore' -or $SimulateFailure -eq 'Binaries') { throw 'simulated failure: a service did not start' }
   Restore-DrishtiServiceStarts 'the release and the database match: the new release is switched in on the migrated database'
-  Invoke-DrishtiServices -Action Start -Names $appServices
+  Invoke-DrishtiServices -Action Start -Names (Get-DrishtiStartableServices $appServices)
   if ($SimulateFailure -eq 'Health') { throw 'simulated failure: the new release does not answer' }
   # Final review C-I5: only a failure that shows the NEW RELEASE is broken rolls back (and may restore the database). A degraded Health
   # page for a reason of the server (disk, a worker stopped on purpose or in standby, the Vault canary, the clocks, a missed backup) is
@@ -653,7 +683,7 @@ try {
   if ($rollbackProblems.Count -eq 0) {
     try {
       Restore-DrishtiServiceStarts 'the roll back is complete: the previous release, its program files and the database match again'
-      Invoke-DrishtiServices -Action Start -Names $restartServices
+      Invoke-DrishtiServices -Action Start -Names (Get-DrishtiStartableServices $restartServices)
       $oldId = if ($dry) { '<the previous build>' } else { (Get-Content -LiteralPath (Join-Path $previous 'release.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).buildId }
       if (Wait-DrishtiHealthy -Config $config -BuildId $oldId -TimeoutSec $timeout -DryRun:$dry) { Write-DrishtiStep -Kind ok -Message "rolled back to $oldId" }
       else { Write-DrishtiStep -Kind fail -Message "the old release $oldId started but is not healthy: see the Health page and docs/drishti/runbooks/incidents.md" }

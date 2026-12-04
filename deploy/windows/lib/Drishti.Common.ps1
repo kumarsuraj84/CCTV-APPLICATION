@@ -629,7 +629,9 @@ function Invoke-DrishtiAuthMigrate {
     $su = New-DrishtiSuperuserConfig -Config $Config -User ([string]$db.RestoreUser) -PasswordEnv ([string]$db.RestorePasswordEnv) -Probe
   }
   $needCa = ''
-  if (Test-DrishtiDataServiceTlsNeeded -Config $Config) {
+  $authUri = ''
+  try { $authEnv = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($envFile)); if ($authEnv.Contains('GOTRUE_DB_DATABASE_URL')) { $authUri = [string]$authEnv['GOTRUE_DB_DATABASE_URL'] } } catch { $authUri = '' }
+  if ((Test-DrishtiDataServiceTlsNeeded -Config $Config) -or (Test-DrishtiDbUriRemote -Uri $authUri)) {
     $needCa = if ($db.ContainsKey('CaFile') -and $db.CaFile) { [string]$db.CaFile } else { throw "Database.CaFile is not set: the migrator's connection to $($db.Host) must check the server's certificate (verify-full). Nothing was run." }
   }
   $settings = Get-DrishtiAuthMigrateSettings -AuthEnvText ([IO.File]::ReadAllText($envFile)) -User $migrator -Password $pw -RequireCaFile $needCa
@@ -782,13 +784,60 @@ function Get-DrishtiServiceStartType {
 }
 
 <#
-  RR2-N1: the start type update.ps1 puts back. A service found disabled already (an earlier update that could not roll back) has no
-  start type of its own to go back to: drishti-services.ps1 -Action Install gives every Drishti service delayed-auto, so that one.
+  DW-2 fix round 3 (re-review 3, RR3-N1): update.ps1 writes each service's start type, as it was before the update changed anything, to
+  this file (in a folder locked as it is made) before its first sc.exe config, and puts back exactly those types from it; a service that
+  was disabled before stays disabled (never a default such as delayed-auto). The file is removed only when every start type is back. A
+  file still there means an update or roll back that did not finish: update.ps1 refuses to start and -Action Audit reports it
+  (update-rollback.md section 3, "An interrupted update").
 #>
-function Get-DrishtiStartTypeToRestore {
-  param([AllowNull()][string]$Recorded)
-  if (-not $Recorded -or $Recorded -eq 'disabled') { return 'delayed-auto' }
-  return $Recorded
+$script:DrishtiStartTypeWords = @('auto', 'delayed-auto', 'demand', 'disabled', 'boot', 'system')
+function Get-DrishtiStartTypeFile {
+  param([Parameter(Mandatory)]$Config)
+  return (Join-Path (Join-Path $Config.InstallRoot 'update-state') 'service-start-types.json')
+}
+function Write-DrishtiStartTypeFile {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][System.Collections.IDictionary]$Types)
+  $services = [ordered]@{}
+  foreach ($n in @($Types.Keys)) {
+    $t = [string]$Types[$n]
+    if ([string]$n -notmatch '^Drishti[A-Za-z0-9]+$') { throw "Not a Drishti service name: '$n'." }
+    if ($script:DrishtiStartTypeWords -notcontains $t) { throw "Not a start type for ${n}: '$t'." }
+    $services[[string]$n] = $t
+  }
+  $json = ConvertTo-Json -InputObject ([ordered]@{ version = 1; written = (Get-Date).ToString('o'); services = $services }) -Depth 3
+  $tmp = "$Path.tmp-$PID"
+  [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
+  Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+function Read-DrishtiStartTypeFile {
+  param([Parameter(Mandatory)][string]$Path)
+  $o = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+  $out = [ordered]@{}
+  if (-not $o -or -not $o.PSObject.Properties['services']) { throw "$Path is not a start type record of update.ps1." }
+  foreach ($p in @($o.services.PSObject.Properties)) {
+    if ($p.Name -notmatch '^Drishti[A-Za-z0-9]+$' -or $script:DrishtiStartTypeWords -notcontains [string]$p.Value) { throw "$Path holds an entry that is not a Drishti service and a start type: '$($p.Name)'." }
+    $out[$p.Name] = [string]$p.Value
+  }
+  return $out
+}
+<#
+  RR3-N1, -Action Audit: a Drishti service set to start= disabled, and a start type record left by an update that did not finish.
+  $Types: service name -> its start type now (sc.exe's word; $null when not installed). A worker disabled on purpose (WorkerExpected =
+  $false) is a warning, not a problem. Returns @{ Problems; Warnings }. Read only.
+#>
+function Get-DrishtiStartTypeProblems {
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Types, [Parameter(Mandatory)][string]$StartTypeFile, [bool]$WorkerExpected = $true)
+  $problems = @()
+  $warnings = @()
+  if (Test-Path -LiteralPath $StartTypeFile) {
+    $problems += "$StartTypeFile is still there: an update or roll back did not finish (it records the start types the services had before it; they may still be set to disabled). Follow update-rollback.md section 3, 'An interrupted update': put those start types back once the release and the database match, then remove the file"
+  }
+  foreach ($n in @($Types.Keys)) {
+    if ([string]$Types[$n] -ne 'disabled') { continue }
+    if ($n -eq 'DrishtiWorker' -and -not $WorkerExpected) { $warnings += "$n is set to start= disabled (WorkerExpected = `$false: kept stopped on purpose)"; continue }
+    $problems += "$n is set to start= disabled, so it never starts: on purpose, or left by an update that did not finish (update-rollback.md section 3)? If it should run: sc.exe config $n start= delayed-auto as an administrator"
+  }
+  return @{ Problems = $problems; Warnings = $warnings }
 }
 
 <#
@@ -820,6 +869,39 @@ function Get-DrishtiDbUriTlsProblem {
   return $null
 }
 
+<#
+  DW-2 fix round 3 (re-review 3 nit): the hosts a postgres:// address connects to (the hosts of its authority, several separated by
+  commas, and any host= / hostaddr= parameter, which libpq lets override them). Never returns the login or the password.
+#>
+function Get-DrishtiDbUriHosts {
+  param([AllowEmptyString()][string]$Uri)
+  if (-not $Uri -or $Uri -notmatch '^postgres(?:ql)?://([^/?#]*)[^?#]*(?:\?([^#]*))?') { return @() }
+  $authority = [string]$Matches[1]
+  $query = if ($Matches.ContainsKey(2)) { [string]$Matches[2] } else { '' }
+  $hostPart = if ($authority.Contains('@')) { $authority.Substring($authority.LastIndexOf('@') + 1) } else { $authority }
+  $names = @()
+  foreach ($h in @($hostPart -split ',')) {
+    $hn = if ($h.StartsWith('[')) { $h.Substring(0, [Math]::Max($h.IndexOf(']') + 1, 1)) } else { ($h -split ':')[0] }
+    $hn = [uri]::UnescapeDataString($hn)
+    if ($hn) { $names += $hn }
+  }
+  foreach ($kv in @($query -split '&' | Where-Object { $_ })) {
+    if ($kv -notmatch '^([^=]+)=(.*)$') { continue }
+    if (@('host', 'hostaddr') -notcontains [uri]::UnescapeDataString($Matches[1]).ToLowerInvariant()) { continue }
+    foreach ($h in @([uri]::UnescapeDataString($Matches[2]) -split ',')) { if ($h) { $names += $h } }
+  }
+  return $names
+}
+<# The address reaches a host that is not this machine's loopback address (a Unix socket path, starting with /, is local). #>
+function Test-DrishtiDbUriRemote {
+  param([AllowEmptyString()][string]$Uri)
+  foreach ($h in @(Get-DrishtiDbUriHosts -Uri $Uri)) {
+    if ($h.StartsWith('/')) { continue }
+    if (-not (Test-DrishtiLoopbackHost -Name $h)) { return $true }
+  }
+  return $false
+}
+
 <# RR2-N2: the data services' addresses must be checked when the database server is not this machine's loopback address (Direct mode). #>
 function Test-DrishtiDataServiceTlsNeeded {
   param([Parameter(Mandatory)]$Config)
@@ -835,11 +917,13 @@ function Test-DrishtiDataServiceTlsNeeded {
 #>
 function Get-DrishtiDataServiceTlsProblems {
   param([Parameter(Mandatory)]$Config)
-  if (-not (Test-DrishtiDataServiceTlsNeeded -Config $Config)) { return @() }
+  # Fix round 3 (re-review 3 nit): also when Database.Host is loopback, an address in postgrest.env or auth.env that points at another
+  # host is checked (it is what the data service really connects to).
+  $dbRemote = Test-DrishtiDataServiceTlsNeeded -Config $Config
   $db = $Config.Database
   $ca = if ($db.ContainsKey('CaFile') -and $db.CaFile) { [string]$db.CaFile } else { '' }
   $fix = "node scripts\gen-secrets.mjs --set-db-ca-file <Database.CaFile> --config-dir $($Config.ConfigDir) (install-citykart.md section 5a)"
-  if (-not $ca) { return @("Database.CaFile is not set: the data services' connections to the database server $($db.Host) cannot be checked for TLS (verify-full); set it, then $fix") }
+  if ($dbRemote -and -not $ca) { return @("Database.CaFile is not set: the data services' connections to the database server $($db.Host) cannot be checked for TLS (verify-full); set it, then $fix") }
   $out = @()
   foreach ($f in @(@{ File = 'postgrest.env'; Key = 'PGRST_DB_URI' }, @{ File = 'auth.env'; Key = 'GOTRUE_DB_DATABASE_URL' })) {
     $path = Join-Path $Config.ConfigDir $f.File
@@ -847,8 +931,12 @@ function Get-DrishtiDataServiceTlsProblems {
     try { $s = ConvertFrom-DrishtiEnvText -Text ([IO.File]::ReadAllText($path)) }
     catch { $out += "$path could not be read to check its database address for TLS (run elevated)"; continue }
     $uri = if ($s.Contains($f.Key)) { [string]$s[$f.Key] } else { '' }
+    $uriRemote = Test-DrishtiDbUriRemote -Uri $uri
+    if (-not $dbRemote -and -not $uriRemote) { continue }
+    $to = if ($uriRemote) { (@(Get-DrishtiDbUriHosts -Uri $uri) -join ',') } else { [string]$db.Host }
+    if (-not $ca) { $out += "Database.CaFile is not set, but $($f.File) $($f.Key) points at $to, not this machine's loopback address: its connection cannot be checked for TLS (verify-full); set Database.CaFile, then $fix"; continue }
     $why = Get-DrishtiDbUriTlsProblem -Name "$($f.File) $($f.Key)" -Uri $uri -CaFile $ca
-    if ($why) { $out += "${why}: the connection of $($f.File -replace '\.env$', '') to $($db.Host) would not check the server's certificate; run $fix" }
+    if ($why) { $out += "${why}: the connection of $($f.File -replace '\.env$', '') to $to would not check the server's certificate; run $fix" }
   }
   return $out
 }
