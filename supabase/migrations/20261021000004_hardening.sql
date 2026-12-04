@@ -4,12 +4,14 @@ BEGIN;
 
 -- New tables, sequences and functions created by this role in `public` no longer start open to anon and authenticated.
 -- Every migration must grant explicitly (SELECT to authenticated where people may read, everything to service_role).
--- DW-1 (P2): the database owner, the role that applies these migrations ("postgres" on Supabase; the application's owner login on a
--- plain PostgreSQL server, where "postgres" is the superuser). Used instead of the name 'postgres' in default privileges and role checks.
--- Trigger functions that run as the caller compare with the same expression inline (no grant needed).
+-- DW-1 (P2): the application's owner, the role that applies these migrations and owns their objects ("postgres" on Supabase; the
+-- application's owner login on a plain PostgreSQL server, where "postgres" is the superuser): the owner of public.organizations
+-- (migration 0001). Not the database's owner (datdba): a restore into a database a superuser created keeps the objects' owners but not
+-- the database's (DW-1 fix round 1, R1). Only that owner or a superuser can change it. NULL before 0001 (every check then refuses).
+-- Used instead of the name 'postgres' in default privileges and role checks; caller-rights triggers use the same expression inline.
 CREATE OR REPLACE FUNCTION public.db_owner_role() RETURNS text
 LANGUAGE sql STABLE SET search_path = '' AS $$
-  SELECT pg_catalog.pg_get_userbyid(d.datdba)::text FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()
+  SELECT pg_catalog.pg_get_userbyid(c.relowner)::text FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('public.organizations')
 $$;
 REVOKE ALL ON FUNCTION public.db_owner_role() FROM PUBLIC, anon, authenticated;
 
@@ -17,6 +19,10 @@ DO $$
 DECLARE
   o text := public.db_owner_role();
 BEGIN
+  -- Fail closed: the default privileges below are set for the role that creates the objects, which must be that owner.
+  IF o IS DISTINCT FROM current_user::text THEN
+    RAISE EXCEPTION 'migrations are applied by the owner of public.organizations (%), not %', coalesce(o, 'none'), current_user;
+  END IF;
   EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated', o);
   EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated', o);
   EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated', o);
