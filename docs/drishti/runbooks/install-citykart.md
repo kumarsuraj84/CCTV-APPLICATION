@@ -64,20 +64,43 @@ same PostgreSQL 17.10 `bin` also gives `psql.exe` and `pg_dump.exe` / `pg_restor
 
 ## 3. Database server (the DBA, 10.0.0.205)
 
-Follow `deploy/windows/postgres/README.md` ("Install order"); in short:
+Follow `deploy/windows/postgres/README.md` ("Install order"); in short. Every superuser step (D1, D5, D6, and later `vault.sql`
+and `vault.rotate_key`) runs in a session with `$env:PGOPTIONS = '-c event_triggers=off'` on PostgreSQL 17+ (security review 1,
+SEC-4: an event trigger, also a login trigger, made by the database owner would otherwise run with the superuser's rights), removed
+afterwards (`Remove-Item Env:PGOPTIONS`); never in the owner's session (D2, D3, D4). The scripts set it themselves for the superuser
+login only.
+
+- **D0 TLS** (DW-2 security round): the server listens with `ssl = on`, a server certificate whose name includes `10.0.0.205` (the
+  name the app server connects to), signed by a CA the DBA keeps; `pg_hba.conf` has `hostssl` (not `host`) lines for the app
+  server's address and the Drishti logins, the migration login of Supabase Auth included (security fix round 3):
+  `hostssl ckdrishti ckdrishti_owner,authenticator,drishti_auth,drishti_auth_migrator,ckdrishti_backup 10.0.1.98/32 scram-sha-256`
+  (`deployment-citykart.md` section 6), and no `host` line for them. The DBA gives the CA's certificate (PEM, public) to the app server administrator, who
+  puts it at `Database.CaFile` (`config\db-ca.crt`). Check from the app server: `$env:PGSSLMODE='verify-full';
+  $env:PGSSLROOTCERT='<CaFile>'; psql -h 10.0.0.205 -U ckdrishti_owner -d ckdrishti -c "select ssl from pg_stat_ssl where pid =
+  pg_backend_pid()"` prints `t`.
 
 - **D1** (superuser) the key file, then `bootstrap.sql` (owner login `ckdrishti_owner`, database `ckdrishti`, Vault key holder,
-  extensions, Vault replacement); `\password ckdrishti_owner`.
-- **D2** (owner) `bootstrap-owner.sql`. The passwords of `authenticator` and `drishti_auth` are set in step D3, after the app server
-  has generated them.
-- **D3** (owner, after step A5) `\password authenticator` and `\password drishti_auth`, typing the values the app server
-  administrator reads from `postgrest.env` (`PGRST_DB_URI`) and `auth.env` (`GOTRUE_DB_DATABASE_URL`) on the app server's screen
+  extensions, Vault replacement, Supabase Auth's owner role `drishti_auth_owner`, its migration login `drishti_auth_migrator` and
+  its runtime login `drishti_auth`, made by the superuser so the application owner never administers them; security re-review 3);
+  `\password ckdrishti_owner`, then `\password drishti_auth_migrator` (the DBA's password, typed for each `auth migrate`, never in
+  `auth.env`; the login stays NOLOGIN except while a migrate runs: `AuthMigrate` switches it on and off again). The superuser also
+  sets `\password drishti_auth` (Supabase Auth's runtime login), typing the value of `auth.env` (`GOTRUE_DB_DATABASE_URL`) once the
+  app server has generated it in step A5 (same screen-sharing rule as D3).
+  **The role `postgres`**: either the DBA's own superuser (the usual Windows case) or the NOLOGIN role without attributes that
+  `bootstrap.sql` makes when none exists (Supabase Auth's migrations grant to a role of that name). Never a non-superuser that can
+  log in: check 76 fails on one.
+- **D2** (owner) `bootstrap-owner.sql`. The password of `authenticator` is set in step D3, after the app server has generated it
+  (`drishti_auth`'s is the superuser's, D1).
+- **D3** (owner, after step A5) `\password authenticator`, typing the value the app server
+  administrator reads from `postgrest.env` (`PGRST_DB_URI`) on the app server's screen (and, as the superuser, `\password drishti_auth` from `auth.env`'s `GOTRUE_DB_DATABASE_URL`, D1)
   (shared screen or both people at the console; never sent).
 - **D4** (owner, after step A6) the runner: `node scripts\db-migrate.mjs --psql <PgBin>\psql.exe --dry-run`, then without
   `--dry-run` (from the release folder on the app server, as in README step 5). It must end at the release's level.
-- **D5** (superuser, after D4) `backup-login.sql` with `-v backup=ckdrishti_backup`, then `\password ckdrishti_backup` (the backup
-  login: reads everything with row-level security bypassed, records its run in `housekeeping_runs`, cannot decrypt an NVR password).
-- **D6** (superuser) `check.sql -v owner=ckdrishti_owner` must end `RESULT: every check passed` (a warning for
+- **D5** (superuser, after D4: it refuses below migration level 20261021000071) `backup-login.sql` with `-v owner=ckdrishti_owner
+  -v backup=ckdrishti_backup`, then `\password ckdrishti_backup` (the backup login: reads everything with row-level security
+  bypassed, writes nothing, cannot decrypt an NVR password; each good backup is recorded for the Health page through the API as
+  `service_role`, function `backup_run_record`, audited as `backup_recorded`).
+- **D6** (superuser) `check.sql -v owner=ckdrishti_owner -v backup=ckdrishti_backup` must end `RESULT: every check passed` (a warning for
   `log_min_error_statement` is expected unless the DBA lowers it).
 
 **Check:** `check.sql` passes. **Roll back:** before the app server has used the database: `DROP DATABASE ckdrishti` and the roles
@@ -102,8 +125,11 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
 - **A5 The env files.** `$env:DRISHTI_JWT_SECRET` is NOT used here: the JWT secret is generated.
   ```
   node scripts\gen-secrets.mjs --production --data-services --out-dir D:\Citykart_Applications\Citykart_Drishti_App\config `
-    --db-host 10.0.0.205 --db-port <port> --db-name ckdrishti --public-url https://<host>
+    --db-host 10.0.0.205 --db-port <port> --db-name ckdrishti `
+    --db-ca-file D:\Citykart_Applications\Citykart_Drishti_App\config\db-ca.crt --public-url https://<host>
   ```
+  `--db-ca-file` (the CA file of step D0) is required for a database server that is not this machine: both database addresses get
+  `sslmode=verify-full&sslrootcert=<it>`, so PostgREST and Auth use TLS and check the server's certificate and name.
   It writes `web.env`, `worker.env`, `gateway.env`, `go2rtc.env`, `postgrest.env`, `auth.env` (locked before a secret goes in; it
   prints names only): the JWT secret, the anon and service_role keys, the per-service keys, the API address `http://127.0.0.1:3220`,
   and new passwords for `authenticator` and `drishti_auth`. Now the DBA does D3. Check: six files, `drishti-services.ps1 -Action Audit`
@@ -115,10 +141,16 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   (folders made and locked, then the pinned program files copied from `approved\` into the locked program folders and every pin
   checked, the scripts copied to `<InstallRoot>\scripts`, the host compiled, six services created, stopped; the service host checks
   the pins again before every start of PostgREST and Auth, and `-Action Start` and `-Action Audit` check them too). Then the
-  sign-in service's tables: `<InstallRoot>\scripts\drishti-services.ps1 -Action AuthMigrate` with `$env:DRISHTI_OWNER_PASSWORD` (the
-  name in `Database.MigratePasswordEnv`) set in this session only: `auth.exe migrate` as `drishti_auth` (its settings from
-  `auth.env` in its own environment; the migrations are built into the program), then the owner's grants on them
-  (`bootstrap-owner-after-auth.sql`). Then the DBA does D4, D5 and D6. Check: `-Action Audit` says `access rules: ok`.
+  sign-in service's tables (security fix rounds 3 and 4): `<InstallRoot>\scripts\drishti-services.ps1 -Action AuthMigrate` with,
+  set in this session only, `$env:DRISHTI_AUTH_MIGRATOR_PASSWORD` (the DBA types the password of `drishti_auth_migrator`) and
+  `$env:DRISHTI_DBA_PASSWORD` (the superuser, `Database.RestorePasswordEnv`): as the superuser with event triggers off
+  `ALTER ROLE drishti_auth_migrator LOGIN`, then `auth.exe migrate` as `drishti_auth_migrator`, then `ALTER ROLE drishti_auth_migrator
+  NOLOGIN` (always, also when the migrate fails), then (only after a good migrate) `auth-ownership.sql`. The migrate gets (the
+  other settings from `auth.env` in its own environment; `auth.env` itself holds only the runtime login `drishti_auth` and never
+  turns on Auth's index worker); `auth-ownership.sql` runs as the superuser with event triggers off (Auth's objects to
+  `drishti_auth_owner`, DML-only rights for `drishti_auth`). `bootstrap-owner-after-auth.sql` is no longer run (it only refuses).
+  Remove both variables afterwards. `update.ps1` does the same when `auth.exe` changes (it refuses before anything changes unless
+  both are set). Then the DBA does D4, D5 and D6. Check: `-Action Audit` says `access rules: ok`.
 - **A7 Caddy.** Copy `deploy\windows\caddy\drishti.caddy` to `D:\Citykart_Applications\Citykart_Drishti_Caddy\` (with `certs\` and
   `logs\`, rights as in the file's header), replace `drishti.citykart.example` and the certificate paths, add the one `import` line
   at the end of the existing Caddyfile, `caddy validate`, then the reload their service uses. Check: `https://<host>/` answers (502
@@ -129,8 +161,9 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   restore login's password set in this session for the WHOLE update (fix round 1, review DW2-R4: the preflight refuses unless a roll
   back could restore the database, so it connects as `postgres` once, read only):
   `$env:DRISHTI_DBA_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'postgres password')).Password` and
-  `$env:DRISHTI_OWNER_PASSWORD` the same way; when update.ps1 has ended,
-  `Remove-Item Env:DRISHTI_DBA_PASSWORD, Env:DRISHTI_OWNER_PASSWORD` and close the window
+  `$env:DRISHTI_OWNER_PASSWORD` the same way (and, when the release changes `auth.exe`, `$env:DRISHTI_AUTH_MIGRATOR_PASSWORD`: the
+  update refuses before anything changes without it); when update.ps1 has ended,
+  `Remove-Item Env:DRISHTI_DBA_PASSWORD, Env:DRISHTI_OWNER_PASSWORD, Env:DRISHTI_AUTH_MIGRATOR_PASSWORD -ErrorAction SilentlyContinue` and close the window
   (`windows-services.md` step 8; in Runner mode it finds nothing to apply after D4 and marks the database as a production one with the
   owner's login). Pilot without monitoring: `WorkerExpected = $false` (section 7, the pilot decision). Check: `-Action Status`, then
   the Health page after A9.
@@ -165,7 +198,8 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
 - **Yearly: the API keys.** The anon and service_role keys live one year (a leaked service_role key stops working by itself). The
   Health page warns 60 days before (check "API keys") and fails once they expired. Renew both:
   `node scripts\gen-secrets.mjs --rotate-service-keys --config-dir <config> --dry-run`, then without `--dry-run` (names and dates
-  printed only; web.env rewritten in place), then `update.ps1` with the running release (the anon key is built into the pages; it
+  printed only; the new web.env, with web.env's own access rules, replaces the old one by an atomic rename; a key line
+  that is missing or doubled is refused and nothing changes), then `update.ps1` with the running release (the anon key is built into the pages; it
   restarts the services). `secret-rotation.md`, "API keys of a self-run data API".
 
 ## 5. Restore (Direct mode, a superuser for that run only)
@@ -184,10 +218,46 @@ the run lasts (fix round 1, review DW2-R9). A NAS copy (`db.dump.enc`) is decryp
 `-DbUser` / `-DbPasswordEnv`; it creates the database owned by `ckdrishti_owner`, sets its rights (PUBLIC may not connect;
 CONNECT for `authenticator`, `drishti_auth` and the backup login), restores, proves counts, migration level, owner and Vault
 (every secret decrypts, the canary), then the release's runner (its plan; `-ApplyMigrations` applies) and `check.sql` on the restored
-copy: a failing check fails the restore. On the live path (fix round 1, review DW2-R2) the runner and `check.sql` run on the
+copy: a failing check fails the restore. On the restored copy, in this order (DW-2 security round, all as the superuser with
+event triggers off): `vault.sql` (the Vault at version 5; its key path from `Database.VaultKeyPath`, else the live database's
+`vault._key()`), `auth-ownership.sql -v owner=...` (security fix round 3: Supabase Auth's objects to `drishti_auth_owner`),
+`backup-login.sql` (at migration level 20261021000071 or later), then `check.sql -v owner=... -v backup=...`. A NAS
+copy of format `DRBKENC2` carries its database, date, migration level and folder name inside the authenticated part: the restore
+shows and uses those, refuses a `manifest.json` that differs, and names a renamed folder by its true name and date. On the live path (fix round 1, review DW2-R2) the runner and `check.sql` run on the
 restored copy BEFORE the swap, with the live database's owner, rights and settings copied onto it; the swap happens only when both
 pass, so a failing check leaves the live database exactly as it was. The real restore of the live database: `backup-restore.md` section 5b (`-AllowLiveDatabase`, all
 services stopped).
+
+## 5a. Existing installs: the DBA's steps once (DW-2 security round)
+
+An installation made before security review 1 needs these once, by the DBA as a superuser in a session with
+`$env:PGOPTIONS = '-c event_triggers=off'` (removed afterwards), BEFORE the next `update.ps1` (its preflight refuses while the Vault is
+below version 5 and points here):
+
+0. Security fix rounds 3 and 4 (R2-N1, R3-N1), the conversion of an earlier install, in this order:
+   - Look at the members of `drishti_auth` first (check.sql 73). In the earlier layout the owner made `drishti_auth` and administers
+     it; `bootstrap.sql` refuses that and prints the step: `REVOKE drishti_auth FROM ckdrishti_owner CASCADE;` (removes the owner's
+     ADMIN and every grant of `drishti_auth` it made).
+   - `bootstrap.sql` again as in D1 (it makes `drishti_auth_owner`, `drishti_auth_migrator` (NOLOGIN) and the role `postgres` when
+     absent, and puts `drishti_auth` under the superuser's guard; it leaves what exists).
+   - `\password drishti_auth` with a NEW password (the owner knew the old one), and the same new value written into `auth.env`
+     (`GOTRUE_DB_DATABASE_URL`, between `drishti_auth:` and `@`, URI-escaped) on the app server, which stays locked as before. Then
+     `\password drishti_auth_migrator` and the migrator's `hostssl` line (D0).
+   - `psql ... -d ckdrishti -v owner=ckdrishti_owner -f deploy\windows\postgres\auth-ownership.sql`: Supabase Auth's objects, made by
+     `drishti_auth` in the earlier install, move to `drishti_auth_owner` (check 72). Then restart `DrishtiAuth` (the new password).
+1. `psql -v ON_ERROR_STOP=1 -h 10.0.0.205 -U postgres -d ckdrishti -v owner=ckdrishti_owner -v key_path=<the key file's path, as in
+   D1> -f deploy\windows\postgres\vault.sql` (`deploy/windows/postgres/README.md`): the Vault to version 5. Check:
+   `select obj_description('vault'::regnamespace)` ends `version 5`.
+2. The update (`update.ps1`) applies the migrations to the release's level; at level 20261021000071 or later it runs
+   `backup-login.sql` with `-v owner= -v backup=` itself, as the restore login with event triggers off (a failure there is a warning,
+   never a roll back). Without update.ps1: `psql ... -v owner=ckdrishti_owner -v backup=ckdrishti_backup -f
+   deploy\windows\postgres\backup-login.sql`.
+3. `check.sql -v owner=ckdrishti_owner -v backup=ckdrishti_backup` must end `RESULT: every check passed`.
+4. TLS: step D0, then `Database.CaFile` in `drishti.config.psd1`. `gen-secrets --data-services` is not run again (it never
+   overwrites): add `?sslmode=verify-full&sslrootcert=<the CA file's path, URL-encoded>` to `PGRST_DB_URI` in `postgrest.env` and
+   `GOTRUE_DB_DATABASE_URL` in `auth.env` with an editor, then `drishti-services.ps1 -Action RepairAcl` (the data services may read
+   the CA file) and restart them. Check: `select usename, ssl from pg_stat_ssl join pg_stat_activity using (pid)` on the server shows
+   `t` for `authenticator`, `drishti_auth` and the backup login.
 
 ## 6. Roll back
 
@@ -218,7 +288,7 @@ services stopped).
 
 Rehearsed on a throwaway PostgreSQL 17.10 cluster (127.0.0.1:55450) with the pinned programs (the proof's PostgREST 16.4 with its six
 DLLs and the proof's `auth.exe`, both copied by the binary plan from an "approved" folder and checked by SHA-256): D1, D2, D3, A5
-(`gen-secrets --data-services`), `AuthMigrate` (75 Auth migrations, then the owner's grants), D4 (67 migrations), D5, D6 (every check
+(`gen-secrets --data-services`), `AuthMigrate` (75 Auth migrations, then the owner's grants; since security fix round 3 as `drishti_auth_migrator`, then `auth-ownership.sql`), D4 (67 migrations), D5, D6 (every check
 passed); PostgREST and Auth started with the generated env files and no PostgreSQL folder on PATH; A9 (`create-first-admin`, refused
 the second time); in headless Edge on a rehearsal copy of the web app: the one-time password, the own password, the two-step set-up,
 sign-in again with the code, six admin screens, a region, cluster, location and an NVR (a fake NVR on loopback) saved with its login,

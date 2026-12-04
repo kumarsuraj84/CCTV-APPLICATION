@@ -44,6 +44,30 @@ taken back. The production web app also refuses to start, and the Health page sh
 The Supabase CLI reads the password from `PGPASSWORD` with a password-free `--db-url` (verified with the pinned CLI 2.121.0 against
 the local stack, read only: `migration list` with the right `PGPASSWORD` connects, with a wrong one it fails with "password
 authentication failed"; the CLI's own `SUPABASE_DB_PASSWORD` would also work).
+**DW-2 security round and re-review 1 (plain PostgreSQL, MigrationMode Runner):**
+
+- Preflight: the update refuses before anything changes while the live database's Vault is below version 5. Existing installs: the
+  DBA runs `vault.sql` once as a superuser with event triggers off (`install-citykart.md` section 5a, "Existing installs: the DBA's
+  steps once"), then the update is run again. The restore login's check (the roll back must be able to restore) also runs with
+  `PGOPTIONS='-c event_triggers=off'`.
+- Every client connection uses TLS with `sslmode=verify-full` and `Database.CaFile` when the server is not this machine (the runner
+  too); a superuser call adds the event-trigger option, the owner's and the backup login's never.
+- Security fix rounds 3 and 4 (R2-N1, R3-N1): when the release changes `auth.exe`, the restore login (event triggers off) runs
+  `ALTER ROLE drishti_auth_migrator LOGIN`, Auth's migrations run as `drishti_auth_migrator` (password in
+  `$env:DRISHTI_AUTH_MIGRATOR_PASSWORD`, typed by the DBA, never in `auth.env`), `ALTER ROLE drishti_auth_migrator NOLOGIN` follows
+  always (also after a failed migrate), then `auth-ownership.sql` as the restore login with event triggers off; the update refuses before anything changes when either is missing. `bootstrap-owner-after-auth.sql` is no
+  longer run. Existing installs first do `install-citykart.md` section 5a step 0.
+- After the migrations, at level 20261021000071 or later, `backup-login.sql -v owner= -v backup=` runs as the restore login; a
+  failure is a warning (the DBA runs it), never a roll back.
+- Re-review RR1-N1, one source of truth for the data services' pins: `DataServices.Files` of the configuration is the approval; at run
+  time the service host reads the pins from `<InstallRoot>\services\<name>.conf`. When PostgREST, Auth or one of their files changes
+  (or the `.conf` does not match the configuration), the update rewrites that `.conf` from the configuration in the same stopped
+  window as the program files, after keeping the old one with them (`program-backup\<build id>\services\<name>.conf`, kind
+  `settings` in `replaced.json`). The roll back puts back the program files and the `.conf` together. A service whose files do not
+  match its pins never shows Running: the host stops it (exit code 13 to the service manager) and it is not retried.
+- Before declaring success the update waits (within `HealthTimeoutSec`) for each data service it restarted to answer on the loopback
+  API site: Auth `/auth/v1/health` and PostgREST `/rest/v1/` with 200; otherwise it rolls back.
+
 The services are stopped and started by calling `drishti-services.ps1` inside the same PowerShell (review C-1), and for `DbUrl`
 migrations the password goes to the Supabase CLI as `PGPASSWORD` of that one child process, never on its command line (review I-2).
 
@@ -69,7 +93,8 @@ others, and then nothing is started):
    - first a backup of the database as it is now (`before-restore-…`, so nothing written since step 3 is thrown away for good);
    - the backup is restored into a NEW database (`<name>_restored_<time>`), with every `pg_restore` error stopping it;
    - that copy is proven (row counts against the manifest, migration level, Vault canary, root key hash);
-   - on a plain PostgreSQL server (MigrationMode Runner) the release's runner and `check.sql` run on that copy too, before the swap;
+   - on a plain PostgreSQL server (MigrationMode Runner) the release's runner, then `vault.sql`, `auth-ownership.sql`, `backup-login.sql` (level
+     20261021000071 or later) and `check.sql` run on that copy too, as the restore login with event triggers off, before the swap;
    - only then the two are swapped by renaming: the live database becomes `<name>_before_restore_<time>` (kept, never dropped) and the
      proven copy takes its name, owner, rights and settings. If anything fails before the swap, the live database is not changed;
 3. points `app\current` back to the previous release, starts every service and checks it the same way.
