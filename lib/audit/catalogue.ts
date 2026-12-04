@@ -151,8 +151,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   A('discover_all_started', 'monitoring', 'Find cameras for all locations started', 'lib/inventory/discover-all.ts'),
   A('discover_all_finished', 'monitoring', 'Find cameras for all locations finished', 'lib/inventory/discover-all.ts'),
   A('discover_all_stopped', 'monitoring', 'Find cameras for all locations stopped', 'lib/inventory/discover-all.ts'),
-  // DW-2 security round: deploy/windows/backup.ps1 recorded a good backup (as service_role, through the API).
-  A('backup_recorded', 'monitoring', 'Database backup recorded', 'supabase/migrations/20261021000072_dw2_backup_run_record.sql'),
+  // DW-2 security round: a good backup recorded by a service_role caller (backup.ps1), through the API. Since 0073 (RR2-N3) the row
+  // says recorded_via service_role and caller_supplied, not where the call came from.
+  A('backup_recorded', 'monitoring', 'Database backup recorded', 'supabase/migrations/20261021000073_dw2_backup_record_via_service_role.sql'),
   // M-1: central monitoring changes (as the person, in the database).
   A('mon_check_saved', 'monitoring', 'Monitoring check saved (enabled, interval, thresholds)', M1),
   A('mon_dependency_set', 'monitoring', 'Device network parent set', M1),
