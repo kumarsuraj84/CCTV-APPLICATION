@@ -8,6 +8,15 @@
 -- Needs PostgreSQL 16 or later (CREATEROLE limited to roles the creator administers) and the contrib extensions pgcrypto, btree_gist.
 -- No password in this file: set it with \password (never on a command line, never in a log).
 \set ON_ERROR_STOP on
+-- Security review 1, SEC-4: an event trigger (a login trigger on PostgreSQL 17+, or a DDL trigger) runs its function with this
+-- superuser's rights. Run every superuser step with event triggers off for the session (README.md):
+--   $env:PGOPTIONS='-c event_triggers=off'     (PostgreSQL 17 or later; the setting does not exist on 16)
+SELECT (pg_catalog.current_setting('server_version_num')::integer >= 170000
+        AND coalesce(pg_catalog.current_setting('event_triggers', true), 'on') <> 'off') AS drishti_evt_on \gset
+\if :drishti_evt_on
+\echo 'Refused: PostgreSQL 17 or later and event triggers are on for this session. Set $env:PGOPTIONS=''-c event_triggers=off'' first (README.md).'
+DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session'; END $$;
+\endif
 \if :{?owner}
 \else
   \set owner ckdrishti_owner
@@ -41,16 +50,26 @@ GRANT pg_read_server_files TO drishti_vault_keyholder WITH INHERIT TRUE;
 
 \connect :db
 \set ON_ERROR_STOP on
+-- The new connection gets PGOPTIONS again; checked once more (an event trigger is per database).
+SELECT (pg_catalog.current_setting('server_version_num')::integer >= 170000
+        AND coalesce(pg_catalog.current_setting('event_triggers', true), 'on') <> 'off') AS drishti_evt_on \gset
+\if :drishti_evt_on
+DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session'; END $$;
+\endif
 REVOKE CONNECT, TEMPORARY ON DATABASE :"db" FROM PUBLIC;
 -- pg_read_file is superuser-only by default; this database's copy is opened to the key holder only.
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text) TO drishti_vault_keyholder;
 
--- A3. Extensions in their own schema, as on Supabase (the migrations call extensions.digest). Both are "trusted" extensions, so the
--- owner could create them itself; they are made here so the Vault functions below find them.
-CREATE SCHEMA IF NOT EXISTS extensions AUTHORIZATION :"owner";
+-- A3. Extensions in their own schema, as on Supabase (the migrations call extensions.digest). Security review 1, SEC-1: the schema and
+-- both extensions belong to THIS SUPERUSER, never to the application owner. The Vault's key-holder functions call pgcrypto there
+-- (extensions.hmac / encrypt_iv / decrypt_iv / gen_random_bytes) with the root key as an argument: whoever could create or replace a
+-- function in this schema (or rename it) would receive the key and run code as the key holder. Nobody but this superuser may create
+-- in it; everyone may use it (USAGE to PUBLIC: pgcrypto's functions are executable by PUBLIC anyway, as on Supabase). vault.sql
+-- (included below, and run alone for upgrades) repeats these steps on an existing install and refuses a schema that holds anything
+-- but the extensions' own functions.
+CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA extensions;
-GRANT USAGE ON SCHEMA extensions TO drishti_vault_keyholder;
 
 -- A4. Search path of the owner in this database (migrations and their SECURITY DEFINER functions set their own where it matters).
 SELECT pg_catalog.format('ALTER ROLE %I IN DATABASE %I SET search_path = "$user", public, extensions', :'owner', :'db') \gexec

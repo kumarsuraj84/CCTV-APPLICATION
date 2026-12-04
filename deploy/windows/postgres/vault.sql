@@ -12,15 +12,49 @@
 -- (encrypt-then-MAC; the id binding stops a ciphertext being moved to another row, like supabase_vault's AEAD additional data).
 -- Separate encryption and MAC keys are derived from the 32-byte root key with HMAC-SHA-256. The MAC is compared without an early exit.
 -- The root key: a FILE outside the data directory (64 hex characters), read by vault._key() with pg_read_file. It is not in a table,
--- not in a setting, not in pg_dump output. Only drishti_vault_keyholder (NOLOGIN, no members) may read it; vault._key() is executable
--- by nobody else, and no function returns the key.
+-- not in a setting, not in pg_dump output. Of the database roles, only drishti_vault_keyholder (NOLOGIN, no members) may read it;
+-- vault._key() is executable by nobody else, and no function returns the key. Superusers and the server's Windows administrators can
+-- still read it, and the application owner decrypts every secret by design: README.md "Who can read NVR passwords".
 -- Key rotation (a superuser, one transaction): SELECT vault.rotate_key('<absolute path of the NEW key file>'); see README.md.
 \set ON_ERROR_STOP on
+SET search_path = pg_catalog, pg_temp;
+-- Security review 1, SEC-4: refused with event triggers on (PostgreSQL 17+; README.md: $env:PGOPTIONS='-c event_triggers=off').
+SELECT (pg_catalog.current_setting('server_version_num')::integer >= 170000
+        AND coalesce(pg_catalog.current_setting('event_triggers', true), 'on') <> 'off') AS drishti_evt_on \gset
+\if :drishti_evt_on
+DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session: set PGOPTIONS=-c event_triggers=off (README.md)'; END $$;
+\endif
+
+-- Security review 1, SEC-1: the schema the key holder's functions call pgcrypto in belongs to this superuser, nobody else may create
+-- in it, and it holds only the extensions' own functions. On an install made before this fix (the schema owned by the application
+-- owner) the ownership is taken back here; a function in it that no extension owns is refused (it may have been planted: look at it
+-- before anything else, and do not run the Vault with it).
+CREATE SCHEMA IF NOT EXISTS extensions;
+ALTER SCHEMA extensions OWNER TO CURRENT_USER;
+REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
+SELECT pg_catalog.format('REVOKE ALL ON SCHEMA extensions FROM %I', :'owner') \gexec
+GRANT USAGE ON SCHEMA extensions TO PUBLIC;
+SELECT coalesce(pg_catalog.string_agg(p.oid::pg_catalog.regprocedure::text, ', '), '') AS drishti_foreign_functions
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'extensions'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e') \gset
+SELECT (SELECT count(*) FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_roles r ON r.oid = e.extowner JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname = 'pgcrypto' AND n.nspname = 'extensions' AND r.rolsuper) = 1 AS drishti_pgcrypto_ok \gset
+\if :drishti_pgcrypto_ok
+\else
+DO $$ BEGIN RAISE EXCEPTION 'vault: pgcrypto must be installed in schema extensions by a superuser (CREATE EXTENSION pgcrypto WITH SCHEMA extensions, as a superuser)'; END $$;
+\endif
+SELECT :'drishti_foreign_functions' <> '' AS drishti_has_foreign \gset
+\if :drishti_has_foreign
+\echo 'Refused: schema extensions holds functions that belong to no extension:' :drishti_foreign_functions
+DO $$ BEGIN RAISE EXCEPTION 'vault: schema extensions holds functions that belong to no extension (see above)'; END $$;
+\endif
 
 CREATE SCHEMA IF NOT EXISTS vault AUTHORIZATION drishti_vault_keyholder;
+ALTER SCHEMA vault OWNER TO drishti_vault_keyholder;
 REVOKE ALL ON SCHEMA vault FROM PUBLIC;
 -- The Health page (migration 20261021000066) reads the version from this comment: keep "version <n>" at its end.
-COMMENT ON SCHEMA vault IS 'CityKart Drishti Vault replacement on pgcrypto, root key in a file (deploy/windows/postgres/vault.sql); version 3';
+COMMENT ON SCHEMA vault IS 'CityKart Drishti Vault replacement on pgcrypto, root key in a file (deploy/windows/postgres/vault.sql); version 4';
 
 SET ROLE drishti_vault_keyholder;
 
@@ -135,6 +169,32 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 $$;
 REVOKE ALL ON FUNCTION vault._encrypt(uuid, text) FROM PUBLIC;
 
+-- Security review 1, SEC-6 (version 4): writes fail closed when the key in use is not the key of the stored data. When the canary
+-- secret (drishti_vault_canary, made by migration 20261021000041) exists, it must decrypt to its value with key k, otherwise this
+-- raises: nothing is written under a wrong key. Answers true when the canary was there and verified, false when there is none yet.
+CREATE OR REPLACE FUNCTION vault._check_key(k bytea) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  c record;
+  v text;
+BEGIN
+  SELECT s.id, s.secret INTO c FROM vault.secrets s WHERE s.name = 'drishti_vault_canary' AND s.secret IS NOT NULL;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  BEGIN
+    v := vault._decrypt_with(k, c.id, c.secret);
+  EXCEPTION WHEN OTHERS THEN
+    v := NULL;
+  END;
+  IF v IS DISTINCT FROM 'drishti-vault-canary-v1' THEN
+    RAISE EXCEPTION 'vault: the key in use does not decrypt the canary secret (wrong key file?): nothing was written' USING ERRCODE = '39000';
+  END IF;
+  RETURN true;
+END
+$$;
+REVOKE ALL ON FUNCTION vault._check_key(bytea) FROM PUBLIC;
+
 -- Decrypts one stored value of one row. Executable by the application owner only (needed: a view's functions are checked against
 -- the querying role). It can only decrypt values made with this key for that row id: a changed or moved value fails its check.
 CREATE OR REPLACE FUNCTION vault._decrypt(p_id uuid, p_secret text) RETURNS text
@@ -155,9 +215,11 @@ RETURNS uuid
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
   v_id uuid := pg_catalog.gen_random_uuid();
+  k bytea := vault._key();
 BEGIN
+  PERFORM vault._check_key(k); -- SEC-6: never write under a key that does not decrypt the canary
   INSERT INTO vault.secrets (id, secret, name, description, key_id)
-  VALUES (v_id, vault._encrypt(v_id, new_secret), new_name, new_description, new_key_id);
+  VALUES (v_id, vault._encrypt_with(k, v_id, new_secret), new_name, new_description, new_key_id);
   RETURN v_id;
 END
 $$;
@@ -165,25 +227,34 @@ REVOKE ALL ON FUNCTION vault.create_secret(text, text, text, uuid) FROM PUBLIC;
 
 -- DW-1: the same value saved again keeps the stored text (the random IV would otherwise change it). supabase_vault encrypts with the
 -- secret's own fixed nonce, so there the same value gives the same text, and public.nvr_login_version() (migration 0048) hashes that
--- text: "a new saved password starts again at once; re-saving the same password does not" holds with this layer too. A stored value
--- that does not decrypt (another key) is replaced. A key rotation re-encrypts every secret, so each NVR's login state starts again
--- once (one probe each; the refusal times are kept).
+-- text: "a new saved password starts again at once; re-saving the same password does not" holds with this layer too. A key rotation
+-- re-encrypts every secret, so each NVR's login state starts again once (one probe each; the refusal times are kept).
+-- SEC-6 (version 4): fails closed. The key in use must decrypt the canary (vault._check_key); a stored value that then still does not
+-- decrypt is damaged under the right key and is replaced. Without a canary (before migration 20261021000041), a stored value that does
+-- not decrypt raises instead: a wrong key cannot be told from a damaged value, so nothing is written.
 CREATE OR REPLACE FUNCTION vault.update_secret(secret_id uuid, new_secret text DEFAULT NULL, new_name text DEFAULT NULL, new_description text DEFAULT NULL, new_key_id uuid DEFAULT NULL)
 RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
   v_same boolean := false;
+  k bytea;
+  v_canary boolean := false;
 BEGIN
   IF new_secret IS NOT NULL THEN
+    k := vault._key();
+    v_canary := vault._check_key(k);
     BEGIN
-      SELECT vault._equal(pg_catalog.convert_to(vault._decrypt(s.id, s.secret), 'UTF8'), pg_catalog.convert_to(new_secret, 'UTF8'))
+      SELECT vault._equal(pg_catalog.convert_to(vault._decrypt_with(k, s.id, s.secret), 'UTF8'), pg_catalog.convert_to(new_secret, 'UTF8'))
         INTO v_same FROM vault.secrets s WHERE s.id = secret_id AND s.secret IS NOT NULL;
     EXCEPTION WHEN OTHERS THEN
-      v_same := false; -- the stored value does not decrypt with the key in use: it is replaced
+      IF NOT v_canary THEN
+        RAISE EXCEPTION 'vault: secret % does not decrypt with the key in use, and there is no canary to tell a wrong key from a damaged value: nothing was written', secret_id USING ERRCODE = '39000';
+      END IF;
+      v_same := false; -- the key is right (the canary decrypts): the stored value is damaged and is replaced
     END;
   END IF;
   UPDATE vault.secrets s
-  SET secret = CASE WHEN new_secret IS NULL OR coalesce(v_same, false) THEN s.secret ELSE vault._encrypt(s.id, new_secret) END,
+  SET secret = CASE WHEN new_secret IS NULL OR coalesce(v_same, false) THEN s.secret ELSE vault._encrypt_with(k, s.id, new_secret) END,
       name = coalesce(new_name, s.name),
       description = coalesce(new_description, s.description),
       updated_at = pg_catalog.now()
@@ -208,6 +279,7 @@ BEGIN
   IF p_new_key_path IS NULL OR p_new_key_path !~ '^([A-Za-z]:)?[/\\]' THEN
     RAISE EXCEPTION 'vault: give the absolute path of the new key file' USING ERRCODE = '22023';
   END IF;
+  PERFORM vault._check_key(k_old); -- SEC-6: the key in use must be the key of the data (every secret is also decrypted below)
   k_new := vault._read_key(p_new_key_path);
   IF vault._equal(k_new, k_old) THEN
     RAISE EXCEPTION 'vault: the new key file holds the key in use now (make a new key)' USING ERRCODE = '22023';

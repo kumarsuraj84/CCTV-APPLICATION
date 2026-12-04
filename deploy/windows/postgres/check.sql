@@ -1,7 +1,8 @@
 -- CityKart Drishti on plain PostgreSQL: the READ-ONLY check the database administrator runs to verify the install (DW-1 part 1).
 -- DRAFT, NOT REVIEWED (with the rest of this folder, until the security review of docs/drishti/winpg-proof.md section 8).
 --
---   psql -h <db host> -p <port> -U <superuser> -d ckdrishti -v owner=ckdrishti_owner -f check.sql
+--   $env:PGOPTIONS='-c event_triggers=off'     (PostgreSQL 17 or later: README.md)
+--   psql -h <db host> -p <port> -U <superuser> -d ckdrishti -v owner=ckdrishti_owner [-v backup=ckdrishti_backup] -f check.sql
 --
 -- Run it as a superuser, connected to the application database, after step 5 of README.md (or after any change to the server). It
 -- changes nothing (one transaction, rolled back; its only objects are temporary views, one temporary table of counts and two temporary functions) and prints no secret: one line per check (ok / FAIL / warn) and a total;
@@ -11,6 +12,10 @@
 \if :{?owner}
 \else
   \set owner ckdrishti_owner
+\endif
+\if :{?backup}
+\else
+  \set backup ckdrishti_backup
 \endif
 \pset footer off
 BEGIN;
@@ -25,18 +30,29 @@ BEGIN;
 -- attributes are checked; when they are not as installed, the check is a FAIL line and nothing is called.
 SET LOCAL search_path = pg_catalog, pg_temp;
 
--- Fix round 3: an event trigger fires on this script's DDL (CREATE TEMP ..., ALTER FUNCTION) with the superuser's rights. Before the
--- first DDL statement, the script stops when an enabled event trigger runs a function that is not owned by a superuser.
-SELECT coalesce(pg_catalog.string_agg(e.evtname || ' (function ' || p.oid::pg_catalog.regprocedure::text || ', owner ' || pg_catalog.pg_get_userbyid(p.proowner) || ')', ', '), '')
-         AS unsafe_event_triggers
-FROM pg_catalog.pg_event_trigger e JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid JOIN pg_catalog.pg_roles o ON o.oid = p.proowner
-WHERE e.evtenabled <> 'D' AND NOT o.rolsuper \gset
-SELECT :'unsafe_event_triggers' <> '' AS has_unsafe_event_triggers \gset
-\if :has_unsafe_event_triggers
-\echo ' 1 | FAIL   | no enabled event trigger runs a function that a non-superuser owns | ' :unsafe_event_triggers
-\echo 'RESULT: NOT READY (stopped before any other check: this script would fire those event triggers as the superuser)'
+-- Fix round 3, security review 1 SEC-4: an event trigger runs its function with the rights of the superuser who fires it: a login
+-- trigger (PostgreSQL 17+) when this session connected, a DDL trigger on this script's CREATE TEMP / ALTER FUNCTION. The Drishti
+-- database has none (the DBA request), and every superuser step runs with $env:PGOPTIONS='-c event_triggers=off' (README.md), which
+-- PostgreSQL 17+ applies before the login triggers. Before the first DDL statement the script stops (lines 1 and 2, FAIL) when this
+-- database has any event trigger, enabled or not, or when, on PostgreSQL 17 or later, event triggers are on for this session.
+SELECT coalesce(pg_catalog.string_agg(e.evtname || ' (' || e.evtevent || ', ' || CASE e.evtenabled WHEN 'D' THEN 'disabled' ELSE 'enabled' END ||
+                ', function ' || e.evtfoid::pg_catalog.regprocedure::text || ', owner ' || pg_catalog.pg_get_userbyid(e.evtowner) || ')', ', '), '')
+         AS event_triggers_found
+FROM pg_catalog.pg_event_trigger e \gset
+SELECT :'event_triggers_found' <> '' AS has_event_triggers,
+       (pg_catalog.current_setting('server_version_num')::integer >= 170000
+        AND coalesce(pg_catalog.current_setting('event_triggers', true), 'on') <> 'off') AS event_triggers_on \gset
+\if :has_event_triggers
+\echo ' 1 | FAIL   | no event trigger in this database (the DBA request; enabled or not) | ' :event_triggers_found
+\endif
+\if :event_triggers_on
+\echo ' 2 | FAIL   | PostgreSQL 17+: event triggers off for this superuser session (set $env:PGOPTIONS=''-c event_triggers=off'' before psql, README.md) | on'
+\endif
+SELECT (:'has_event_triggers'::boolean OR :'event_triggers_on'::boolean) AS stop_for_event_triggers \gset
+\if :stop_for_event_triggers
+\echo 'RESULT: NOT READY (stopped before any other check: this script would run event-trigger code as the superuser)'
 ROLLBACK;
-DO $$ BEGIN RAISE EXCEPTION 'check.sql: an enabled event trigger runs a function owned by a non-superuser'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'check.sql: event triggers (see lines 1 and 2)'; END $$;
 \endif
 
 -- Fix round 1 (R7): the Vault is read one secret at a time, so a secret that does not decrypt (the wrong key file after a restore) or
@@ -105,9 +121,44 @@ INSERT INTO drishti_level VALUES (NULL, NULL, 'not read: supabase_migrations.sch
 INSERT INTO drishti_level VALUES (NULL, NULL, 'missing (bootstrap-owner.sql)');
 \endif
 
+-- Security review 1, SEC-1: the schemas the key holder's functions resolve names in. vault: the key holder's, and nobody else may create
+-- in it. extensions (pgcrypto, called with the root key as an argument): a superuser's, nobody but superusers may create in it, and
+-- every function and operator in it belongs to an extension and to a superuser. (pg_catalog: the bootstrap superuser's.) Checks 24,
+-- 25 and 29 report them; when they do not hold, the Vault is not called at all (check 38).
+CREATE TEMP VIEW pg_temp.drishti_schema_create AS
+  SELECT n.nspname, CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END AS who
+  FROM pg_catalog.pg_namespace n
+  CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+  LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+  WHERE n.nspname IN ('vault', 'extensions') AND a.privilege_type = 'CREATE' AND NOT coalesce(g.rolsuper, false)
+    AND NOT (n.nspname = 'vault' AND g.rolname = 'drishti_vault_keyholder');
+CREATE TEMP VIEW pg_temp.drishti_ext_foreign AS
+  SELECT p.oid::pg_catalog.regprocedure::text AS what, pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
+         (SELECT x.extname FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid
+          WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+            AND d.deptype = 'e') AS ext
+  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_roles w ON w.oid = p.proowner
+  WHERE n.nspname = 'extensions'
+    AND (NOT w.rolsuper
+         OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e')
+         OR (p.proname IN ('hmac', 'encrypt_iv', 'decrypt_iv', 'gen_random_bytes', 'digest')
+             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid
+                             WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e' AND x.extname = 'pgcrypto')))
+  UNION ALL
+  SELECT o.oid::pg_catalog.regoperator::text, pg_catalog.pg_get_userbyid(o.oprowner), NULL
+  FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace JOIN pg_catalog.pg_roles w ON w.oid = o.oprowner
+  WHERE n.nspname = 'extensions'
+    AND (NOT w.rolsuper
+         OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass AND d.objid = o.oid AND d.deptype = 'e'));
+SELECT coalesce((SELECT w.rolsuper FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles w ON w.oid = n.nspowner WHERE n.nspname = 'extensions'), false)
+   AND coalesce((SELECT bool_and(w.rolsuper) FROM pg_catalog.pg_extension x JOIN pg_catalog.pg_roles w ON w.oid = x.extowner
+                 JOIN pg_catalog.pg_namespace n ON n.oid = x.extnamespace WHERE x.extname = 'pgcrypto' AND n.nspname = 'extensions'), false)
+   AND NOT EXISTS (SELECT 1 FROM pg_temp.drishti_schema_create)
+   AND NOT EXISTS (SELECT 1 FROM pg_temp.drishti_ext_foreign) AS vault_schemas_safe \gset
+
 -- The Vault as installed: the schema, vault.secrets (a table) and vault._decrypt (SECURITY DEFINER with search_path '') belong to the
--- key holder, and the application owner cannot create objects in the schema.
-SELECT coalesce((
+-- key holder, the application owner cannot create objects in the schema, and the schemas it calls are safe (above).
+SELECT :'vault_schemas_safe'::boolean AND coalesce((
   SELECT pg_catalog.pg_get_userbyid(n.nspowner) = 'drishti_vault_keyholder'
      AND NOT pg_catalog.has_schema_privilege(:'owner', n.oid, 'CREATE')
      AND (SELECT c.relkind = 'r' AND pg_catalog.pg_get_userbyid(c.relowner) = 'drishti_vault_keyholder'
@@ -119,7 +170,7 @@ SELECT coalesce((
 INSERT INTO drishti_vault SELECT * FROM pg_temp.drishti_vault_read();
 \else
 INSERT INTO drishti_vault VALUES (NULL, NULL, false, false,
-  'not called: the vault schema, vault.secrets or vault._decrypt is missing, or not owned by drishti_vault_keyholder as vault.sql installs it (or _decrypt is not SECURITY DEFINER with search_path '''', or the owner may create in the schema): run vault.sql (bootstrap.sql)');
+  'not called: the vault schema, vault.secrets or vault._decrypt is missing, or not owned by drishti_vault_keyholder as vault.sql installs it (or _decrypt is not SECURITY DEFINER with search_path '''', or the owner may create in the schema), or schema extensions is not as checks 24 and 25 require: run vault.sql (bootstrap.sql), after looking at checks 24, 25 and 29');
 \endif
 
 -- Fix round 1 (R3): per-role and per-database settings (ALTER ROLE / ALTER DATABASE ... SET) that could log statements or their
@@ -140,6 +191,42 @@ WITH
   r AS (SELECT * FROM pg_catalog.pg_roles),
   o AS (SELECT * FROM r WHERE rolname = :'owner'),
   kh AS (SELECT * FROM r WHERE rolname = 'drishti_vault_keyholder'),
+  bk AS (SELECT * FROM r WHERE rolname = :'backup'),
+  bk_write AS (
+    SELECT c.oid::pg_catalog.regclass::text AS rel
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace CROSS JOIN bk
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'
+      AND pg_catalog.has_table_privilege(bk.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')),
+  -- The login and its reader role (backup-login.sql): together they own nothing and get only SELECT by default.
+  bkr AS (SELECT oid, rolname FROM bk UNION ALL SELECT oid, rolname FROM r WHERE rolname = 'drishti_backup_reader'),
+  bk_owns AS (
+    SELECT 'schema ' || n.nspname AS what FROM pg_catalog.pg_namespace n JOIN bkr ON bkr.oid = n.nspowner
+    UNION ALL SELECT 'relation ' || c.oid::pg_catalog.regclass::text FROM pg_catalog.pg_class c JOIN bkr ON bkr.oid = c.relowner
+    UNION ALL SELECT 'function ' || p.oid::pg_catalog.regprocedure::text FROM pg_catalog.pg_proc p JOIN bkr ON bkr.oid = p.proowner
+    UNION ALL SELECT 'default privilege ' || d.defaclobjtype::text || ' ' || a.privilege_type || ' to ' || bkr.rolname FROM pg_catalog.pg_default_acl d
+              CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a JOIN bkr ON bkr.oid = a.grantee
+              WHERE NOT (d.defaclobjtype IN ('r', 'S') AND a.privilege_type = 'SELECT')),
+  -- Security review 1, SEC-3: the pg_hba.conf lines (as on disk) that can let a Drishti login into this database.
+  hba AS (
+    SELECT h.*,
+           (h.address IN ('127.0.0.1', 'localhost') AND coalesce(h.netmask, '255.255.255.255') = '255.255.255.255')
+           OR (h.address = '::1' AND coalesce(h.netmask, 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff') = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff') AS loopback
+    FROM pg_catalog.pg_hba_file_rules h
+    WHERE h.error IS NOT NULL
+       OR ((h.database && ARRAY['all', 'sameuser', 'samerole', pg_catalog.current_database()]::text[] OR EXISTS (SELECT 1 FROM pg_catalog.unnest(h.database) x WHERE x LIKE '@%'))
+           AND (h.user_name && ARRAY['all', :'owner', :'backup', 'authenticator', 'drishti_auth', 'anon', 'authenticated', 'service_role', 'app_web', 'media_service',
+                                     'monitor_worker', 'video_gateway', 'agent_service', 'fleet_signer', 'drishti_vault_keyholder']::text[]
+                OR EXISTS (SELECT 1 FROM pg_catalog.unnest(h.user_name) x WHERE x LIKE '+%' OR x LIKE '@%')))),
+  hba_bad AS (
+    SELECT pg_catalog.format('line %s: %s', h.line_number, coalesce('error ' || h.error,
+             h.type || ' ' || pg_catalog.array_to_string(h.database, ',') || ' ' || pg_catalog.array_to_string(h.user_name, ',') || ' ' ||
+             coalesce(h.address || coalesce('/' || h.netmask, ''), '') || ' ' || h.auth_method)) AS line
+    FROM hba h
+    WHERE h.error IS NOT NULL
+       OR (h.auth_method <> 'reject'
+           AND (h.auth_method IN ('trust', 'password', 'md5', 'ident')
+                OR h.type IN ('hostnossl', 'hostgssenc', 'hostnogssenc')
+                OR (h.type = 'host' AND NOT h.loopback)))),
   api(name, login, bypass, members) AS (VALUES
     ('anon', false, false, NULL::text[]), ('authenticated', false, false, NULL), ('service_role', false, true, NULL),
     ('authenticator', true, false, ARRAY['anon', 'authenticated', 'service_role']), ('drishti_auth', true, false, NULL)),
@@ -239,6 +326,28 @@ SELECT * FROM (
                                        CASE WHEN m.inherit_option THEN 'INHERIT' END) || ')', ', ' ORDER BY g.rolname)
           FROM pg_catalog.pg_auth_members m JOIN o ON o.oid = m.member JOIN r g ON g.oid = m.roleid
           WHERE m.inherit_option OR m.set_option)
+  UNION ALL
+  -- Security review 1, SEC-1: the key holder's functions call pgcrypto in schema extensions with the root key as an argument.
+  SELECT 24, 'schema extensions belongs to a superuser, and nobody else may create in it (the Vault calls pgcrypto there with the root key)',
+         CASE WHEN (SELECT w.rolsuper FROM pg_catalog.pg_namespace n JOIN r w ON w.oid = n.nspowner WHERE n.nspname = 'extensions')
+                   AND NOT EXISTS (SELECT 1 FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'extensions') THEN 'ok' ELSE 'FAIL' END,
+         (SELECT pg_catalog.concat_ws('; ', 'owner ' || pg_catalog.pg_get_userbyid(n.nspowner),
+                   'CREATE: ' || (SELECT pg_catalog.string_agg(s.who, ', ' ORDER BY s.who) FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'extensions'))
+          FROM pg_catalog.pg_namespace n WHERE n.nspname = 'extensions')
+  UNION ALL
+  SELECT 25, 'every function and operator in schema extensions is an extension''s and a superuser''s (hmac, encrypt_iv, decrypt_iv, gen_random_bytes, digest: pgcrypto''s); pgcrypto and btree_gist belong to a superuser',
+         CASE WHEN NOT EXISTS (SELECT 1 FROM pg_temp.drishti_ext_foreign)
+                   AND (SELECT count(*) FROM pg_catalog.pg_extension x JOIN r w ON w.oid = x.extowner WHERE x.extname IN ('pgcrypto', 'btree_gist') AND w.rolsuper) = 2
+              THEN 'ok' ELSE 'FAIL' END,
+         pg_catalog.concat_ws('; ',
+           (SELECT pg_catalog.string_agg(x.extname || ' owned by ' || w.rolname, ', ' ORDER BY x.extname) FROM pg_catalog.pg_extension x JOIN r w ON w.oid = x.extowner
+            WHERE x.extname IN ('pgcrypto', 'btree_gist') AND NOT w.rolsuper),
+           'NOT AN EXTENSION''S OR NOT A SUPERUSER''S: ' || (SELECT pg_catalog.string_agg(f.what || ' (owner ' || f.owner_name || coalesce(', extension ' || f.ext, '') || ')', ', ' ORDER BY f.what)
+                                                           FROM pg_temp.drishti_ext_foreign f))
+  UNION ALL
+  SELECT 29, 'nobody but the key holder (and superusers) may create in schema vault',
+         CASE WHEN EXISTS (SELECT 1 FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'vault') THEN 'FAIL' ELSE 'ok' END,
+         (SELECT 'CREATE: ' || pg_catalog.string_agg(s.who, ', ' ORDER BY s.who) FROM pg_temp.drishti_schema_create s WHERE s.nspname = 'vault')
   -- 3. The Vault key holder.
   UNION ALL
   SELECT 30, 'key holder drishti_vault_keyholder: NOLOGIN, not superuser, no CREATEROLE/CREATEDB/BYPASSRLS',
@@ -252,7 +361,14 @@ SELECT * FROM (
   SELECT 32, 'the key holder reads server files (pg_read_server_files, INHERIT) and holds no other role',
          CASE WHEN (SELECT pg_catalog.string_agg(g.rolname || ':' || m.inherit_option::text, ',') FROM pg_catalog.pg_auth_members m JOIN kh ON kh.oid = m.member JOIN r g ON g.oid = m.roleid)
                    = 'pg_read_server_files:true' THEN 'ok' ELSE 'FAIL' END,
-         (SELECT pg_catalog.string_agg(g.rolname, ', ') FROM pg_catalog.pg_auth_members m JOIN kh ON kh.oid = m.member JOIN r g ON g.oid = m.roleid)
+         -- Security review 1, SEC-7: the owner (CREATEROLE, ADMIN on the roles it made) can grant one of its roles TO the key holder.
+         -- That only adds rights to the key holder, but it is not as installed: the detail names every role beyond pg_read_server_files.
+         (SELECT pg_catalog.concat_ws('; ',
+                   (SELECT 'pg_read_server_files' || CASE WHEN NOT m.inherit_option THEN ' (without INHERIT)' ELSE '' END
+                    FROM pg_catalog.pg_auth_members m JOIN kh ON kh.oid = m.member JOIN r g ON g.oid = m.roleid WHERE g.rolname = 'pg_read_server_files'),
+                   'NOT EXPECTED: ' || (SELECT pg_catalog.string_agg(g.rolname || ' (granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', ' ORDER BY g.rolname)
+                                        FROM pg_catalog.pg_auth_members m JOIN kh ON kh.oid = m.member JOIN r g ON g.oid = m.roleid
+                                        WHERE g.rolname <> 'pg_read_server_files')))
   UNION ALL
   SELECT 33, 'pg_read_file(text): executable by the key holder only (besides superusers)',
          CASE WHEN (SELECT pg_catalog.string_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END, ',' ORDER BY 1)
@@ -279,10 +395,12 @@ SELECT * FROM (
                AND (SELECT count(*) FROM vfn_exec WHERE who = :'owner') = 3 THEN 'ok' ELSE 'FAIL' END,
          (SELECT pg_catalog.string_agg(proname || '(' || args || '): ' || who, '; ' ORDER BY proname) FROM vfn_exec)
   UNION ALL
-  SELECT 37, 'vault.secrets: the owner may SELECT and DELETE only; decrypted_secrets: the owner may SELECT only; nobody else',
-         CASE WHEN (SELECT pg_catalog.string_agg(relname || ':' || who || ':' || privilege_type, ',' ORDER BY relname, privilege_type) FROM vrel_acl)
-                   = pg_catalog.format('decrypted_secrets:%s:SELECT,secrets:%s:DELETE,secrets:%s:SELECT', :'owner', :'owner', :'owner') THEN 'ok' ELSE 'FAIL' END,
-         (SELECT pg_catalog.string_agg(relname || ' ' || who || ' ' || privilege_type, ', ' ORDER BY relname, privilege_type) FROM vrel_acl)
+  SELECT 37, 'vault.secrets: the owner may SELECT and DELETE only, drishti_backup_reader SELECT only (ciphertext, for pg_dump); decrypted_secrets: the owner may SELECT only; nobody else',
+         CASE WHEN (SELECT pg_catalog.string_agg(relname || ':' || who || ':' || privilege_type, ',' ORDER BY relname, privilege_type, who) FROM vrel_acl WHERE who <> 'drishti_backup_reader')
+                   = pg_catalog.format('decrypted_secrets:%s:SELECT,secrets:%s:DELETE,secrets:%s:SELECT', :'owner', :'owner', :'owner')
+               AND coalesce((SELECT pg_catalog.string_agg(relname || ':' || privilege_type, ',') FROM vrel_acl WHERE who = 'drishti_backup_reader'), 'secrets:SELECT') = 'secrets:SELECT'
+              THEN 'ok' ELSE 'FAIL' END,
+         (SELECT pg_catalog.string_agg(relname || ' ' || who || ' ' || privilege_type, ', ' ORDER BY relname, privilege_type, who) FROM vrel_acl)
   UNION ALL
   SELECT 38, 'the key file is readable and holds a 32-byte key; every stored secret decrypts with it',
          CASE WHEN v.secrets IS NOT NULL AND v.secrets = v.decrypt THEN 'ok' ELSE 'FAIL' END,
@@ -320,12 +438,63 @@ SELECT * FROM (
                            AND pg_catalog.has_schema_privilege(r.oid, vn.oid, 'USAGE')) THEN 'FAIL' ELSE 'ok' END,
          (SELECT pg_catalog.string_agg(rolname, ', ') FROM r JOIN pg_catalog.pg_namespace vn ON vn.nspname = 'vault' WHERE rolname IN (SELECT name FROM api UNION ALL SELECT name FROM svc)
           AND pg_catalog.has_schema_privilege(r.oid, vn.oid, 'USAGE'))
+  -- Security review 1, SEC-2: the backup login (backup-login.sql, DW-2) reads this database's tables and nothing server-wide, and writes
+  -- nothing (a write would run triggers the application owner controls, with the backup login's rights).
+  UNION ALL
+  SELECT 44, 'backup login ' || :'backup' || ': LOGIN BYPASSRLS, not superuser, no CREATEDB/CREATEROLE/REPLICATION, member of drishti_backup_reader only (not pg_read_all_data), cannot read pg_authid',
+         CASE WHEN NOT EXISTS (SELECT 1 FROM bk) THEN 'warn'
+              WHEN (SELECT b.rolcanlogin AND b.rolbypassrls AND NOT b.rolsuper AND NOT b.rolcreatedb AND NOT b.rolcreaterole AND NOT b.rolreplication
+                           AND coalesce((SELECT pg_catalog.string_agg(g.rolname, ',') FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid WHERE m.member = b.oid), '')
+                               = 'drishti_backup_reader'
+                           AND NOT pg_catalog.has_table_privilege(b.oid, 'pg_catalog.pg_authid', 'SELECT') FROM bk b) THEN 'ok' ELSE 'FAIL' END,
+         CASE WHEN NOT EXISTS (SELECT 1 FROM bk) THEN 'not there yet (backup-login.sql, DW-2)'
+              ELSE (SELECT pg_catalog.concat_ws('; ',
+                             pg_catalog.concat_ws(' ', CASE WHEN b.rolsuper THEN 'SUPERUSER' END, CASE WHEN b.rolcanlogin THEN 'LOGIN' END, CASE WHEN b.rolbypassrls THEN 'BYPASSRLS' END,
+                                                  CASE WHEN b.rolcreatedb THEN 'CREATEDB' END, CASE WHEN b.rolcreaterole THEN 'CREATEROLE' END, CASE WHEN b.rolreplication THEN 'REPLICATION' END),
+                             'member of ' || (SELECT pg_catalog.string_agg(g.rolname, ', ' ORDER BY g.rolname) FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid WHERE m.member = b.oid),
+                             CASE WHEN pg_catalog.has_table_privilege(b.oid, 'pg_catalog.pg_authid', 'SELECT') THEN 'READS pg_authid (password verifiers)' END)
+                    FROM bk b) END
+  UNION ALL
+  SELECT 45, 'backup login ' || :'backup' || ': writes nothing in this database and owns nothing (only SELECT default privileges)',
+         CASE WHEN NOT EXISTS (SELECT 1 FROM bk) THEN 'warn'
+              WHEN NOT EXISTS (SELECT 1 FROM bk_write) AND NOT EXISTS (SELECT 1 FROM bk_owns) THEN 'ok' ELSE 'FAIL' END,
+         pg_catalog.concat_ws('; ',
+           'may write: ' || (SELECT pg_catalog.string_agg(w.rel, ', ' ORDER BY w.rel) FROM bk_write w),
+           'owns: ' || (SELECT pg_catalog.string_agg(w.what, ', ' ORDER BY w.what) FROM bk_owns w))
+  UNION ALL
+  SELECT 46, 'drishti_backup_reader: NOLOGIN, no attribute, member of no role, and its only member is the backup login',
+         CASE WHEN NOT EXISTS (SELECT 1 FROM r WHERE rolname = 'drishti_backup_reader') THEN CASE WHEN EXISTS (SELECT 1 FROM bk) THEN 'FAIL' ELSE 'warn' END
+              WHEN (SELECT NOT x.rolcanlogin AND NOT x.rolsuper AND NOT x.rolcreatedb AND NOT x.rolcreaterole AND NOT x.rolreplication AND NOT x.rolbypassrls
+                           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = x.oid)
+                           AND coalesce((SELECT pg_catalog.string_agg(u.rolname, ',') FROM pg_catalog.pg_auth_members m JOIN r u ON u.oid = m.member WHERE m.roleid = x.oid), '') = :'backup'
+                    FROM r x WHERE x.rolname = 'drishti_backup_reader') THEN 'ok' ELSE 'FAIL' END,
+         (SELECT 'members: ' || coalesce(pg_catalog.string_agg(u.rolname, ', ' ORDER BY u.rolname), 'none') FROM pg_catalog.pg_auth_members m JOIN r u ON u.oid = m.member
+                 JOIN r x ON x.oid = m.roleid WHERE x.rolname = 'drishti_backup_reader')
   -- 5. The application (after the migrations).
   UNION ALL
   SELECT 50, 'migrations applied (supabase_migrations.schema_migrations, an ordinary table of the owner, read with the owner''s rights)',
          CASE WHEN l.level IS NOT NULL THEN 'ok' ELSE 'FAIL' END,
          CASE WHEN l.level IS NOT NULL THEN pg_catalog.format('level %s, %s applied', l.level, l.applied) ELSE l.note END
   FROM pg_temp.drishti_level l
+  UNION ALL
+  -- SEC-2: an earlier backup.ps1 wrote "Last backup" into this owner table; a trigger or rule on it would run as whoever writes.
+  SELECT 51, 'public.housekeeping_runs has no trigger and no rule',
+         CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                           WHERE n.nspname = 'public' AND c.relname = 'housekeeping_runs'
+                             AND (EXISTS (SELECT 1 FROM pg_catalog.pg_trigger g WHERE g.tgrelid = c.oid) OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class = c.oid)))
+              THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(g.tgname, ', ') FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'housekeeping_runs')
+  -- 6. Connections (security review 1, SEC-3): NVR passwords cross the network between the app server and this server.
+  UNION ALL
+  SELECT 60, 'ssl = on (TLS between the app server and the database)',
+         CASE WHEN pg_catalog.current_setting('ssl') = 'on' THEN 'ok' ELSE 'FAIL' END,
+         pg_catalog.format('ssl=%s, ssl_min_protocol_version=%s, this session %s', pg_catalog.current_setting('ssl'), pg_catalog.current_setting('ssl_min_protocol_version'),
+                           coalesce((SELECT CASE WHEN s.ssl THEN 'on TLS (' || s.version || ')' ELSE 'not on TLS' END FROM pg_catalog.pg_stat_ssl s WHERE s.pid = pg_catalog.pg_backend_pid()), 'unknown'))
+  UNION ALL
+  SELECT 61, 'pg_hba.conf: every line for this database and a Drishti role is hostssl (or local, or host on loopback), scram-sha-256/cert/reject, and the file has no error',
+         CASE WHEN EXISTS (SELECT 1 FROM hba_bad) THEN 'FAIL' ELSE 'ok' END,
+         (SELECT pg_catalog.string_agg(b.line, '; ') FROM hba_bad b)
 ) c;
 
 SELECT n AS "#", result, check_name AS "check", coalesce(detail, '') AS detail FROM pg_temp.drishti_check ORDER BY n, check_name;

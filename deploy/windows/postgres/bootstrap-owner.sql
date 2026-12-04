@@ -43,7 +43,8 @@ SELECT pg_catalog.format('GRANT drishti_auth TO %I WITH INHERIT FALSE, SET TRUE'
 
 -- B2. Schemas.
 CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION drishti_auth;
-GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
+-- Schema extensions belongs to the DBA's superuser and is usable by every role (bootstrap.sql A3, security review 1 SEC-1): nothing
+-- to grant here, and the owner may not create in it.
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 -- Migration bookkeeping, same table as the Supabase CLI (the app reads its level: ops_audit, release checks, backup.ps1).
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
