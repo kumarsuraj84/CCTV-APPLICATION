@@ -1,0 +1,2 @@
+# The Windows patch of Supabase Auth must keep LF line ends (git apply against the LF upstream source).
+*.patch text eol=lf
