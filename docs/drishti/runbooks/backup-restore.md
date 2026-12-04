@@ -49,7 +49,12 @@ So:
   the server it restores on.
 - **Copies off the server must be encrypted** (review M-8): the key file, the configuration copies AND the dumps. A dump holds the
   sign-in system's two-step secrets and refresh tokens, not only the NVR ciphertext. Use an encrypted medium or an encrypted archive
-  whose password the owner keeps apart.
+  whose password the owner keeps apart. DW-2 fix round 1 (review DW2-R1): `backup.ps1 -CopyToNas` does this for the dumps itself:
+  the NAS copy is `db.dump.enc` (AES-256-CBC + HMAC-SHA256, encrypt-then-MAC), made on this server before anything leaves it, with
+  the key file `Nas.EncryptionKeyFile` (`backup.ps1 -CreateEncryptionKey`, once; in the locked configuration folder). Keep the
+  key file's offline copy WITH the Vault key's offline copy (never with the dumps, never on the NAS): without it no NAS copy can be
+  restored. `restore.ps1` decrypts a NAS copy first and checks its HMAC before anything else (a wrong key or a changed file stops it
+  with nothing done); `-EncryptionKeyFile <the offline copy>` on another server.
 - Self-hosted Supabase in Docker: the key file lives in the database container's file system at `/etc/postgresql-custom/`. On the
   local development stack the Supabase CLI writes the same development key into every new container (the 224 secrets still decrypt
   after the container was recreated on 2026-10-23), which is **not** the case for a self-hosted production stack: mount
@@ -100,12 +105,14 @@ last result 0.
 as the computer account) and passes `-CopyToNas -ApplyRetention`. `backup.ps1` connects as the backup login `ckdrishti_backup`
 (`deploy/windows/postgres/backup-login.sql`: reads everything, cannot decrypt an NVR password), its password from
 `Database.PassFile` (a libpq password file in the locked configuration folder) when the variable named by `Database.PasswordEnv` is
-not set. `-CopyToNas` copies the new backup folder to `Nas.Path` with robocopy (never through a link), checks the dump's SHA-256 ON
-the NAS against the manifest, and with `-ApplyRetention` keeps `Nas.Days` / `Nas.KeepAtLeast` there (90 / 14 for CityKart); the NAS
+not set. `-CopyToNas` encrypts the dump (above), copies `db.dump.enc` and `manifest.json` to `<name>.partial` on `Nas.Path` with
+robocopy (never through a link), checks the SHA-256 of `db.dump.enc` ON the NAS, and only then renames the folder to its backup name
+(fix round 1, review DW2-R8: a failed copy is removed, or left named `.partial`, which the retention never counts as a backup); with `-ApplyRetention` keeps `Nas.Days` / `Nas.KeepAtLeast` there (90 / 14 for CityKart); the NAS
 path may not be, contain or lie inside the key folder or the local backup folder. A restore there runs as a superuser for that run
 only (`Database.RestoreUser` / `RestorePasswordEnv`, or `-DbUser` / `-DbPasswordEnv`), gives the new database its rights (PUBLIC may
 not connect; CONNECT for the API logins and the backup login), then runs the release's runner (its plan; `-ApplyMigrations` applies)
-and `check.sql`, whose failure fails the restore. Commands: `install-citykart.md` steps A11 and section 5.
+and `check.sql` on the restored copy, whose failure fails the restore; on the live path both run BEFORE the swap (fix round 1, review
+DW2-R2), so a failing check leaves the live database exactly as it was. Commands: `install-citykart.md` steps A11 and section 5.
 
 Fix round 3: each good backup of the live database is recorded (`housekeeping_runs` task `backup`, written by backup.ps1 as the
 database owner; a test run writes `backup:test`, which never counts). The Health page's "Last backup" check fails in production when

@@ -78,6 +78,24 @@ secret. Rotating it invalidates all of them at once: everybody signs in again, a
    (production: add `--jwt-secret-env NAME --file <path>`).
 4. Restart the web app, the gateway and the worker.
 
+## 2a. API keys of a self-run data API (DW-2, a plain PostgreSQL server; fix round 1, review DW2-R5)
+
+On an installation that runs PostgREST and Supabase Auth itself (`gen-secrets.mjs --production --data-services`), the anon key and
+the service_role key in `web.env` are signed by Drishti with the JWT secret of `postgrest.env` / `auth.env` and live **one year**.
+That lifetime is kept on purpose: a leaked service_role key (it bypasses row-level security) stops working by itself within a year,
+and the cost is one planned renewal a year, announced 60 days ahead. The Health page's "API keys" check warns 60 days before the first
+of them ends and fails once one has ended (signing in, user administration and the data API refuse an expired key).
+
+Renew both under the SAME JWT secret (sessions, the per-service keys and the passwords of the logins do not change):
+
+1. `node scripts/gen-secrets.mjs --rotate-service-keys --config-dir <ConfigDir> --dry-run` (names and the new expiry dates only).
+2. The same without `--dry-run`: the new keys are computed first, written into a locked temporary copy, then `web.env` is rewritten
+   in place (its access rules kept); if the write fails the old text is put back. It refuses a key not signed with this secret.
+3. `update.ps1 -SourcePath <the running release>` (as in `install-citykart.md` A8, with the restore login's variable set): the anon key
+   is built into the pages, so the release is rebuilt; the update restarts the services, which then use the new keys. The old keys
+   keep working until they end (they are not revoked: rotating the JWT secret, section 2, is what cuts every key off at once).
+4. Health page: "API keys" OK, valid until a year from now.
+
 ## 3. Cutting off one service key at once (a key was exposed)
 
 A JWT cannot be revoked by itself before its `exp`. To stop a role's keys immediately, as the database owner (psql on the database host):

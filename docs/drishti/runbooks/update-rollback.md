@@ -57,20 +57,28 @@ update even on a test server (review 2 m1): there, apply the migrations by hand 
 `app\current` at the new release; never switch the test fixture switch off to get past the refusal (the update would then mark the
 test database as a production one for good). Fix round 4 (re-review 3): a roll back never starts a worker kept stopped on purpose (m-a); and when the database does not answer after the update (its level cannot be read after three tries), that is a problem of the server, not of the release: the update reports it (with whatever else it saw, which may only be the outage's effect) and rolls back and restores nothing (a restore would need that very database; exit code 3). The NEW release stays switched in (`app\current`) and its services stay started (running, or restarted by the service host until the database answers); the scripts copy and the release retention still run, and the previous release is always kept. What to do: bring the database back (incidents.md), then open the Health page: if it is ok, nothing more; if the release itself fails, roll back by hand to the previous release (section 3) (m-b; re-review 4 o-4). Verification status: verified by design and unit-tested; the behaviour on real folders (locks, junctions, hard links) is checked by the Windows lab suite on the production server before the install (`windows-services.md` section 7.0), not yet run there.
 
-On a failure in steps 4–8 the script:
+On a failure in steps 4–8 the script (fix round 1, reviews DW2-R2 and R3: each step on its own; one that fails does not stop the
+others, and then nothing is started):
 
 1. stops **every** Drishti service, go2rtc included (a restore refuses while anything runs);
+1a. puts back exactly the data-service program files this update replaced (DW-2: kept in `<InstallRoot>\program-backup\<build id>\`
+   with `replaced.json`, each checked against its recorded SHA-256; a file that did not exist before is removed). This runs before the
+   database restore, so it happens even when the restore fails. Those folders are removed with their releases (KeepReleases);
 2. when the database level changed (migrations applied, even part of them), restores the step 3 backup with
    `restore.ps1 -AllowLiveDatabase -PreRestoreBackup`:
    - first a backup of the database as it is now (`before-restore-…`, so nothing written since step 3 is thrown away for good);
    - the backup is restored into a NEW database (`<name>_restored_<time>`), with every `pg_restore` error stopping it;
    - that copy is proven (row counts against the manifest, migration level, Vault canary, root key hash);
+   - on a plain PostgreSQL server (MigrationMode Runner) the release's runner and `check.sql` run on that copy too, before the swap;
    - only then the two are swapped by renaming: the live database becomes `<name>_before_restore_<time>` (kept, never dropped) and the
      proven copy takes its name, owner, rights and settings. If anything fails before the swap, the live database is not changed;
 3. points `app\current` back to the previous release, starts every service and checks it the same way.
 
-Exit code 1 when the roll back worked. When any part of the roll back fails (the restore, the switch back, or there is no earlier
-release), the script stops everything again and prints **THE SYSTEM IS STOPPED**, the reason, each service's real state as Windows
+Exit code 1 when the roll back worked. When any part of the roll back fails (the program files, the restore, the switch back, or
+there is no earlier release: the first release), the script still does every other step (the program files and the junction go back
+even after a failed restore), stops everything again and prints what was put back, **THE SYSTEM IS STOPPED**, exactly what the restore
+changed (read from its result file: "the database was NOT changed: it is still on the NEW release's level", "WAS replaced …, kept as …",
+or "THERE IS NO DATABASE NAMED …"), the reason, each service's real state as Windows
 reports it (and "NOT stopped: …" with what to do when a stop timed out; re-review M-new-4), the restore's own lines on where the
 databases are, and the folder of the pre-update backup, then ends with exit code 2. It never starts the old release on the new
 database level in that case: follow section 3 by hand.
@@ -87,6 +95,12 @@ in the kept `<name>_before_restore_<time>` database, from which a person can cop
 (`tests/integration/backup-restore.test.ts`: swapped, counts back, the kept database holds what was written after the backup, the
 before-restore backup exists; a forged manifest is refused and leaves the live database unchanged). It has **not** been run against a
 live production database. Rehearse it once on the test server (section 7 of `windows-services.md`).
+
+**Before the update (fix round 1, review DW2-R4).** On a plain PostgreSQL server with `-RollbackDatabase Restore` (the default) the
+preflight refuses, before anything is built or changed, unless the roll back could run: `Database.RestoreUser` and
+`Database.RestorePasswordEnv` are configured, that variable is set in this session (keep it set for the WHOLE update, then
+`Remove-Item Env:DRISHTI_DBA_PASSWORD, Env:DRISHTI_OWNER_PASSWORD`), and that login connects as a superuser. After the backup step the
+backup is checked again (manifest, the dump's SHA-256) before anything is stopped.
 
 ## 3. Rolling back by hand (after THE SYSTEM IS STOPPED, or a "good" update that turns out bad later)
 

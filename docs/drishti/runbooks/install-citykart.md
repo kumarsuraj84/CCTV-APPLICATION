@@ -93,13 +93,12 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   Administrators). Check: `(Get-Acl <folder>).Owner` is `BUILTIN\Administrators`.
 - **A2 The release.** A checkout of the tag the owner approved (or a release folder built on a build computer), its SHA-256 checked,
   `Unblock-File` (`windows-services.md` section 4, "Before you start").
-- **A3 The configuration.** `node scripts\gen-secrets.mjs` in step A5 creates `<InstallRoot>\config` locked; afterwards copy
-  `deploy\windows\drishti.config.citykart.example.psd1` into it as `drishti.config.psd1` and fill the `<...>` (the Drishti instance's
-  port, the host name). Check: `Read-DrishtiConfig` / `Assert-DrishtiConfigConsistent` pass (the install's `-WhatIf` runs them).
 - **A4 The approved program files.** Put the eight files of section 1 into `<InstallRoot>\approved\postgrest\` and
-  `<InstallRoot>\approved\auth\`, each checked: `(Get-FileHash <file> -Algorithm SHA256).Hash` equals the pin. For this first install
-  also copy them, checked again, into `<InstallRoot>\postgrest\` and `<InstallRoot>\auth\` (the install needs the programs present;
-  later updates copy them with `update.ps1`). `go2rtc.exe` as in `windows-services.md` step 1.
+  `<InstallRoot>\approved\auth\` ONLY, each checked: `(Get-FileHash <file> -Algorithm SHA256).Hash` equals the pin. Never copy
+  them into `<InstallRoot>\postgrest\` or `<InstallRoot>\auth\` by hand (fix round 1, review DW2-R6): step A6 makes and locks
+  those folders first, then copies the files in from `approved\` and checks every pin; it refuses a file that is not the pinned one
+  (also one changed in `approved\` before A6) and any other file in those folders. The same rule as for `go2rtc.exe`
+  (`windows-services.md` step 1: only into the folder the install has made and locked).
 - **A5 The env files.** `$env:DRISHTI_JWT_SECRET` is NOT used here: the JWT secret is generated.
   ```
   node scripts\gen-secrets.mjs --production --data-services --out-dir D:\Citykart_Applications\Citykart_Drishti_App\config `
@@ -109,8 +108,13 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   prints names only): the JWT secret, the anon and service_role keys, the per-service keys, the API address `http://127.0.0.1:3220`,
   and new passwords for `authenticator` and `drishti_auth`. Now the DBA does D3. Check: six files, `drishti-services.ps1 -Action Audit`
   after A6 reports them as secrets readable by their own service only.
+- **A3 The configuration (after A5; fix round 1, review DW2-R9).** `node scripts\gen-secrets.mjs` in step A5 creates `<InstallRoot>\config` locked; now copy
+  `deploy\windows\drishti.config.citykart.example.psd1` into it as `drishti.config.psd1` and fill the `<...>` (the Drishti instance's
+  port, the host name). Check: `Read-DrishtiConfig` / `Assert-DrishtiConfigConsistent` pass (the install's `-WhatIf` runs them).
 - **A6 The services.** `.\deploy\windows\drishti-services.ps1 -ConfigPath <config> -Action Install -WhatIf`, then without `-WhatIf`
-  (folders made and locked, the scripts copied to `<InstallRoot>\scripts`, the host compiled, six services created, stopped). Then the
+  (folders made and locked, then the pinned program files copied from `approved\` into the locked program folders and every pin
+  checked, the scripts copied to `<InstallRoot>\scripts`, the host compiled, six services created, stopped; the service host checks
+  the pins again before every start of PostgREST and Auth, and `-Action Start` and `-Action Audit` check them too). Then the
   sign-in service's tables: `<InstallRoot>\scripts\drishti-services.ps1 -Action AuthMigrate` with `$env:DRISHTI_OWNER_PASSWORD` (the
   name in `Database.MigratePasswordEnv`) set in this session only: `auth.exe migrate` as `drishti_auth` (its settings from
   `auth.env` in its own environment; the migrations are built into the program), then the owner's grants on them
@@ -121,13 +125,20 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   until A8 is fine), `https://<host>/auth/v1/health` and `/rest/v1/` answer 404, the other applications still answer.
 - **A8 First start and the first release.** `-Action Start -Service DrishtiPostgrest`, then `DrishtiAuth`, then `DrishtiGo2rtc`;
   check `Invoke-WebRequest http://127.0.0.1:3220/auth/v1/health` (200) and that `http://127.0.0.1:3220/rest/v1/organizations` without a
-  key is refused (401). Then `<InstallRoot>\scripts\update.ps1 -SourcePath <release> -DryRun` and without `-DryRun`
+  key is refused (401). Then `<InstallRoot>\scripts\update.ps1 -SourcePath <release> -DryRun` and without `-DryRun`, with the
+  restore login's password set in this session for the WHOLE update (fix round 1, review DW2-R4: the preflight refuses unless a roll
+  back could restore the database, so it connects as `postgres` once, read only):
+  `$env:DRISHTI_DBA_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'postgres password')).Password` and
+  `$env:DRISHTI_OWNER_PASSWORD` the same way; when update.ps1 has ended,
+  `Remove-Item Env:DRISHTI_DBA_PASSWORD, Env:DRISHTI_OWNER_PASSWORD` and close the window
   (`windows-services.md` step 8; in Runner mode it finds nothing to apply after D4 and marks the database as a production one with the
   owner's login). Pilot without monitoring: `WorkerExpected = $false` (section 7, the pilot decision). Check: `-Action Status`, then
   the Health page after A9.
 - **A9 The first super administrator.** `node scripts\create-first-admin.mjs --env-file <config>\web.env --email <owner input>
-  --name "<name>"` (it refuses when one exists; the organisation CityKart is created). It prints a one-time password ONCE: hand it
-  over in person. At the first sign-in the person chooses their own password, then sets up the two-step code (`/mfa/enrol`).
+  --name "<name>"` (the organisation CityKart is created). It claims the first super administrator in the database first (migration
+  20261021000070: never two); a run that stopped half way is completed by running the same command again (with the same address; a
+  new one-time password while the person has not chosen their own); another address, or a super administrator that exists already,
+  is refused. It prints a one-time password ONCE: hand it over in person. At the first sign-in the person chooses their own password, then sets up the two-step code (`/mfa/enrol`).
   Check: sign-in with the code works; Admin > Health shows every check OK (or the expected pilot warnings).
 - **A10 The data.** The location list with the application's import (Admin > Import; `admin-guide.md`), then each pilot NVR's login
   again (the view-only users of section 7): Admin > Locations > the NVR > Save, then "Test connection" and "Find cameras". The
@@ -140,12 +151,22 @@ Run the scripts from the release folder until step A6 has made `<InstallRoot>\sc
   ```
   $a = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -File D:\Citykart_Applications\Citykart_Drishti_App\scripts\backup.ps1 -ConfigPath D:\Citykart_Applications\Citykart_Drishti_App\config\drishti.config.psd1 -Tag nightly -CopyToNas -ApplyRetention'
   $t = New-ScheduledTaskTrigger -Daily -At 02:00
-  Register-ScheduledTask -TaskName 'Drishti nightly backup' -Action $a -Trigger $t -User '<DOMAIN\account>' -RunLevel Highest -Password (Read-Host '<DOMAIN\account> password')
+  Register-ScheduledTask -TaskName 'Drishti nightly backup' -Action $a -Trigger $t -User '<DOMAIN\account>' -RunLevel Highest -Password ([Net.NetworkCredential]::new('', (Read-Host -AsSecureString '<DOMAIN\account> password')).Password)
   ```
   (The password typed is the Windows account's, stored by Task Scheduler; the scripts are signed or the machine policy allows them:
-  never `-ExecutionPolicy Bypass` in a stored task.) Run the task once by hand. Check: a new folder under `backups\`, the same folder
-  on the NAS with its `db.dump` SHA-256 checked there (the log says so), the task's last result 0, Health "Last backup" OK. Then a
-  restore rehearsal (section 5).
+  never `-ExecutionPolicy Bypass` in a stored task.) Before the first run, the NAS encryption key (fix round 1, review DW2-R1: the NAS
+  never holds a plain dump, which carries the sign-in system's two-step secrets): `<InstallRoot>\scripts\backup.ps1 -ConfigPath <config>
+  -CreateEncryptionKey` makes `Nas.EncryptionKeyFile` (`config\backup-nas.key`, locked before the key goes in; it prints the key
+  id only). Copy that file at once to the offline medium that holds the Vault key's copy (never next to the dumps, never on the NAS;
+  without it no NAS copy can be restored) and note its key id with it. Run the task once by hand. Check: a new folder under
+  `backups\`, the same folder on the NAS holding `db.dump.enc` and `manifest.json` (no `db.dump`; the log says the SHA-256 of
+  `db.dump.enc` was checked there; a failed copy is removed, or left named `.partial`, which the retention never counts), the task's
+  last result 0, Health "Last backup" OK. Then a restore rehearsal from the NAS copy (section 5).
+- **Yearly: the API keys.** The anon and service_role keys live one year (a leaked service_role key stops working by itself). The
+  Health page warns 60 days before (check "API keys") and fails once they expired. Renew both:
+  `node scripts\gen-secrets.mjs --rotate-service-keys --config-dir <config> --dry-run`, then without `--dry-run` (names and dates
+  printed only; web.env rewritten in place), then `update.ps1` with the running release (the anon key is built into the pages; it
+  restarts the services). `secret-rotation.md`, "API keys of a self-run data API".
 
 ## 5. Restore (Direct mode, a superuser for that run only)
 
@@ -154,12 +175,18 @@ $env:DRISHTI_DBA_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host -AsSecur
 $env:DRISHTI_OWNER_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'ckdrishti_owner password')).Password
 <InstallRoot>\scripts\restore.ps1 -BackupPath <backups\folder or the NAS copy> -TargetDatabase drishti_restore_test -CreateDatabase `
   -SourcePath <the release> -DryRun
+# after the run (also after update.ps1, which needs both set for its whole run):
+Remove-Item Env:DRISHTI_DBA_PASSWORD, Env:DRISHTI_OWNER_PASSWORD
 ```
-then without `-DryRun`. The restore runs as `Database.RestoreUser` (`postgres`, password from `Database.RestorePasswordEnv`) or
+then without `-DryRun`, then remove the two variables and close the window: the superuser's password is in this session only while
+the run lasts (fix round 1, review DW2-R9). A NAS copy (`db.dump.enc`) is decrypted first with `Nas.EncryptionKeyFile`, or with
+`-EncryptionKeyFile <the offline copy>` on another server; a wrong key or a changed file stops it before anything is done. The restore runs as `Database.RestoreUser` (`postgres`, password from `Database.RestorePasswordEnv`) or
 `-DbUser` / `-DbPasswordEnv`; it creates the database owned by `ckdrishti_owner`, sets its rights (PUBLIC may not connect;
 CONNECT for `authenticator`, `drishti_auth` and the backup login), restores, proves counts, migration level, owner and Vault
-(every secret decrypts, the canary), then the release's runner (its plan; `-ApplyMigrations` applies) and `check.sql` on the result:
-a failing check fails the restore. The real restore of the live database: `backup-restore.md` section 5b (`-AllowLiveDatabase`, all
+(every secret decrypts, the canary), then the release's runner (its plan; `-ApplyMigrations` applies) and `check.sql` on the restored
+copy: a failing check fails the restore. On the live path (fix round 1, review DW2-R2) the runner and `check.sql` run on the
+restored copy BEFORE the swap, with the live database's owner, rights and settings copied onto it; the swap happens only when both
+pass, so a failing check leaves the live database exactly as it was. The real restore of the live database: `backup-restore.md` section 5b (`-AllowLiveDatabase`, all
 services stopped).
 
 ## 6. Roll back
@@ -170,7 +197,8 @@ services stopped).
 | A4 / A5 | delete `<InstallRoot>` (no service exists yet); the DBA drops the logins' passwords |
 | A6 | `drishti-services.ps1 -Action Uninstall`, then as above |
 | A7 | remove the `import` line, `caddy validate`, reload: the other applications are as before |
-| A8 (an update) | `update.ps1` rolls back itself on a failed check (program files from `.previous`, the database from its pre-update backup: `update-rollback.md`) |
+| A8 (an update) | `update.ps1` rolls back itself on a failed check: first exactly the program files it replaced (kept in `<InstallRoot>\program-backup\<build id>\`), then the database from its pre-update backup, then the junction; if any of these fails, nothing is started and it says exactly what changed (`update-rollback.md`) |
+| A8, the FIRST release | there is no earlier release to go back to: `update.ps1` puts the program files and the database back, then leaves every service STOPPED (exit code 2, "no earlier release"). Read its lines, fix the cause and run `update.ps1` again with the same (or a fixed) release; to give up, `-Action Uninstall` and the rows above (the database: the D1 to D6 row) |
 | A11 | `Unregister-ScheduledTask 'Drishti nightly backup'` |
 
 ## 7. Owner inputs still missing (nothing can be installed without them)
@@ -197,6 +225,16 @@ sign-in again with the code, six admin screens, a region, cluster, location and 
 "Test connection" and "Find cameras" reading that login back from the Vault (two reads recorded in `vault_reads`), no plain password
 stored; a Direct-mode backup as the backup login with the NAS copy (a local folder standing in for the NAS) and its retention; a
 restore into a new database with the runner's plan and `check.sql` passing; 14 integration test files against this stack.
+
+Fix round 1 (the same cluster, still at migration 67 and on the vault/bootstrap SQL of that day): `backup.ps1 -CreateEncryptionKey`
+(locked key file, key id only printed), then `-CopyToNas`: the NAS folder holds `db.dump.enc` and `manifest.json` only (no plain
+dump, no `.partial` folder and no staging folder left); a restore of that NAS copy into a new database (decrypted, HMAC checked, the
+decrypted dump removed afterwards); the same NAS copy with one byte changed refused before anything was created; on the live path (a
+disposable database configured as the live one, marked with a table): the real `check.sql` failing on the restored copy (this cluster
+lacks the security review's vault v4, backup reader and TLS) left the live database untouched (same database, the mark still there,
+the copy dropped), and the same restore with `-SkipCheckSql` swapped (the mark gone, the old one kept as `..._before_restore_...`);
+`update.ps1 -DryRun`: the roll back preflight passed with the restore login's variable set and refused without it. A restore with the
+real `check.sql` passing waits for a cluster built from the security review's SQL.
 
 NOT rehearsed: anything on 10.0.0.205, 10.0.1.98 or the NAS; Windows services (no service was created on the development PC: the
 programs ran as plain processes with the services' settings); Caddy (not on the development PC: the proof's small path proxy stood in
