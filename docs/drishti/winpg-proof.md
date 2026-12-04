@@ -156,9 +156,9 @@ cases). Raw results: ckpg\logs\int-b*.json.
 | 3 | ccess-migration "revoked grant stays revoked ... for everybody" (1) | ccess_migrate_legacy_test refuses ("visible stores would change for person ...") because of a person left behind by the first, interrupted run of the day before | proof setup (left-over test data) |
 | 4 | contract-p2-5b stale-name scan (1), p2-5c-2-import same scan (1) | inventory_stale_name_scan() names mon_window_create, mon_worker_apply, mon_worker_snapshot (M-1 central monitoring) | **the same on the dev Supabase database** (read-only check): a repository issue of M-1, not of this layout |
 | 5 | contract-p2-5b code guard (1) | the grep of application code for the legacy shape finds one hit | not database related (reads the copy's source); same cause expected on the dev stack |
-| 6 | entry-points playback, fast playback, separate counts (3) | the fast-playback stream answers 502 through the fake go2rtc/remux path | **not explained yet**; repeated once with the same result; may be the test environment (fakes, no .env.local values such as DEMO_VIDEO), may be real |
+| 6 | entry-points playback, fast playback, separate counts (3) | the fast-playback stream answers 502 through the fake go2rtc/remux path | **explained in DW-1 (section 11): test environment** (the test relies on `DEMO_VIDEO=1` from the dev `.env.local`; not a database difference) |
 | 7 | 
-vr-login-state-db "a new saved password starts again at once" (1) | the login gate answers differently after a new password is saved (expected efused) | **not explained yet**; repeated once with the same result; touches the saved-login version kept with the Vault secret, so it may be a real difference of the Vault layer (to check first) |
+vr-login-state-db "a new saved password starts again at once" (1) | the login gate answers differently after a new password is saved (expected efused) | **explained and fixed in DW-1 (section 11)**: a real difference of the Vault layer (`vault.update_secret` re-encrypted an unchanged password) |
 
 Not run: ackup-restore.test.ts (dev container hard-coded; section 7 is the manual equivalent), unit tests, 
 pm run dev against the
@@ -209,3 +209,69 @@ as today with `supabase_admin`. The key file must be backed up separately and en
 PostgreSQL 17.10 (Windows, EnterpriseDB build, local binaries; dev stack 17.11), PostgREST 16.4, Supabase Auth v2.197.0
 (`2.197.0-win-proof`, Go 1.27.4 windows/amd64, CGO off), Node.js 24.14.0, supabase-js from the repository, Next.js 16.3.8 (not run).
 Files of the proof (kept outside the repository): the scratch `ckpg` folder (bootstrap, vault, runner, proof, proxy, shim, logs).
+
+## 11. DW-1 part 1 (2026-12-04): what is now permanent, and the re-run
+
+Status: done on the development PC only (the throwaway cluster on 127.0.0.1:55440 and disposable databases of the dev stack). **Nothing
+here is verified on the CityKart servers**; the `deploy/windows/postgres` files stay DRAFT, NOT REVIEWED (section 8: the security
+review).
+
+**Patches P1-P3 are now in the repository** (no apply-time patch any more):
+
+- P1: migration 0002 creates `supabase_vault` only when there is no `vault` schema and the extension is available; with neither it
+  stops with a message naming `deploy/windows/postgres/vault.sql`.
+- P2: `public.db_owner_role()` (the owner of the current database, from `pg_database.datdba`) replaces the literal `'postgres'` in the
+  role checks, `privilege_violations()` and its self-test, `credential_purpose_allowed`, the MFA owner functions and the inventory and
+  endpoint guards; default privileges are set `FOR ROLE` the current owner. The edited old files (0002, 0004, 0033, 0035, 0036, 0039,
+  0044, 0048-0051, 0053-0055, 0058-0061) are only those that could not run on plain PostgreSQL; the latest definitions are re-applied by
+  **migration 0066** (`20261021000066_dw1_plain_postgres.sql`, rollback in `supabase/rollback`), so a database migrated with the old
+  texts (the dev stack, HO) ends with the same functions as a new one.
+- P3: no `NOCREATEDB` in 0033, 0053 and 0058; a DO block sets it only on a role that has CREATEDB.
+- Proof that the Supabase result is unchanged: two disposable databases on the dev stack (old texts + 0066, against new texts + 0066,
+  applied by the runner as `postgres`): `pg_dump -s` identical (except the random restrict keys), data identical after the uuids and
+  times are normalised, row counts equal, `privilege_violations()` empty on both, the Vault reported as `supabase_vault`. The dev
+  database itself took 0066 with `npx supabase migration up --local`.
+
+**Migration runner** `scripts/db-migrate.mjs` (`scripts/lib/migration-runner.mjs`): applies the pending files in order as the database
+owner (refuses any other login) and records them in `supabase_migrations.schema_migrations` as the Supabase CLI does (the split
+statements were compared with the dev database's records: identical for every file that was not edited after it was applied, and for
+0066 applied by the CLI). It refuses a gap, a file out of order, a changed file, a bad name or a duplicate version before changing
+anything; `--dry-run` prints the plan. Each file is one transaction with its record. `update.ps1` and `restore.ps1` use it with
+`MigrationMode = 'Runner'` (`Database.Mode = 'Direct'`, `PgBin`): the update reads its plan in the preflight, before anything is built
+or stopped. Note: on a database migrated before DW-1 the runner refuses the edited files as "changed"; it is meant for Drishti's own new
+server, where every file is applied by it.
+
+**deploy/windows/postgres**: `vault.sql` version 3 (key rotation `vault.rotate_key(path)` in one transaction; the MAC compared without
+an early exit; an unchanged value saved again keeps its stored text, see below); `check.sql` (read-only check for the DBA, exit code 3
+on a failure); `README.md` (install order, key rotation). The Health page's Vault check names the implementation and its version
+(`ops_health_status()` from 0066; "Drishti Vault on pgcrypto, root key in a file (version 3)" here, "Supabase Vault (supabase_vault
+0.3.1)" on the dev stack).
+
+**The four unexplained failures of section 6:**
+
+- #7 nvr-login-state-db "a new saved password starts again at once; re-saving the same password does not": **ours, fixed**.
+  `nvr_login_version()` (0048) hashes the stored text of the secret. supabase_vault encrypts with the secret's own fixed nonce, so the
+  same password gives the same text; the replacement used a new random IV on every save, so re-saving the same password looked like a
+  new login. `vault.update_secret` now keeps the stored text when the value is unchanged (a stored text that does not decrypt is
+  replaced). Side effect recorded in README.md: a key rotation changes every text, so each NVR's login state starts again once.
+- #6 entry-points (3 tests): **test environment, not a database difference**. The test's NVR is on 127.0.0.1 and the test relies on
+  `DEMO_VIDEO=1` from the dev `.env.local` (a loopback NVR is then a demo source). Without it the live test claims the shared login
+  attempt (go2rtc never reports it in the fake), so the playback tests wait for it ("cannot be reached right now"; 502). With
+  `DEMO_VIDEO=1` in the test process all 7 pass on this stack.
+
+**Re-run** (2026-12-04, PostgreSQL 17.10 throwaway cluster, fresh database from the bootstrap template, all **66 migrations applied by
+the runner with no patch**, then `supabase/seed.sql`, then `check.sql`: "RESULT: every check passed"; `privilege_violations()` 0 rows;
+a second runner run: nothing to apply). Integration suite from a repository copy as in section 6 (port 55441, the docker shim,
+`backup-restore` excluded, `DEMO_VIDEO=1` as on the dev stack), 8 foreground batches: **101 files, 1,329 tests: 1,299 passed, 9 failed,
+21 skipped**. The dev database's auth audit rows did not change during the batches. The 9:
+
+| Test | Cause |
+|---|---|
+| final-cleanup-db Y-R1, final-fix-y-db M-3 | proof setup, as section 6 #1 and #2 (the owner is not `postgres` and is not a member of the API roles) |
+| contract-p2-5b (2), p2-5c-2-import (1) | as section 6 #4 and #5 (M-1 function names in the stale-name scan; the code guard): the same on the dev stack |
+| service-roles-round1 M-10 | `docker logs --since` returns nothing here (environment, as on the dev stack) |
+| ops-audit-db ops_health_status | the test expected `vault` to be `{ ok: true }`; updated for 0066 (passes now) |
+| release1-exit EX-3.2 | the copy was made without the PNG screenshots; passes with them |
+| central-monitoring-perf | **new finding, not fixed (lib/central is out of scope)**: the M-1 dashboard query exceeds its 1 s budget (3.5 s, then the 8 s statement timeout) with PostgreSQL's default `effective_cache_size` (4 GB); with the dev stack's value (128 MB) it takes 49 ms. A plan that depends on this setting is a risk on the CityKart server (default settings); to be looked at with M-1 |
+
+Raw results: ckpg\logs\int-dw1-*.json (outside the repository).

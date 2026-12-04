@@ -43,7 +43,7 @@ the Supabase sign-in service (password, two-step codes, user administration; tab
 |---|---|---|
 | Data API (PostgREST) | official Windows x64 program (release v16.6 seen), a service on the app server | not tried |
 | Sign-in service (Supabase Auth) | **no official Windows build** (release v2.198.0 assets seen); build from source for Windows, or run the Linux build under WSL2 with Docker Engine | unproven: the main risk |
-| Vault | **no documented Windows support** (C extension, needs libsodium); replace the four `vault` objects with a compatible layer on `pgcrypto`, encryption key kept outside the database, security reviewed | not designed |
+| Vault | **no documented Windows support** (C extension, needs libsodium); replace the four `vault` objects with a compatible layer on `pgcrypto`, encryption key kept outside the database, security reviewed | drafted (`deploy/windows/postgres/vault.sql`, DW-1: key rotation, constant-time check); proved on a throwaway cluster on the development PC only; DRAFT, NOT REVIEWED |
 | Roles and schemas | `anon`, `authenticated`, `service_role`, `authenticator` and the service roles are server-wide in PostgreSQL | check for clashes with other applications on 10.0.0.205 |
 | Backups | `backup.ps1` Direct mode plus a copy to the NAS; the key copy encrypted and kept apart from the dumps | script change needed |
 
@@ -76,7 +76,8 @@ domain-joined).
    parameters.
 4. The superuser runs `deploy/windows/postgres/bootstrap.sql` (DRAFT, NOT REVIEWED until the review in docs/drishti/winpg-proof.md
    section 8): it creates `ckdrishti_owner` and the database `ckdrishti` in this instance. If `ckdrishti` was already made in the
-   SHARED instance, it is not used for Drishti.
+   SHARED instance, it is not used for Drishti. The whole install order (bootstrap, Supabase Auth, the migrations with
+   `scripts/db-migrate.mjs`, then the read-only `check.sql` the superuser runs) is in `deploy/windows/postgres/README.md` (DRAFT).
 5. The Vault key file (64 hex characters), readable only by this instance's service account, and an encrypted copy kept apart
    from the database backups.
 6. Backups of this instance (who, how often, where on the NAS) and the restore owner (restores need a superuser).
