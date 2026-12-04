@@ -19,6 +19,25 @@ export async function diskInfo(dir: string): Promise<DiskInfo | null> {
   }
 }
 
+/**
+ * DW-2 fix round 1 (R5): the expiry of the anon and service_role keys when Drishti signed them (iss "drishti": a self-run data API,
+ * scripts/gen-secrets.mjs --data-services); undefined on a Supabase stack (its own keys). Only the exp claim is read: the signature is
+ * PostgREST's and Auth's business, and nothing of a key is ever shown.
+ */
+export function apiKeyExpiries(env: Record<string, string | undefined>): { name: string; exp: number | null }[] | undefined {
+  const keys: [string, string | undefined][] = [['NEXT_PUBLIC_SUPABASE_ANON_KEY', env.NEXT_PUBLIC_SUPABASE_ANON_KEY], ['SUPABASE_SERVICE_ROLE_KEY', env.SUPABASE_SERVICE_ROLE_KEY]]
+  const claims = keys.map(([name, jwt]) => {
+    try {
+      const c = JSON.parse(Buffer.from(String(jwt ?? '').split('.')[1] ?? '', 'base64url').toString('utf8')) as { iss?: unknown; exp?: unknown }
+      return { name, iss: c.iss, exp: typeof c.exp === 'number' && Number.isFinite(c.exp) ? c.exp : null }
+    } catch {
+      return { name, iss: undefined, exp: null }
+    }
+  })
+  if (!claims.some((c) => c.iss === 'drishti')) return undefined
+  return claims.map(({ name, exp }) => ({ name, exp }))
+}
+
 export function readDetailedHealth(env: Record<string, string | undefined> = process.env): Promise<DetailedHealth> {
   const admin = createAdminClient()
   return collectHealth({
@@ -36,6 +55,8 @@ export function readDetailedHealth(env: Record<string, string | undefined> = pro
     expectedMigration: () => expectedMigration(process.cwd(), env),
     production: isProductionMode(env),
     workerExpected: (env.DRISHTI_WORKER_EXPECTED ?? '').trim().toLowerCase() !== 'false',
+    // NEXT_PUBLIC_SUPABASE_ANON_KEY is inlined at build time: process.env gives the key the pages were built with.
+    apiKeys: apiKeyExpiries({ ...env, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? env.NEXT_PUBLIC_SUPABASE_ANON_KEY }),
   })
 }
 

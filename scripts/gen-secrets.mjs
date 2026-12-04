@@ -22,6 +22,9 @@
 //                                                        keys and the API address filled into the other files, and new passwords for
 //                                                        the logins authenticator and drishti_auth (inside the files only: the DBA sets
 //                                                        them on the database server; install-citykart.md)
+//   node scripts/gen-secrets.mjs --rotate-service-keys --config-dir <folder> [--dry-run]
+//                                                        DW-2 fix round 1: new anon and service_role keys under the existing JWT
+//                                                        secret, in web.env (names and expiry dates printed only; then update.ps1)
 //
 // After writing: restart the processes that read the changed keys (docs/drishti/runbooks/secret-rotation.md says which).
 import { execSync } from 'node:child_process'
@@ -30,7 +33,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnvOutput } from './lib/env-output.mjs'
 import { ALL_KEYS, plan, render, SERVICE_KEYS, valueFor } from './lib/gen-secrets-core.mjs'
-import { dataServiceSettings, insideDir, PRODUCTION_FILES, productionEnvFiles } from './lib/prod-env.mjs'
+import { dataServiceSettings, envValue, insideDir, PRODUCTION_FILES, productionEnvFiles, rotateApiKeysText } from './lib/prod-env.mjs'
 import { lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
 
 const args = process.argv.slice(2)
@@ -46,6 +49,56 @@ const fail = (message) => {
   process.exit(1)
 }
 const list = (v) => new Set(String(v).split(',').map((s) => s.trim()).filter(Boolean))
+
+// DW-2 fix round 1 (R5): --rotate-service-keys --config-dir <folder>: new anon and service_role keys (one year) signed with the
+// existing JWT secret (PGRST_JWT_SECRET of postgrest.env), written into web.env in place of the old ones. Everything is computed first;
+// the new text goes into a locked temporary copy, then web.env is rewritten in place (its access rules kept); if that write fails the
+// old text is put back. Names and expiry dates only are printed. Then: update.ps1 (the anon key is built into the pages), which
+// restarts the services (secret-rotation.md).
+if (args.includes('--rotate-service-keys')) {
+  const dirArg = valueOf('config-dir')
+  if (!dirArg) fail('--rotate-service-keys needs --config-dir <folder> (the folder of web.env and postgrest.env, for example C:\\Drishti\\config).')
+  const dir = path.resolve(dirArg)
+  const webFile = path.join(dir, 'web.env')
+  const restFile = path.join(dir, 'postgrest.env')
+  for (const f of [webFile, restFile]) if (!existsSync(f)) fail(`${f} is missing: nothing was changed (the keys of a self-run data API live in web.env, signed with the secret of postgrest.env).`)
+  const before = readFileSync(webFile, 'utf8')
+  let result
+  try {
+    result = rotateApiKeysText({ webEnv: before, jwtSecret: envValue(readFileSync(restFile, 'utf8'), 'PGRST_JWT_SECRET') ?? '' })
+  } catch (e) {
+    fail(String(e instanceof Error ? e.message : e))
+  }
+  const when = Object.entries(result.expires).map(([k, exp]) => `${k} (valid until ${new Date(exp * 1000).toISOString().slice(0, 10)})`)
+  if (args.includes('--dry-run')) {
+    console.log(`Dry run (nothing written): would replace ${when.join(' and ')} in ${webFile}.`)
+    process.exit(0)
+  }
+  const work = lockedWorkDir(dir)
+  try {
+    const tmp = path.join(work.dir, `web.env.tmp-${process.pid}`)
+    writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' })
+    lockPath(tmp)
+    writeFileSync(tmp, result.text, { mode: 0o600 })
+    try {
+      writeFileSync(webFile, result.text)
+    } catch (e) {
+      try { writeFileSync(webFile, before) } catch { /* the complete new text stays in the locked temporary copy */ }
+      fail(`web.env could not be written (${e instanceof Error ? e.message : e}); the old keys were put back.`)
+    }
+    if (readFileSync(webFile, 'utf8') !== result.text) {
+      writeFileSync(webFile, before)
+      fail('web.env did not read back as written; the old keys were put back.')
+    }
+    rmSync(tmp, { force: true })
+  } finally {
+    work.done()
+  }
+  console.log(`Replaced ${when.join(' and ')} in ${webFile}.`)
+  console.log('Next: run deploy\\windows\\update.ps1 with the running release (the anon key is built into the pages); it rebuilds and restarts the')
+  console.log('services, which then use the new keys (docs/drishti/runbooks/secret-rotation.md, "API keys of a self-run data API").')
+  process.exit(0)
+}
 
 // P5.4: --production --out-dir <folder> writes the production skeleton, one file per Windows service (web.env, worker.env,
 // gateway.env, go2rtc.env), to a folder OUTSIDE the repository, never over an existing file. Names only are printed.

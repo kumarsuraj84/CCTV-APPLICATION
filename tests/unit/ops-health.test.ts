@@ -230,6 +230,38 @@ describe('assessHealth (P5.4)', () => {
     expect(text).not.toMatch(/token|password|secret/i)
   })
 
+  it('DW-2 fix round 1 (R5): the API keys of a self-run data API: ok, a warning 60 days before, failed once expired; absent on a Supabase stack', () => {
+    const now = new Date('2026-10-23T06:00:00Z')
+    const s = now.getTime() / 1000
+    const keys = (a: number | null, b: number | null) => [{ name: 'NEXT_PUBLIC_SUPABASE_ANON_KEY', exp: a }, { name: 'SUPABASE_SERVICE_ROLE_KEY', exp: b }]
+    expect(assessHealth(inputs({ now })).checks.some((c) => c.key === 'apikeys')).toBe(false)
+    const ok = assessHealth(inputs({ now, apiKeys: keys(s + 300 * 86400, s + 300 * 86400) }))
+    expect(ok.status).toBe('ok')
+    expect(check(ok, 'apikeys').state).toBe('ok')
+    expect(check(ok, 'apikeys').summary).toBe('Valid for 300 more days (renewed yearly; a warning 60 days before).')
+    expect(check(ok, 'apikeys').facts).toEqual([['NEXT_PUBLIC_SUPABASE_ANON_KEY', 'valid until 2027-08-19'], ['SUPABASE_SERVICE_ROLE_KEY', 'valid until 2027-08-19']])
+    const soon = assessHealth(inputs({ now, apiKeys: keys(s + 300 * 86400, s + 59 * 86400 + 10) }))
+    expect(soon.status).toBe('ok')
+    expect(check(soon, 'apikeys').state).toBe('warning')
+    expect(check(soon, 'apikeys').summary).toMatch(/^The first of them expires in 59 days\. Renew both: node scripts\/gen-secrets\.mjs --rotate-service-keys/)
+    expect(check(assessHealth(inputs({ now, apiKeys: keys(s + 61 * 86400, s + 61 * 86400) })), 'apikeys').state).toBe('ok')
+    const gone = assessHealth(inputs({ now, apiKeys: keys(s + 300 * 86400, s - 1) }))
+    expect(gone.status).toBe('degraded')
+    expect(check(gone, 'apikeys').state).toBe('failed')
+    expect(check(gone, 'apikeys').summary).toMatch(/^Expired: SUPABASE_SERVICE_ROLE_KEY\. /)
+    expect(check(assessHealth(inputs({ now, apiKeys: keys(null, s + 300 * 86400) })), 'apikeys').state).toBe('warning')
+  })
+
+  it('DW-2 fix round 1 (R5): apiKeyExpiries reads only the exp of keys Drishti signed (iss drishti); never a key itself', async () => {
+    const { apiKeyExpiries } = await import('@/lib/ops/health-server')
+    const jwt = (claims: object) => `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`
+    expect(apiKeyExpiries({ NEXT_PUBLIC_SUPABASE_ANON_KEY: jwt({ iss: 'supabase-demo', exp: 1983812996 }), SUPABASE_SERVICE_ROLE_KEY: jwt({ iss: 'supabase-demo', exp: 1983812996 }) })).toBeUndefined()
+    expect(apiKeyExpiries({ NEXT_PUBLIC_SUPABASE_ANON_KEY: jwt({ iss: 'drishti', role: 'anon', exp: 1800000000 }), SUPABASE_SERVICE_ROLE_KEY: 'not a jwt' })).toEqual([
+      { name: 'NEXT_PUBLIC_SUPABASE_ANON_KEY', exp: 1800000000 }, { name: 'SUPABASE_SERVICE_ROLE_KEY', exp: null },
+    ])
+    expect(apiKeyExpiries({})).toBeUndefined()
+  })
+
   it('publicStatus is the status only', () => {
     expect(publicStatus(assessHealth(inputs()))).toEqual({ status: 'ok' })
     expect(publicStatus(assessHealth(inputs({ db: { ok: false }, worker: null })))).toEqual({ status: 'degraded' })

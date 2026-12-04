@@ -11,7 +11,7 @@ import { mfaHealthCheck } from '@/lib/security/production-checks' // final fix Y
 // an address or an error text from the database: only states, ages, counts and the migration level.
 
 export type CheckState = 'ok' | 'warning' | 'failed' | 'unknown'
-export type CheckKey = 'database' | 'vault' | 'gateway' | 'worker' | 'clock' | 'migrations' | 'disk' | 'cleanup' | 'fixtures' | 'backup' | 'mfa'
+export type CheckKey = 'database' | 'vault' | 'gateway' | 'worker' | 'clock' | 'migrations' | 'disk' | 'cleanup' | 'fixtures' | 'backup' | 'mfa' | 'apikeys'
 export type HealthCheck = { key: CheckKey; label: string; state: CheckState; summary: string; facts: [string, string][] }
 export type DetailedHealth = { status: 'ok' | 'degraded'; build: string; checkedAt: string; checks: HealthCheck[] }
 
@@ -43,6 +43,11 @@ export type HealthInputs = {
   production?: boolean
   /** Final review C-I5: false when the worker is kept stopped on purpose (DRISHTI_WORKER_EXPECTED=false). */
   workerExpected?: boolean
+  /**
+   * DW-2 fix round 1 (R5): the expiry (JWT exp, seconds) of the anon and service_role keys of a self-run data API (keys Drishti signed,
+   * scripts/gen-secrets.mjs). Absent on a Supabase stack (its keys are Supabase's): then there is no such check. exp null = not readable.
+   */
+  apiKeys?: { name: string; exp: number | null }[]
 }
 
 /** More than this between two clocks is a warning (the same 30 s as the worker's own warning, docs/drishti/worker-lease.md section 9). */
@@ -263,9 +268,31 @@ function backup(i: HealthInputs): HealthCheck {
   return { ...base, state: 'ok', facts, summary: `The last good backup was ${ago(ageSec)}.` }
 }
 
+/**
+ * DW-2 fix round 1 (R5): the anon and service_role keys of a self-run data API live one year (a leaked service_role key stops working
+ * by itself within a year); they are renewed with scripts/gen-secrets.mjs --rotate-service-keys and an update (secret-rotation.md).
+ * A warning API_KEY_WARN_DAYS before; failed once expired (sign-in administration and the data API refuse them then).
+ */
+export const API_KEY_WARN_DAYS = 60
+function apiKeys(i: HealthInputs): HealthCheck | null {
+  if (!i.apiKeys || i.apiKeys.length === 0) return null
+  const base = { key: 'apikeys' as const, label: 'API keys (anon and service_role)' }
+  const nowSec = i.now.getTime() / 1000
+  const facts: [string, string][] = i.apiKeys.map((k) => [k.name, k.exp === null ? 'expiry not readable' : `valid until ${new Date(k.exp * 1000).toISOString().slice(0, 10)}`])
+  const how = 'Renew both: node scripts/gen-secrets.mjs --rotate-service-keys --config-dir <the configuration folder>, then deploy/windows/update.ps1 (docs/drishti/runbooks/secret-rotation.md).'
+  const unreadable = i.apiKeys.filter((k) => k.exp === null).map((k) => k.name)
+  const expired = i.apiKeys.filter((k) => k.exp !== null && k.exp <= nowSec).map((k) => k.name)
+  if (expired.length > 0) return { ...base, state: 'failed', facts, summary: `Expired: ${expired.join(', ')}. Signing in, user administration and the data API refuse an expired key. ${how}` }
+  if (unreadable.length > 0) return { ...base, state: 'warning', facts, summary: `The expiry of ${unreadable.join(', ')} cannot be read. ${how}` }
+  const soonest = Math.min(...i.apiKeys.map((k) => k.exp as number))
+  const days = Math.floor((soonest - nowSec) / 86400)
+  if (days < API_KEY_WARN_DAYS) return { ...base, state: 'warning', facts, summary: `The first of them expires in ${days} day${days === 1 ? '' : 's'}. ${how}` }
+  return { ...base, state: 'ok', facts, summary: `Valid for ${days} more days (renewed yearly; a warning ${API_KEY_WARN_DAYS} days before).` }
+}
+
 /** The judgement of every check. "degraded" when any check failed; warnings and unknowns alone keep "ok". */
 export function assessHealth(i: HealthInputs): DetailedHealth {
-  const checks = [database(i), vault(i), gateway(i), worker(i), clock(i), migrations(i), disk(i), cleanup(i), fixtures(i), backup(i), mfaHealthCheck(i.db.ok ? (i.db.status as Parameters<typeof mfaHealthCheck>[0]) : null, i.production === true)]
+  const checks = [database(i), vault(i), gateway(i), worker(i), clock(i), migrations(i), disk(i), cleanup(i), fixtures(i), backup(i), mfaHealthCheck(i.db.ok ? (i.db.status as Parameters<typeof mfaHealthCheck>[0]) : null, i.production === true), apiKeys(i)].filter((c): c is HealthCheck => c !== null)
   return { status: checks.some((c) => c.state === 'failed') ? 'degraded' : 'ok', build: i.build, checkedAt: i.now.toISOString(), checks }
 }
 
@@ -284,6 +311,8 @@ export type HealthDeps = {
   timeoutMs?: number
   production?: boolean
   workerExpected?: boolean
+  /** DW-2 fix round 1 (R5): see HealthInputs.apiKeys. */
+  apiKeys?: HealthInputs['apiKeys']
 }
 
 const within = <T>(p: Promise<T>, ms: number): Promise<T> =>
@@ -305,7 +334,7 @@ export async function collectHealth(d: HealthDeps): Promise<DetailedHealth> {
   } catch {
     expected = null
   }
-  return assessHealth({ build: d.build, now: d.now(), db, worker: w, gateway: g, expectedMigration: expected, disk, production: d.production, workerExpected: d.workerExpected })
+  return assessHealth({ build: d.build, now: d.now(), db, worker: w, gateway: g, expectedMigration: expected, disk, production: d.production, workerExpected: d.workerExpected, apiKeys: d.apiKeys })
 }
 
 /**

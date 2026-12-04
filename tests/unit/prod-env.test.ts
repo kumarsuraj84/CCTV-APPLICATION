@@ -204,4 +204,41 @@ describe('data services (DW-2)', () => {
     expect(() => run('--production', '--data-services', '--out-dir', dir)).toThrow()
     expect(() => run('--production', '--data-services', '--out-dir', path.join(dir, 'x'), '--public-url', 'http://plain.example')).toThrow()
   })
+  it('fix round 1 (R5): --rotate-service-keys: new anon and service_role keys under the same JWT secret, in place, names and dates only', async () => {
+    const { rotateApiKeysText, envValue } = await import('@/scripts/lib/prod-env.mjs')
+    run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--public-url', 'https://drishti.example.test')
+    const webFile = path.join(dir, 'web.env')
+    const before = readFileSync(webFile, 'utf8')
+    const old = parse(before)
+    const secret = parse(readFileSync(path.join(dir, 'postgrest.env'), 'utf8')).PGRST_JWT_SECRET
+    // A dry run writes nothing.
+    const dry = run('--rotate-service-keys', '--config-dir', dir, '--dry-run')
+    expect(dry).toMatch(/Dry run \(nothing written\): would replace NEXT_PUBLIC_SUPABASE_ANON_KEY \(valid until \d{4}-\d{2}-\d{2}\) and SUPABASE_SERVICE_ROLE_KEY/)
+    expect(readFileSync(webFile, 'utf8')).toBe(before)
+    const out = run('--rotate-service-keys', '--config-dir', dir)
+    const after = readFileSync(webFile, 'utf8')
+    const now = parse(after)
+    for (const k of ['NEXT_PUBLIC_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']) {
+      expect(now[k]).not.toBe(old[k])
+      expect(out).not.toContain(now[k])
+      expect(out).not.toContain(old[k])
+      expect(out).toContain(k)
+    }
+    expect(peekClaims(now.NEXT_PUBLIC_SUPABASE_ANON_KEY)?.role).toBe('anon')
+    expect(peekClaims(now.SUPABASE_SERVICE_ROLE_KEY)?.role).toBe('service_role')
+    const exp = peekClaims(now.SUPABASE_SERVICE_ROLE_KEY)?.exp as number
+    expect(exp - Math.floor(Date.now() / 1000)).toBeGreaterThan(364 * 24 * 3600)
+    // Every other line is unchanged (the per-service keys, the secrets, the comments, the line ends).
+    expect(after.split('\r\n').filter((l) => !/^(NEXT_PUBLIC_SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)=/.test(l))).toEqual(before.split('\r\n').filter((l) => !/^(NEXT_PUBLIC_SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)=/.test(l)))
+    expect(out).not.toContain(secret)
+    // The pure part: refused for a key signed with another secret, or a missing line; nothing is returned to write then.
+    expect(() => rotateApiKeysText({ webEnv: after, jwtSecret: 'another-secret-that-is-long-enough-1234567' })).toThrow(/not a anon key signed with this JWT secret|not a service_role key/)
+    expect(() => rotateApiKeysText({ webEnv: 'A=1\r\n', jwtSecret: secret })).toThrow(/NEXT_PUBLIC_SUPABASE_ANON_KEY is missing or empty/)
+    expect(() => rotateApiKeysText({ webEnv: after, jwtSecret: 'short' })).toThrow(/PGRST_JWT_SECRET/)
+    expect(envValue('X="q"\nY=2', 'X')).toBe('q')
+    // Without postgrest.env the script refuses and changes nothing.
+    rmSync(path.join(dir, 'postgrest.env'))
+    expect(() => run('--rotate-service-keys', '--config-dir', dir)).toThrow()
+    expect(readFileSync(webFile, 'utf8')).toBe(after)
+  })
 })

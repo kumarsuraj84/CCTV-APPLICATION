@@ -2,10 +2,10 @@
 // (deploy/production.env.example is the annotated template of the same lines). Generated values come from gen-secrets-core.mjs (43
 // characters of base64url per secret, one database key per service role); the values shared between services are generated once.
 // Nothing here prints or writes: scripts/gen-secrets.mjs --production does, to a folder outside the repository.
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { valueFor } from './gen-secrets-core.mjs'
-import { signApiKey } from './service-jwt.mjs'
+import { peekClaims, signApiKey } from './service-jwt.mjs'
 
 const COMMON = [
   ['DRISHTI_ENV', 'production'], ['NODE_ENV', 'production'], ['TZ', 'Asia/Kolkata'],
@@ -186,4 +186,46 @@ export function dataServiceSettings(o = {}) {
     },
     logins: ['authenticator', 'drishti_auth'],
   }
+}
+
+/**
+ * DW-2 fix round 1 (R5): the env lines that hold the two API keys of a self-run data API (anon and service_role), and where they are
+ * (web.env only: the gateway and the worker use their own per-service keys).
+ */
+export const API_KEY_LINES = { anon: 'NEXT_PUBLIC_SUPABASE_ANON_KEY', service_role: 'SUPABASE_SERVICE_ROLE_KEY' }
+
+/** The value of one `KEY=value` line of an env text (quotes removed), or undefined. */
+export function envValue(text, key) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line)
+    if (m && m[1] === key) return m[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1')
+  }
+  return undefined
+}
+
+/**
+ * DW-2 fix round 1 (R5): new anon and service_role keys signed with the EXISTING JWT secret (PostgREST and Auth keep theirs, so the
+ * sessions and every other key stay valid), put into the text of web.env in place of the old ones. Pure: nothing is read or written.
+ * Refuses when a line is missing or the old key was not signed with this secret (a web.env of another installation).
+ * @param {{ webEnv: string, jwtSecret: string, now?: number, lifetimeSec?: number }} o
+ * @returns {{ text: string, expires: Record<string, number> }}
+ */
+export function rotateApiKeysText(o) {
+  if (typeof o.jwtSecret !== 'string' || o.jwtSecret.length < 32) throw new Error('The JWT secret (PGRST_JWT_SECRET of postgrest.env) is missing or shorter than 32 characters.')
+  let text = String(o.webEnv)
+  /** @type {Record<string, number>} */
+  const expires = {}
+  for (const [role, key] of Object.entries(API_KEY_LINES)) {
+    const old = envValue(text, key)
+    if (!old) throw new Error(`${key} is missing or empty in web.env: nothing was changed.`)
+    const parts = old.split('.')
+    const claims = peekClaims(old)
+    const sig = parts.length === 3 ? createHmac('sha256', o.jwtSecret).update(`${parts[0]}.${parts[1]}`).digest('base64url') : ''
+    if (!claims || claims.role !== role || sig !== parts[2]) throw new Error(`${key} in web.env is not a ${role} key signed with this JWT secret: nothing was changed (is it the same installation?).`)
+    const fresh = signApiKey(o.jwtSecret, role, { now: o.now, lifetimeSec: o.lifetimeSec })
+    expires[key] = /** @type {number} */ (peekClaims(fresh)?.exp)
+    const re = new RegExp(`^(\s*${key}\s*=).*$`, 'm')
+    text = text.replace(re, (_m, head) => `${head}${fresh}`)
+  }
+  return { text, expires }
 }
