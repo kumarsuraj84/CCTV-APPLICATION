@@ -48,3 +48,21 @@ export function peekClaims(jwt) {
     return null
   }
 }
+
+/** DW-2: the two API keys of a self-run data API (no Supabase stack): the anon key and the service_role key PostgREST and Auth accept. */
+export const API_KEY_ROLES = ['anon', 'service_role']
+
+/**
+ * DW-2: an API key (`anon` or `service_role`) signed with the JWT secret of the self-run PostgREST and Supabase Auth
+ * (deploy/windows: postgrest.env and auth.env). Same shape as a service key; `lifetimeSec` defaults to one year as well.
+ */
+export function signApiKey(secret, role, o = {}) {
+  if (typeof secret !== 'string' || secret.length < 32) throw new Error('The JWT secret must be at least 32 characters.')
+  if (!API_KEY_ROLES.includes(role)) throw new Error('Unknown API key role.')
+  const now = Number.isInteger(o.now) ? o.now : Math.floor(Date.now() / 1000)
+  const lifetime = Number.isInteger(o.lifetimeSec) && o.lifetimeSec > 0 ? o.lifetimeSec : 365 * 24 * 3600
+  const header = b64({ alg: 'HS256', typ: 'JWT' })
+  const payload = b64({ iss: 'drishti', role, iat: now, exp: now + lifetime, jti: o.keyId ? String(o.keyId) : randomUUID() })
+  const sig = createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url')
+  return `${header}.${payload}.${sig}`
+}

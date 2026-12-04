@@ -14,6 +14,14 @@
 //                                                        P5.4: the production skeleton, one file per Windows service (web.env,
 //                                                        worker.env, gateway.env, go2rtc.env), outside the repository only, never over
 //                                                        an existing file
+//   node scripts/gen-secrets.mjs --production --data-services --out-dir <folder> [--db-host H] [--db-port P] [--db-name N]
+//                                                        [--public-url https://...] [--jwt-secret-env NAME]
+//                                                        DW-2: a plain PostgreSQL server without the Supabase stack: also
+//                                                        postgrest.env and auth.env for the services DrishtiPostgrest and DrishtiAuth,
+//                                                        a JWT secret (generated unless --jwt-secret-env), the anon and service_role
+//                                                        keys and the API address filled into the other files, and new passwords for
+//                                                        the logins authenticator and drishti_auth (inside the files only: the DBA sets
+//                                                        them on the database server; install-citykart.md)
 //
 // After writing: restart the processes that read the changed keys (docs/drishti/runbooks/secret-rotation.md says which).
 import { execSync } from 'node:child_process'
@@ -22,7 +30,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnvOutput } from './lib/env-output.mjs'
 import { ALL_KEYS, plan, render, SERVICE_KEYS, valueFor } from './lib/gen-secrets-core.mjs'
-import { insideDir, PRODUCTION_FILES, productionEnvFiles } from './lib/prod-env.mjs'
+import { dataServiceSettings, insideDir, PRODUCTION_FILES, productionEnvFiles } from './lib/prod-env.mjs'
 import { lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
 
 const args = process.argv.slice(2)
@@ -47,12 +55,26 @@ if (args.includes('--production')) {
   const target = path.resolve(outDir)
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   if (insideDir(target, repo)) fail('The production env files must not be written inside the repository: choose a folder outside it (for example C:\\Drishti\\config).')
-  const existing = Object.keys(PRODUCTION_FILES).filter((f) => existsSync(path.join(target, f)))
+  const dataServices = args.includes('--data-services')
+  const names = [...Object.keys(PRODUCTION_FILES), ...(dataServices ? ['postgrest.env', 'auth.env'] : [])]
+  const existing = names.filter((f) => existsSync(path.join(target, f)))
   if (existing.length) fail(`Not written: ${existing.join(', ')} already exist in that folder (nothing is overwritten; edit them, or rotate single values with --file <file> --rotate=NAME).`)
   const envName = valueOf('jwt-secret-env')
-  const jwtSecret = envName ? process.env[envName] : undefined
+  let jwtSecret = envName ? process.env[envName] : undefined
   if (envName && (typeof jwtSecret !== 'string' || jwtSecret.length < 32)) fail(`Environment variable ${envName} does not hold a JWT secret of 32 characters or more.`)
-  const files = productionEnvFiles({ jwtSecret })
+  let files
+  if (dataServices) {
+    const publicUrl = valueOf('public-url')
+    if (publicUrl !== undefined && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(publicUrl)) fail('--public-url must be the https address people open, for example https://drishti.citykart.example (no path).')
+    let ds
+    try {
+      ds = dataServiceSettings({ jwtSecret, dbHost: valueOf('db-host'), dbPort: valueOf('db-port'), dbName: valueOf('db-name'), publicUrl })
+    } catch (e) {
+      fail(String(e instanceof Error ? e.message : e))
+    }
+    jwtSecret = ds.jwtSecret
+    files = { ...productionEnvFiles({ jwtSecret, set: ds.set }), ...ds.files }
+  } else files = productionEnvFiles({ jwtSecret })
   if (args.includes('--dry-run')) {
     console.log(`Dry run (nothing written): would write ${Object.keys(files).join(', ')} to ${target}.`)
     process.exit(0)
@@ -75,7 +97,11 @@ if (args.includes('--production')) {
   }
   console.log(`Wrote ${Object.keys(files).join(', ')} to ${target} (each readable by SYSTEM and the Administrators only, until the install grants its service).`)
   if (!jwtSecret) console.log('The database keys are empty: run again per file with --file <file> --jwt-secret-env NAME --only=<KEY> (prints names only).')
-  console.log('Fill the addresses (NEXT_PUBLIC_SUPABASE_URL, SUPABASE_URL, NEXT_PUBLIC_APP_URL, GATEWAY_ALLOWED_ORIGINS) and the project keys in web.env,')
+  if (dataServices) {
+    console.log('postgrest.env and auth.env hold new passwords for the database logins authenticator and drishti_auth: the DBA sets them on the')
+    console.log('database server (\\password authenticator, \\password drishti_auth), copied from the address lines of those files (install-citykart.md).')
+    console.log('The API address and the anon and service_role keys are filled in; check NEXT_PUBLIC_APP_URL, GATEWAY_ALLOWED_ORIGINS and GOTRUE_SITE_URL,')
+  } else console.log('Fill the addresses (NEXT_PUBLIC_SUPABASE_URL, SUPABASE_URL, NEXT_PUBLIC_APP_URL, GATEWAY_ALLOWED_ORIGINS) and the project keys in web.env,')
   console.log('then run deploy\\windows\\drishti-services.ps1 -Action Install (or -Action RepairAcl): it gives each service read access to its own file.')
   process.exit(0)
 }

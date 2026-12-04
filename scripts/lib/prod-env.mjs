@@ -2,8 +2,10 @@
 // (deploy/production.env.example is the annotated template of the same lines). Generated values come from gen-secrets-core.mjs (43
 // characters of base64url per secret, one database key per service role); the values shared between services are generated once.
 // Nothing here prints or writes: scripts/gen-secrets.mjs --production does, to a folder outside the repository.
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { valueFor } from './gen-secrets-core.mjs'
+import { signApiKey } from './service-jwt.mjs'
 
 const COMMON = [
   ['DRISHTI_ENV', 'production'], ['NODE_ENV', 'production'], ['TZ', 'Asia/Kolkata'],
@@ -71,10 +73,13 @@ export function insideDir(target, dir) {
 /**
  * The text of each file. `jwtSecret`: the project's JWT secret, for the four database keys; without it their lines stay empty (fill
  * them later with `node scripts/gen-secrets.mjs --file <file> --jwt-secret-env NAME --only=KEY`).
- * @param {{ jwtSecret?: string, lifetimeSec?: number }} [o]
+ * DW-2: `set` gives values for lines that would otherwise be empty or generated (the API keys and addresses of a self-run data API,
+ * dataServiceSettings below).
+ * @param {{ jwtSecret?: string, lifetimeSec?: number, set?: Record<string, string> }} [o]
  * @returns {Record<string, string>}
  */
 export function productionEnvFiles(o = {}) {
+  const set = o.set ?? {}
   /** @type {Map<string, string>} */
   const generated = new Map()
   const value = (key) => {
@@ -96,9 +101,89 @@ export function productionEnvFiles(o = {}) {
     ]
     for (const [key, def] of spec.lines) {
       if (def === undefined) lines.push(key)
+      else if (Object.prototype.hasOwnProperty.call(set, key)) lines.push(`${key}=${set[key]}`)
       else lines.push(`${key}=${def === null ? value(key) : def}`)
     }
     out[name] = lines.join('\r\n') + '\r\n'
   }
   return out
+}
+
+/**
+ * DW-2: the ports of the self-run data services on the app server (loopback only). The API site of the existing Caddy (deploy/windows/
+ * caddy/drishti.caddy) listens on `api` and routes /auth/v1/* to Auth and /rest/v1/* to PostgREST, as Kong does in a Supabase stack.
+ */
+export const DATA_SERVICE_PORTS = { api: 3220, rest: 3221, auth: 3222 }
+
+const enc = encodeURIComponent
+
+/**
+ * DW-2: the settings of a self-run PostgREST and Supabase Auth (Drishti's own PostgreSQL server, no Supabase stack). Returns the two
+ * env files of the Windows services DrishtiPostgrest and DrishtiAuth, the values to put into web.env, worker.env and gateway.env (`set`:
+ * the API address, the anon and service_role keys), and the names of the two database logins whose passwords the DBA must set to the
+ * generated ones (the values stay in the files: nothing is printed). The JWT secret is generated unless given (`jwtSecret`).
+ * Mirrors the settings proved in docs/drishti/winpg-proof.md (sign-in, two-step codes, the integration suite).
+ * @param {{ jwtSecret?: string, dbHost?: string, dbPort?: number|string, dbName?: string, publicUrl?: string, lifetimeSec?: number,
+ *   authenticatorPassword?: string, authPassword?: string, ports?: { api: number, rest: number, auth: number } }} [o]
+ */
+export function dataServiceSettings(o = {}) {
+  const jwtSecret = o.jwtSecret ?? randomBytes(48).toString('base64url')
+  if (jwtSecret.length < 32) throw new Error('The JWT secret must be at least 32 characters.')
+  const ports = o.ports ?? DATA_SERVICE_PORTS
+  const host = o.dbHost ?? '10.0.0.205'
+  const port = String(o.dbPort ?? 5432)
+  const db = o.dbName ?? 'ckdrishti'
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(db)) throw new Error('The database name must be a plain lower-case name.')
+  if (!/^[A-Za-z0-9.-]+$/.test(host) || !/^\d{1,5}$/.test(port)) throw new Error('The database host and port must be plain values.')
+  const restPw = o.authenticatorPassword ?? randomBytes(32).toString('base64url')
+  const authPw = o.authPassword ?? randomBytes(32).toString('base64url')
+  const api = `http://127.0.0.1:${ports.api}`
+  const publicUrl = o.publicUrl ?? ''
+  const head = (title) => [
+    `# CityKart Drishti production environment: ${title}`,
+    '# Made by scripts/gen-secrets.mjs --production --data-services. Keep it private: readable by this service\'s account and the',
+    '# Administrators only (drishti-services.ps1 -Action Install). Never commit it. The database login\'s password in the address below must',
+    '# be set on the database server by the DBA (docs/drishti/runbooks/install-citykart.md).',
+  ]
+  const rest = [
+    ...head('data API (service DrishtiPostgrest, account NT SERVICE\\DrishtiPostgrest; PostgREST reads only these variables)'),
+    `PGRST_DB_URI=postgres://authenticator:${enc(restPw)}@${host}:${port}/${db}`,
+    'PGRST_DB_SCHEMAS=public', 'PGRST_DB_ANON_ROLE=anon', 'PGRST_DB_EXTRA_SEARCH_PATH=public,extensions', 'PGRST_DB_MAX_ROWS=1000',
+    `PGRST_JWT_SECRET=${jwtSecret}`,
+    '# Loopback only: the API site of Caddy (127.0.0.1) is the only caller.',
+    'PGRST_SERVER_HOST=127.0.0.1', `PGRST_SERVER_PORT=${ports.rest}`, 'PGRST_LOG_LEVEL=error',
+  ]
+  const auth = [
+    ...head('sign-in service (service DrishtiAuth, account NT SERVICE\\DrishtiAuth; Supabase Auth, Windows build)'),
+    'GOTRUE_API_HOST=127.0.0.1', `GOTRUE_API_PORT=${ports.auth}`, `API_EXTERNAL_URL=${api}/auth/v1`,
+    'GOTRUE_DB_DRIVER=postgres',
+    `GOTRUE_DB_DATABASE_URL=postgres://drishti_auth:${enc(authPw)}@${host}:${port}/${db}`,
+    'GOTRUE_DB_NAMESPACE=auth', 'DB_NAMESPACE=auth', 'GOTRUE_DB_MAX_POOL_SIZE=10',
+    '# The address people open (NEXT_PUBLIC_APP_URL of web.env): fill it; Auth refuses to start without it.',
+    `GOTRUE_SITE_URL=${publicUrl}`, `GOTRUE_URI_ALLOW_LIST=${publicUrl}`,
+    '# Accounts are made by an administrator only (no sign-up, no e-mail or phone sign-in links; the app sends no mail).',
+    'GOTRUE_DISABLE_SIGNUP=true', 'GOTRUE_EXTERNAL_EMAIL_ENABLED=true', 'GOTRUE_EXTERNAL_PHONE_ENABLED=false',
+    'GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED=false', 'GOTRUE_MAILER_AUTOCONFIRM=true', 'GOTRUE_SMTP_ADMIN_EMAIL=drishti-admin@invalid.example',
+    `GOTRUE_JWT_SECRET=${jwtSecret}`, 'GOTRUE_JWT_EXP=3600', 'GOTRUE_JWT_AUD=authenticated', 'GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated',
+    'GOTRUE_JWT_ADMIN_ROLES=service_role', `GOTRUE_JWT_ISSUER=${api}/auth/v1`,
+    '# Two-step codes (TOTP) only.',
+    'GOTRUE_MFA_MAX_ENROLLED_FACTORS=1', 'GOTRUE_MFA_TOTP_ENROLL_ENABLED=true', 'GOTRUE_MFA_TOTP_VERIFY_ENABLED=true',
+    'GOTRUE_MFA_PHONE_ENROLL_ENABLED=false', 'GOTRUE_MFA_PHONE_VERIFY_ENABLED=false', 'GOTRUE_MFA_WEB_AUTHN_ENROLL_ENABLED=false', 'GOTRUE_MFA_WEB_AUTHN_VERIFY_ENABLED=false',
+    'GOTRUE_PASSWORD_MIN_LENGTH=10', 'GOTRUE_PASSWORD_REQUIRED_CHARACTERS=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789',
+    'GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED=true', 'GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL=10', 'GOTRUE_SECURITY_MANUAL_LINKING_ENABLED=false',
+    'GOTRUE_SESSIONS_TIMEBOX=12h', 'GOTRUE_SESSIONS_INACTIVITY_TIMEOUT=8h',
+    'GOTRUE_RATE_LIMIT_TOKEN_REFRESH=150', 'GOTRUE_RATE_LIMIT_VERIFY=30', 'GOTRUE_RATE_LIMIT_OTP=30', 'GOTRUE_RATE_LIMIT_EMAIL_SENT=360000', 'GOTRUE_RATE_LIMIT_ANONYMOUS_USERS=30',
+    'GOTRUE_LOG_LEVEL=info',
+  ]
+  return {
+    files: { 'postgrest.env': rest.join('\r\n') + '\r\n', 'auth.env': auth.join('\r\n') + '\r\n' },
+    jwtSecret,
+    set: {
+      NEXT_PUBLIC_SUPABASE_URL: api, SUPABASE_URL: api,
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: signApiKey(jwtSecret, 'anon', { lifetimeSec: o.lifetimeSec }),
+      SUPABASE_SERVICE_ROLE_KEY: signApiKey(jwtSecret, 'service_role', { lifetimeSec: o.lifetimeSec }),
+      ...(publicUrl ? { NEXT_PUBLIC_APP_URL: publicUrl, GATEWAY_ALLOWED_ORIGINS: publicUrl } : {}),
+    },
+    logins: ['authenticator', 'drishti_auth'],
+  }
 }

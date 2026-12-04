@@ -145,3 +145,63 @@ describe('production env skeleton (P5.4)', () => {
     expect(() => run('--production')).toThrow() // --out-dir is required
   })
 })
+
+// DW-2: a plain PostgreSQL server without the Supabase stack: --data-services adds postgrest.env and auth.env (the services
+// DrishtiPostgrest and DrishtiAuth), one JWT secret shared by PostgREST, Auth and every key, the anon and service_role keys and the
+// loopback API address filled into the app's files, and new passwords for the two database logins (inside the files only).
+describe('data services (DW-2)', () => {
+  it('dataServiceSettings: the two env files, the keys and addresses, loopback only, one JWT secret', async () => {
+    const { dataServiceSettings, DATA_SERVICE_PORTS } = await import('@/scripts/lib/prod-env.mjs')
+    const ds = dataServiceSettings({ jwtSecret: JWT, dbHost: '10.0.0.205', dbPort: 5432, dbName: 'ckdrishti', publicUrl: 'https://drishti.example.test' })
+    const rest = parse(ds.files['postgrest.env'])
+    const auth = parse(ds.files['auth.env'])
+    expect(rest.PGRST_JWT_SECRET).toBe(JWT)
+    expect(auth.GOTRUE_JWT_SECRET).toBe(JWT)
+    expect(rest.PGRST_SERVER_HOST).toBe('127.0.0.1')
+    expect(auth.GOTRUE_API_HOST).toBe('127.0.0.1')
+    expect(rest.PGRST_SERVER_PORT).toBe(String(DATA_SERVICE_PORTS.rest))
+    expect(auth.GOTRUE_API_PORT).toBe(String(DATA_SERVICE_PORTS.auth))
+    expect(rest.PGRST_DB_URI).toMatch(/^postgres:\/\/authenticator:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti$/)
+    expect(auth.GOTRUE_DB_DATABASE_URL).toMatch(/^postgres:\/\/drishti_auth:[A-Za-z0-9_-]{43}@10\.0\.0\.205:5432\/ckdrishti$/)
+    expect(rest.PGRST_DB_URI.split(':')[2]).not.toBe(auth.GOTRUE_DB_DATABASE_URL.split(':')[2])
+    expect(auth.GOTRUE_SITE_URL).toBe('https://drishti.example.test')
+    expect(auth.GOTRUE_DISABLE_SIGNUP).toBe('true')
+    expect(auth.GOTRUE_MFA_TOTP_VERIFY_ENABLED).toBe('true')
+    expect(ds.set.SUPABASE_URL).toBe(`http://127.0.0.1:${DATA_SERVICE_PORTS.api}`)
+    expect(ds.set.NEXT_PUBLIC_SUPABASE_URL).toBe(ds.set.SUPABASE_URL)
+    expect(peekClaims(ds.set.NEXT_PUBLIC_SUPABASE_ANON_KEY)?.role).toBe('anon')
+    expect(peekClaims(ds.set.SUPABASE_SERVICE_ROLE_KEY)?.role).toBe('service_role')
+    expect(ds.logins).toEqual(['authenticator', 'drishti_auth'])
+    // A generated JWT secret when none is given; plain values only for the host, port and name.
+    expect(dataServiceSettings({}).jwtSecret.length).toBeGreaterThanOrEqual(43)
+    expect(() => dataServiceSettings({ dbName: 'ck; drop' })).toThrow()
+    expect(() => dataServiceSettings({ dbHost: 'a b' })).toThrow()
+  })
+
+  it('the app files filled with them pass the production start-up check', async () => {
+    const { dataServiceSettings } = await import('@/scripts/lib/prod-env.mjs')
+    const ds = dataServiceSettings({ jwtSecret: JWT, publicUrl: 'https://drishti.example.test' })
+    const files = productionEnvFiles({ jwtSecret: JWT, set: ds.set })
+    const web = parse(files['web.env'])
+    expect(web.SUPABASE_SERVICE_ROLE_KEY).toBe(ds.set.SUPABASE_SERVICE_ROLE_KEY)
+    expect(web.NEXT_PUBLIC_APP_URL).toBe('https://drishti.example.test')
+    expect(startupProblems('web', web).problems).toEqual([])
+    expect(startupProblems('worker', parse(files['worker.env'])).problems).toEqual([])
+    expect(startupProblems('gateway', parse(files['gateway.env'])).problems).toEqual([])
+  })
+
+  it('the script writes six files with --data-services, prints names only, and never overwrites', () => {
+    const out = run('--production', '--data-services', '--out-dir', dir, '--db-host', '10.0.0.205', '--db-name', 'ckdrishti', '--public-url', 'https://drishti.example.test')
+    for (const f of ['web.env', 'worker.env', 'gateway.env', 'go2rtc.env', 'postgrest.env', 'auth.env']) expect(existsSync(path.join(dir, f)), f).toBe(true)
+    for (const f of ['web.env', 'postgrest.env', 'auth.env']) {
+      for (const [k, v] of Object.entries(parse(readFileSync(path.join(dir, f), 'utf8')))) if (/SECRET|_KEY$|PASSWORD|_URI$|DATABASE_URL/.test(k) && v) expect(out, `${f} ${k}`).not.toContain(v)
+    }
+    const rest = parse(readFileSync(path.join(dir, 'postgrest.env'), 'utf8'))
+    const web = parse(readFileSync(path.join(dir, 'web.env'), 'utf8'))
+    expect(peekClaims(web.SUPABASE_APP_WEB_KEY)?.role).toBe('app_web')
+    expect(rest.PGRST_JWT_SECRET.length).toBeGreaterThanOrEqual(43)
+    expect(out).toMatch(/authenticator and drishti_auth/)
+    expect(() => run('--production', '--data-services', '--out-dir', dir)).toThrow()
+    expect(() => run('--production', '--data-services', '--out-dir', path.join(dir, 'x'), '--public-url', 'http://plain.example')).toThrow()
+  })
+})
