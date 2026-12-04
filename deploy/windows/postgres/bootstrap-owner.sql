@@ -2,7 +2,7 @@
 -- DRAFT, NOT REVIEWED (feasibility proof 2026-11-26, docs/drishti/winpg-proof.md).
 --
 --   psql -h <db host> -U ckdrishti_owner -d ckdrishti -f bootstrap-owner.sql
---   then set the two login passwords:  \password authenticator   and   \password drishti_auth
+--   then set PostgREST's login password:  \password authenticator   (drishti_auth's is the superuser's step: bootstrap.sql)
 --
 -- Order of the whole install: bootstrap.sql (superuser) -> this file (PART B1) -> `auth migrate` as drishti_auth_migrator (Supabase
 -- Auth creates its tables in schema auth) -> auth-ownership.sql (superuser) -> the application migrations (owner) -> PostgREST.
@@ -19,11 +19,9 @@ BEGIN
       ('anon', 'NOLOGIN NOINHERIT'),
       ('authenticated', 'NOLOGIN NOINHERIT'),
       ('service_role', 'NOLOGIN NOINHERIT BYPASSRLS'),
-      ('authenticator', 'LOGIN NOINHERIT'),          -- PostgREST's login
-      -- Supabase Auth's runtime login (supabase_auth_admin on Supabase, which there also OWNS schema auth). Here it owns nothing
-      -- (security re-review 2, R2-N1); BYPASSRLS because Auth enables row-level security without policies on its tables, which
-      -- only their owner was exempt from (auth-ownership.sql sets it on existing installs too).
-      ('drishti_auth', 'LOGIN NOINHERIT BYPASSRLS')
+      ('authenticator', 'LOGIN NOINHERIT')           -- PostgREST's login
+      -- Supabase Auth's runtime login drishti_auth is NOT made here any more (security re-review 3, R3-N1): bootstrap.sql A2d makes
+      -- it as the superuser, so this owner never administers it and cannot grant it (DML on every Auth table) to another role.
     ) AS t(name, attrs) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = r.name) THEN
       EXECUTE pg_catalog.format('CREATE ROLE %I %s', r.name, r.attrs);
@@ -36,17 +34,18 @@ ALTER ROLE anon SET statement_timeout = '3s';
 ALTER ROLE authenticated SET statement_timeout = '8s';
 ALTER ROLE authenticator SET statement_timeout = '8s';
 ALTER ROLE authenticator SET lock_timeout = '8s';
-ALTER ROLE drishti_auth SET search_path = auth;
-ALTER ROLE drishti_auth SET idle_in_transaction_session_timeout = 60000;
-SELECT pg_catalog.format('GRANT CONNECT ON DATABASE %I TO authenticator, drishti_auth', :'db') \gexec
+SELECT pg_catalog.format('GRANT CONNECT ON DATABASE %I TO authenticator', :'db') \gexec
 
 -- Security re-review 2, R2-N1: drishti_auth is Supabase Auth's RUNTIME login only. It owns nothing: schema auth and every object in
 -- it belong to drishti_auth_owner (bootstrap.sql A2d/A3b, made by the superuser); Auth's migrations run as drishti_auth_migrator;
 -- auth-ownership.sql (superuser, after every `auth migrate`) grants drishti_auth and this owner their rights on Auth's tables. The
--- owner no longer needs to act as drishti_auth (earlier versions granted it SET; check.sql 23 still accepts that grant).
+-- owner neither administers nor may act as drishti_auth (check.sql 23 and 73; security re-review 3, R3-N1).
 
 -- B2. Schemas. (Schema auth: bootstrap.sql A3b.)
 DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_auth') THEN
+    RAISE EXCEPTION 'role drishti_auth is missing: run bootstrap.sql (A2d makes it) first';
+  END IF;
   IF pg_catalog.to_regnamespace('auth') IS NULL THEN
     RAISE EXCEPTION 'schema auth is missing: run bootstrap.sql (A3b makes it, owned by drishti_auth_owner) first';
   END IF;

@@ -305,6 +305,11 @@ WITH
     WHERE d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND d.deptype = 'o'
       AND d.dbid IN (0, (SELECT db.oid FROM pg_catalog.pg_database db WHERE db.datname = pg_catalog.current_database()))
     UNION ALL SELECT 'member of ' || pg_catalog.pg_get_userbyid(m.roleid) FROM pg_catalog.pg_auth_members m JOIN arun ON arun.oid = m.member
+    -- Security re-review 3, R3-N1: nobody may hold drishti_auth (its DML on every Auth table, 11 of them without row-level security),
+    -- and no non-superuser may administer it (and so grant it, or change its password).
+    UNION ALL SELECT 'has member ' || u.rolname || CASE WHEN m.admin_option THEN ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')' ELSE '' END
+              FROM pg_catalog.pg_auth_members m JOIN arun ON arun.oid = m.roleid JOIN r u ON u.oid = m.member
+              WHERE NOT (u.rolsuper AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option)
     UNION ALL SELECT 'CREATE on this database' FROM arun WHERE pg_catalog.has_database_privilege(arun.oid, pg_catalog.current_database(), 'CREATE')
     UNION ALL SELECT 'CREATE on schema ' || n.nspname FROM pg_catalog.pg_namespace n CROSS JOIN arun
               WHERE pg_catalog.has_schema_privilege(arun.oid, n.oid, 'CREATE')
@@ -334,7 +339,28 @@ WITH
     UNION ALL
     SELECT 'rule ' || w.rulename || ' on ' || c.oid::pg_catalog.regclass::text
     FROM pg_catalog.pg_rewrite w JOIN pg_catalog.pg_class c ON c.oid = w.ev_class JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'auth' AND w.rulename <> '_RETURN'),
+    WHERE n.nspname = 'auth' AND w.rulename <> '_RETURN'
+    -- Security re-review 3: CHECK and other constraints, column defaults (and generated columns), index expressions and policies on
+    -- Auth's tables run with the rights of whoever writes or reads the row (the owner's definers included): every function they call
+    -- must be pg_catalog's. Supabase Auth v2.197.0 ships none that calls another.
+    UNION ALL
+    SELECT CASE d.classid WHEN 'pg_catalog.pg_constraint'::pg_catalog.regclass THEN 'constraint ' WHEN 'pg_catalog.pg_attrdef'::pg_catalog.regclass THEN 'default '
+                          WHEN 'pg_catalog.pg_policy'::pg_catalog.regclass THEN 'policy ' ELSE 'index ' END ||
+           pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid) || ' calls ' || p.oid::pg_catalog.regprocedure::text
+    FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+    WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND pn.nspname <> 'pg_catalog'
+      AND ((d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE k.oid = d.objid AND n.nspname = 'auth'))
+        OR (d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef a JOIN pg_catalog.pg_class c ON c.oid = a.adrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE a.oid = d.objid AND n.nspname = 'auth'))
+        OR (d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_policy y JOIN pg_catalog.pg_class c ON c.oid = y.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE y.oid = d.objid AND n.nspname = 'auth'))
+        OR (d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE c.oid = d.objid AND c.relkind IN ('i', 'I') AND n.nspname = 'auth')))),
   -- The functions in schema auth: exactly the four of Supabase Auth v2.197.0, invoker, SQL, no setting, their bodies pinned by md5 of
   -- prosrc with carriage returns removed (as `auth migrate` of that version creates them; a build from a CRLF checkout differs in line
   -- ends only). A new Auth version that changes them needs new values here.
@@ -428,10 +454,11 @@ SELECT * FROM (
          CASE WHEN pg_catalog.has_database_privilege('public', current_database(), 'CONNECT') THEN 'FAIL' ELSE 'ok' END, NULL
   UNION ALL
   -- PostgreSQL 16+ gives a CREATEROLE creator ADMIN on each role it makes (no SET, no INHERIT): that is expected. The owner may
-  -- SET ROLE drishti_auth only (bootstrap-owner.sql), and inherits no role's rights.
-  SELECT 23, 'the owner inherits no role and may SET ROLE to drishti_auth only (ADMIN on the roles it made is expected)',
+  -- SET ROLE to no role and inherits no role's rights (security re-review 3, R3-N1: no longer even drishti_auth, which bootstrap.sql
+  -- now makes; an install made earlier: REVOKE drishti_auth FROM the owner CASCADE, README.md).
+  SELECT 23, 'the owner inherits no role and may SET ROLE to no role (ADMIN on the roles it made is expected)',
          CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN o ON o.oid = m.member JOIN r g ON g.oid = m.roleid
-                           WHERE m.inherit_option OR (m.set_option AND g.rolname <> 'drishti_auth')) THEN 'FAIL' ELSE 'ok' END,
+                           WHERE m.inherit_option OR m.set_option) THEN 'FAIL' ELSE 'ok' END,
          (SELECT pg_catalog.string_agg(g.rolname || ' (' || pg_catalog.concat_ws(' ', CASE WHEN m.admin_option THEN 'admin' END, CASE WHEN m.set_option THEN 'set' END,
                                        CASE WHEN m.inherit_option THEN 'INHERIT' END) || ')', ', ' ORDER BY g.rolname)
           FROM pg_catalog.pg_auth_members m JOIN o ON o.oid = m.member JOIN r g ON g.oid = m.roleid
@@ -653,15 +680,16 @@ SELECT * FROM (
                     FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid JOIN r u ON u.oid = m.member
                     WHERE g.rolname IN ('drishti_auth_owner', 'drishti_auth_migrator') OR u.rolname = 'drishti_auth_owner') END
   UNION ALL
-  SELECT 71, 'drishti_auth_migrator (Supabase Auth''s migrations): LOGIN, no attribute, member of drishti_auth_owner only, no member',
+  -- Security re-review 3: NOLOGIN except while an Auth migrate runs (README.md); LOGIN is a warn (switch it off again).
+  SELECT 71, 'drishti_auth_migrator (Supabase Auth''s migrations): no attribute, member of drishti_auth_owner only, no member; NOLOGIN except during an Auth migrate (warn)',
          CASE WHEN NOT EXISTS (SELECT 1 FROM amig) THEN 'FAIL'
-              WHEN (SELECT x.rolcanlogin AND NOT x.rolsuper AND NOT x.rolcreatedb AND NOT x.rolcreaterole AND NOT x.rolreplication AND NOT x.rolbypassrls
+              WHEN (SELECT NOT x.rolsuper AND NOT x.rolcreatedb AND NOT x.rolcreaterole AND NOT x.rolreplication AND NOT x.rolbypassrls
                            AND coalesce((SELECT pg_catalog.string_agg(g.rolname, ',') FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid WHERE m.member = x.oid), '')
                                = 'drishti_auth_owner'
                            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid = x.oid)
-                    FROM amig x) THEN 'ok' ELSE 'FAIL' END,
+                    FROM amig x) THEN CASE WHEN (SELECT x.rolcanlogin FROM amig x) THEN 'warn' ELSE 'ok' END ELSE 'FAIL' END,
          CASE WHEN NOT EXISTS (SELECT 1 FROM amig) THEN 'missing (bootstrap.sql A2d)'
-              ELSE (SELECT 'member of ' || coalesce(pg_catalog.string_agg(g.rolname, ', ' ORDER BY g.rolname), 'nothing') FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid
+              ELSE (SELECT CASE WHEN (SELECT x.rolcanlogin FROM amig x) THEN 'LOGIN (ALTER ROLE drishti_auth_migrator NOLOGIN after the migrate); ' ELSE 'NOLOGIN; ' END || 'member of ' || coalesce(pg_catalog.string_agg(g.rolname, ', ' ORDER BY g.rolname), 'nothing') FROM pg_catalog.pg_auth_members m JOIN r g ON g.oid = m.roleid
                     JOIN amig x ON x.oid = m.member) END
   UNION ALL
   SELECT 72, 'schema auth and every object in it belong to drishti_auth_owner (or a superuser)',
@@ -670,18 +698,33 @@ SELECT * FROM (
               ELSE (SELECT pg_catalog.left(pg_catalog.string_agg(f.what, ', ' ORDER BY f.what), 2000) || CASE WHEN count(*) > 0 THEN pg_catalog.format(' (%s object(s): run auth-ownership.sql)', count(*)) END
                     FROM auth_foreign f) END
   UNION ALL
-  SELECT 73, 'drishti_auth (Supabase Auth''s runtime login) owns nothing, is a member of no role, has no CREATE (database, schemas), no TRIGGER, REFERENCES or TRUNCATE on any table, and no table rights outside schema auth',
+  SELECT 73, 'drishti_auth (Supabase Auth''s runtime login) owns nothing, is a member of no role, has no member and no non-superuser holding ADMIN on it, has no CREATE (database, schemas), no TRIGGER, REFERENCES or TRUNCATE on any table, and no table rights outside schema auth',
          CASE WHEN NOT EXISTS (SELECT 1 FROM arun) OR EXISTS (SELECT 1 FROM arun_bad) THEN 'FAIL' ELSE 'ok' END,
          CASE WHEN NOT EXISTS (SELECT 1 FROM arun) THEN 'missing (bootstrap-owner.sql)'
               ELSE (SELECT pg_catalog.left(pg_catalog.string_agg(b.what, ', ' ORDER BY b.what), 2000) FROM arun_bad b) END
   UNION ALL
-  SELECT 74, 'triggers and rules on Supabase Auth''s tables: only its foreign keys'' internal triggers (it ships no other) and the owner''s drishti_users_role_check on auth.users',
+  SELECT 74, 'triggers and rules on Supabase Auth''s tables: only its foreign keys'' internal triggers (it ships no other) and the owner''s drishti_users_role_check on auth.users; their constraints, defaults, index expressions and policies call pg_catalog functions only',
          CASE WHEN EXISTS (SELECT 1 FROM auth_trig) THEN 'FAIL' ELSE 'ok' END,
          (SELECT pg_catalog.string_agg(t.what, ', ' ORDER BY t.what) FROM auth_trig t)
   UNION ALL
   SELECT 75, 'functions in schema auth: exactly auth.email(), auth.jwt(), auth.role(), auth.uid() of Supabase Auth v2.197.0 (invoker, SQL, no setting, md5 of the body pinned)',
          CASE WHEN EXISTS (SELECT 1 FROM auth_fn_bad) THEN 'FAIL' ELSE 'ok' END,
          (SELECT pg_catalog.string_agg(b.what, ', ' ORDER BY b.what) FROM auth_fn_bad b)
+  UNION ALL
+  -- Security re-review 3: Supabase Auth's migrations grant SELECT WITH GRANT OPTION on its tables to a role named postgres. It is a
+  -- superuser (the DBA's own), or bootstrap.sql's NOLOGIN role with no attribute and no member; never a non-superuser that can log
+  -- in or that another role holds.
+  SELECT 76, 'role postgres (Supabase Auth''s migrations grant it SELECT on Auth''s tables): a superuser, or NOLOGIN with no attribute, no membership and no member',
+         CASE WHEN NOT EXISTS (SELECT 1 FROM r WHERE rolname = 'postgres') THEN 'FAIL'
+              WHEN (SELECT x.rolsuper FROM r x WHERE x.rolname = 'postgres') THEN 'ok'
+              WHEN (SELECT NOT x.rolcanlogin AND NOT x.rolcreatedb AND NOT x.rolcreaterole AND NOT x.rolreplication AND NOT x.rolbypassrls
+                           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = x.oid OR m.roleid = x.oid)
+                    FROM r x WHERE x.rolname = 'postgres') THEN 'ok' ELSE 'FAIL' END,
+         CASE WHEN NOT EXISTS (SELECT 1 FROM r WHERE rolname = 'postgres') THEN 'missing (bootstrap.sql A2d)'
+              ELSE (SELECT pg_catalog.concat_ws(' ', CASE WHEN x.rolsuper THEN 'superuser' END, CASE WHEN x.rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END,
+                             CASE WHEN x.rolbypassrls AND NOT x.rolsuper THEN 'BYPASSRLS' END,
+                             (SELECT 'members: ' || pg_catalog.string_agg(pg_catalog.pg_get_userbyid(m.member), ', ') FROM pg_catalog.pg_auth_members m WHERE m.roleid = x.oid))
+                    FROM r x WHERE x.rolname = 'postgres') END
 ) c;
 
 SELECT n AS "#", result, check_name AS "check", coalesce(detail, '') AS detail FROM pg_temp.drishti_check ORDER BY n, check_name;

@@ -390,11 +390,11 @@ describe('deploy/windows/postgres: Supabase Auth ownership, check 26 path, backu
   it('R2-N1: bootstrap.sql (superuser) makes drishti_auth_owner, the migrator and schema auth; the guard covers them', () => {
     const b = code('bootstrap.sql')
     expect(b).toMatch(/CREATE ROLE drishti_auth_owner NOLOGIN/)
-    expect(b).toMatch(/CREATE ROLE drishti_auth_migrator LOGIN/)
+    expect(b).toMatch(/CREATE ROLE drishti_auth_migrator NOLOGIN/)
     expect(b).toMatch(/GRANT drishti_auth_owner TO drishti_auth_migrator WITH INHERIT TRUE, SET TRUE, ADMIN FALSE/)
     expect(b).toMatch(/ALTER ROLE drishti_auth_migrator SET role = drishti_auth_owner/)
     expect(b).toMatch(/CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION drishti_auth_owner/)
-    expect(b).toMatch(/rolname IN \('drishti_backup_reader', :'backup', 'drishti_auth_owner', 'drishti_auth_migrator'\) AND m\.admin_option AND NOT u\.rolsuper/)
+    expect(b).toMatch(/rolname IN \('drishti_backup_reader', :'backup', 'drishti_auth_owner', 'drishti_auth_migrator', 'drishti_auth'\) AND m\.admin_option AND NOT u\.rolsuper/)
     // the guard runs before \connect (the roles are server-wide)
     expect(b.indexOf('drishti_reader_taken')).toBeLessThan(b.indexOf('\\connect'))
   })
@@ -402,7 +402,6 @@ describe('deploy/windows/postgres: Supabase Auth ownership, check 26 path, backu
     const o = code('bootstrap-owner.sql')
     expect(o).not.toMatch(/AUTHORIZATION drishti_auth\b/)
     expect(o).not.toMatch(/GRANT drishti_auth TO/)
-    expect(o).toMatch(/\('drishti_auth', 'LOGIN NOINHERIT BYPASSRLS'\)/)
     expect(code('bootstrap-owner-after-auth.sql')).toMatch(/RAISE EXCEPTION 'bootstrap-owner-after-auth\.sql is replaced by auth-ownership\.sql/)
     expect(code('bootstrap-owner-after-auth.sql')).not.toMatch(/SET ROLE|GRANT/)
   })
@@ -438,5 +437,51 @@ describe('deploy/windows/postgres: Supabase Auth ownership, check 26 path, backu
     expect(bl.indexOf('\\if :drishti_login_taken')).toBeLessThan(firstChange)
     expect(bl).toMatch(/OR g\.rolname = :'backup' \\gexec/)
     expect(code('check.sql')).toMatch(/bk_bad AS \(/)
+  })
+})
+
+// Security re-review 3 (R3-N1 and its notes): the DBA files' static shape. Proved on a throwaway cluster with Supabase Auth really
+// migrated and started (docs/drishti/winpg-proof.md section 18).
+describe('deploy/windows/postgres: drishti_auth made by the superuser, migrator NOLOGIN, role postgres (security re-review 3)', () => {
+  const read = (f: string) => readFileSync(path.join(ROOT, 'deploy', 'windows', 'postgres', f), 'utf8').replace(/\r\n/g, '\n')
+  const code = (f: string) => read(f).replace(/--[^\n]*/g, ' ')
+  it('R3-N1: bootstrap.sql (superuser) makes drishti_auth with its settings; bootstrap-owner.sql no longer makes or alters it', () => {
+    const b = code('bootstrap.sql')
+    expect(b).toMatch(/CREATE ROLE drishti_auth LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS/)
+    expect(b).toMatch(/ALTER ROLE drishti_auth SET search_path = auth;/)
+    expect(b).toMatch(/REVOKE drishti_auth FROM/)
+    // the refusal (and its conversion hint) comes before the first ALTER ROLE
+    expect(b.indexOf('drishti_reader_taken')).toBeLessThan(b.indexOf('ALTER ROLE drishti_auth '))
+    const o = code('bootstrap-owner.sql')
+    expect(o).not.toMatch(/\('drishti_auth',/)
+    expect(o).not.toMatch(/ALTER ROLE drishti_auth\b/)
+    expect(o).not.toMatch(/GRANT drishti_auth\b/)
+    expect(o).toMatch(/\('authenticator', 'LOGIN NOINHERIT'\)/)
+  })
+  it('R3-N1: check 23 refuses any SET membership of the owner; check 73 reports members and non-superuser ADMIN of drishti_auth', () => {
+    const c = read('check.sql')
+    expect(c).toMatch(/WHERE m\.inherit_option OR m\.set_option\) THEN 'FAIL' ELSE 'ok' END,/)
+    expect(c).not.toMatch(/g\.rolname <> 'drishti_auth'/)
+    expect(c).toMatch(/'has member ' \|\| u\.rolname/)
+    expect(c).toMatch(/WHERE NOT \(u\.rolsuper AND m\.admin_option AND NOT m\.set_option AND NOT m\.inherit_option\)/)
+  })
+  it('the migrator is NOLOGIN except during a migrate: auth-ownership.sql switches it off, check 71 warns on LOGIN', () => {
+    const a = code('auth-ownership.sql')
+    expect(a).toMatch(/ALTER ROLE drishti_auth_migrator NOLOGIN;/)
+    expect(a.indexOf('ALTER ROLE drishti_auth_migrator NOLOGIN')).toBeLessThan(a.indexOf('COMMIT;'))
+    expect(a).toMatch(/'drishti_auth_owner', 'drishti_auth_migrator', 'drishti_auth'\)/)
+    expect(read('check.sql')).toMatch(/THEN CASE WHEN \(SELECT x\.rolcanlogin FROM amig x\) THEN 'warn' ELSE 'ok' END ELSE 'FAIL' END,/)
+  })
+  it('check 74 also reports constraints, defaults, index expressions and policies on Auth tables calling non-pg_catalog functions', () => {
+    const c = read('check.sql')
+    for (const k of ['pg_constraint', 'pg_attrdef', 'pg_policy']) expect(c).toMatch(new RegExp(`d\\.classid = 'pg_catalog\\.${k}'::pg_catalog\\.regclass`))
+    expect(c).toMatch(/c\.relkind IN \('i', 'I'\) AND n\.nspname = 'auth'/)
+    expect(c).toMatch(/WHERE d\.refclassid = 'pg_catalog\.pg_proc'::pg_catalog\.regclass AND pn\.nspname <> 'pg_catalog'/)
+  })
+  it('role postgres: bootstrap.sql makes it NOLOGIN with no attribute when absent; check 76', () => {
+    expect(code('bootstrap.sql')).toMatch(/CREATE ROLE postgres NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'\n\s*WHERE NOT EXISTS \(SELECT 1 FROM pg_catalog\.pg_roles WHERE rolname = 'postgres'\) \\gexec/)
+    const c = read('check.sql')
+    expect(c).toMatch(/SELECT 76, '/)
+    expect(c).toMatch(/WHEN \(SELECT x\.rolsuper FROM r x WHERE x\.rolname = 'postgres'\) THEN 'ok'/)
   })
 })

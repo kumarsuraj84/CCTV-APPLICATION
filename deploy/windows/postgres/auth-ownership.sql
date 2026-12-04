@@ -39,7 +39,7 @@ DO $$ BEGIN RAISE EXCEPTION 'event triggers are on for this superuser session: s
 -- The roles must be as bootstrap.sql A2d makes them (a superuser's; nobody else administers them) and drishti_auth must exist.
 SELECT coalesce(pg_catalog.string_agg(g.rolname || ': ' || u.rolname || ' (ADMIN, granted by ' || pg_catalog.pg_get_userbyid(m.grantor) || ')', ', '), '') AS drishti_auth_admins
 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles u ON u.oid = m.member JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
-WHERE g.rolname IN ('drishti_auth_owner', 'drishti_auth_migrator') AND m.admin_option AND NOT u.rolsuper \gset
+WHERE g.rolname IN ('drishti_auth_owner', 'drishti_auth_migrator', 'drishti_auth') AND m.admin_option AND NOT u.rolsuper \gset
 SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_auth_owner')
     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_auth')
     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'owner')
@@ -49,8 +49,8 @@ SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'drishti_au
 DO $$ BEGIN RAISE EXCEPTION 'auth-ownership.sql: drishti_auth_owner (bootstrap.sql A2d), drishti_auth (bootstrap-owner.sql), the owner or schema auth is missing; nothing was changed'; END $$;
 \endif
 \if :drishti_auth_taken
-\echo 'Refused: a non-superuser administers drishti_auth_owner or drishti_auth_migrator:' :drishti_auth_admins
-DO $$ BEGIN RAISE EXCEPTION 'auth-ownership.sql: drishti_auth_owner or drishti_auth_migrator is administered by a non-superuser (see above); nothing was changed'; END $$;
+\echo 'Refused: a non-superuser administers drishti_auth_owner, drishti_auth_migrator or drishti_auth (bootstrap.sql explains the conversion of an earlier install):' :drishti_auth_admins
+DO $$ BEGIN RAISE EXCEPTION 'auth-ownership.sql: drishti_auth_owner, drishti_auth_migrator or drishti_auth is administered by a non-superuser (see above); nothing was changed'; END $$;
 \endif
 
 -- The backup reader keeps its reading rights on Auth's tables when backup-login.sql has already given it the schema.
@@ -138,6 +138,9 @@ SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I%s REVOKE ALL ON %
 FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
 WHERE pg_catalog.pg_get_userbyid(d.defaclrole) IN ('drishti_auth', 'drishti_auth_migrator')
 GROUP BY d.defaclrole, d.defaclnamespace, d.defaclobjtype \gexec
+-- Security re-review 3: the migration login is switched off again (NOLOGIN except while auth migrate runs; README.md). The DBA
+-- switches it off as well when a migrate fails before this file runs.
+ALTER ROLE drishti_auth_migrator NOLOGIN;
 COMMIT;
 
 -- What it ended up with (no secret): owners of the objects in schema auth, and the runtime login's rights.
