@@ -76,7 +76,9 @@ authentication failed"; the CLI's own `SUPABASE_DB_PASSWORD` would also work).
   (just before the previous release starts). After a roll back that could not be completed the services STAY disabled; the last
   lines name the `sc.exe config <name> start= <type>` commands to run once section 3 is done. Outside an update, Windows may still
   restart a refused service after exit code 13: the host checks the pins again before every start and refuses again, so the program
-  never runs; `-Action Audit` and the event log show it.
+  never runs; `-Action Audit` and the event log show it. Fix round 3 (RR3-N1): the start types are on disk
+  (`<InstallRoot>\update-state\service-start-types.json`) before the first change and come back exactly; a service disabled before
+  the update stays disabled and is not started (section 3, "An interrupted update").
 - Before declaring success the update waits (its own limit `DataHealthTimeoutSec`, default 90 s, after the version check) for each data service it restarted to answer on the loopback
   API site: Auth `/auth/v1/health` and PostgREST `/rest/v1/` with 200; otherwise it rolls back.
 
@@ -150,6 +152,23 @@ backup is checked again (manifest, the dump's SHA-256) before anything is stoppe
 3. Code: point `C:\Drishti\app\current` at the previous release folder
    (`cmd /c rmdir C:\Drishti\app\current` then `cmd /c mklink /J C:\Drishti\app\current C:\Drishti\app\releases\<previous id>`).
 4. `drishti-services.ps1 -Action Start`; Health page: "Database version" OK (a database newer than the code shows "Needs attention").
+
+### An interrupted update (the update was killed, the PC rebooted, or Ctrl+C in its window)
+
+DW-2 fix round 3 (re-review 3, RR3-N1): before its first `sc.exe config`, `update.ps1` writes the start type each service had to
+`<InstallRoot>\update-state\service-start-types.json` (a folder locked as it is made), and puts back exactly those types from it (a
+service disabled before the update, such as a worker kept off on purpose, stays disabled and is never started by the update). The
+file is removed only when every start type is back. If it is still there, the services may still be set to disabled: `update.ps1`
+refuses to run, and `drishti-services.ps1 -Action Audit` names the file (and any Drishti service set to disabled).
+
+1. Make the release and the database match first (steps 1 to 3 above), or confirm from the update's last lines that it completed.
+2. Read the record: `Get-Content C:\Drishti\update-state\service-start-types.json`. Under `services` each Drishti service has the
+   start type it had before the update.
+3. As an administrator, for each service whose recorded type is **not** `disabled`: `sc.exe config <name> start= <type>` (for
+   example `sc.exe config DrishtiWeb start= delayed-auto`). Leave a service recorded as `disabled` disabled: an administrator
+   disabled it on purpose (above all the monitoring worker, which must not start against the NVRs without the owner's go-ahead).
+4. Remove the file (`Remove-Item C:\Drishti\update-state\service-start-types.json`), run `-Action Audit`, then
+   `drishti-services.ps1 -Action Start` and look at the Health page.
 
 ## 4. Migrations 0041 (P5.4) specifically
 

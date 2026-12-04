@@ -679,3 +679,11 @@ No real install of the earlier layout exists: R4-N1 protects future conversions 
    typecheck clean. The cluster was stopped.
 
 Not proved: anything on a CityKart server.
+
+Known residual after security re-review 5 (recorded in DW-2 fix round 3, documentation only):
+
+- **R5-N1 (Low, accepted for the pilot; `dwsec-review.md`, "Security re-review 5")**: check 74 does not follow a domain used as an
+  attribute of a composite type, nor one used as the element (subtype) of a range type, that an Auth column uses: the column's
+  type is then not a domain, so `pg_temp.drishti_auth_dom` never reaches it, though its CHECK runs on insert. Only the table owner
+  or a superuser can plant either, and on a converted install the planted function is still caught by check 73 or 75. No SQL
+  change in DW-2; the fix, when it is made, follows `typrelid`'s attributes and `pg_range.rngsubtype` in that view.

@@ -273,6 +273,11 @@ production database:
   as the migrator with its login switched on for the run and off afterwards even on failure, then `auth-ownership.sql` as a
   superuser, and `auth.env` with `drishti_auth` only; the runbook's `\password drishti_auth` now the superuser's step 1, the
   conversion of an earlier install, and the `postgres` role note) is DW-2's.
+- Known residual, R5-N1 (Low, accepted for the pilot; security re-review 5, `dwsec-review.md`): check 74 does not follow a domain
+  used as an attribute of a composite type, nor one used as the element (subtype) of a range type, that an Auth column uses: the
+  column's type is then not a domain, so `pg_temp.drishti_auth_dom` never reaches it, though its CHECK runs on insert. Only the
+  table owner or a superuser can plant either, and on a converted install the planted function is still caught by check 73 or 75.
+  No SQL change in DW-2; the fix, when it is made, follows `typrelid`'s attributes and `pg_range.rngsubtype` in that view.
 - The key file's access rules are set by hand by the DBA (Windows ACL on the file: the PostgreSQL service account read, the
   administrators full, nobody else).
 - Restores are a superuser task (`pg_restore` of the vault schema, the grant on `pg_read_file`, the auth schema). After a restore,
