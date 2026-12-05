@@ -13,7 +13,10 @@
 --     force_custom_plan on the function, so the arrays are planned as the constants they are on every call (no cached generic plan). The visibility is the
 --     same as the policies': assets and mon_device_state (organisation = current_org_id(), asset in it_view_asset_ids()), locations
 --     (organisation, location in any_grant_location_ids()), mon_eval (organisation, and at least one visible device), the root's name
---     (a visible device). tests/integration/central-monitoring-perf.test.ts runs it at 128 MB, 4 GB and 16 GB.
+--     (a visible device). Each device's location and state, and a root's name, are primary-key lookups whatever the row estimates: with
+--     statistics not yet refreshed after a bulk change (5,000 devices added) a join over the root's name became a nested loop over every
+--     device of the organisation per row (2.9-6 s, at 128 MB and 4 GB alike). tests/integration/central-monitoring-perf.test.ts runs it at
+--     128 MB, 4 GB and 16 GB, and with statistics taken before the organisation's devices existed.
 --
 -- Rollback: supabase/rollback/20261021000074_m1_review_fixes_5_rollback.sql (dry run: -v drishti_dry_run=1).
 
@@ -133,8 +136,13 @@ BEGIN
                THEN pg_catalog.format('Evidence too old (since %s); last known %s.', pg_catalog.to_char(d.evidence_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI "UTC"'), pg_catalog.upper(pg_catalog.replace(d.state, '_', ' ')))
              ELSE d.reason END AS shown_reason
     FROM public.assets a
-    LEFT JOIN public.locations l ON l.id = a.location_id AND l.org_id = v_org AND l.id = ANY (v_locs)
-    LEFT JOIN public.mon_device_state d ON d.asset_id = a.id AND d.org_id = v_org
+    -- One primary-key lookup per device, the same whatever the row estimates (statistics not yet refreshed after a bulk change gave a
+    -- nested loop over every device of the organisation per row, seconds): LIMIT 1 keeps each lookup a parameterised scan, and the
+    -- organisation test is IS NOT DISTINCT FROM (the same for these non-null columns), which is never an index condition, so the scan
+    -- is on the primary key. The same for the root's name below.
+    LEFT JOIN LATERAL (SELECT l.code, l.name FROM public.locations l
+                       WHERE l.id = a.location_id AND l.org_id IS NOT DISTINCT FROM v_org AND a.location_id = ANY (v_locs) LIMIT 1) l ON true
+    LEFT JOIN LATERAL (SELECT d.* FROM public.mon_device_state d WHERE d.asset_id = a.id AND d.org_id IS NOT DISTINCT FROM v_org LIMIT 1) d ON true
     -- An archived device is always switched off (assets_archived_disabled), so `enabled` leaves it out.
     WHERE a.org_id = v_org AND a.id = ANY (v_assets) AND a.enabled AND (p_location IS NULL OR a.location_id = p_location)
   ), counted AS (
@@ -148,8 +156,7 @@ BEGIN
   ), filtered AS (
     SELECT * FROM dev WHERE p_state IS NULL OR (p_state = 'suppressed' AND shown = 'unknown' AND cause = 'parent') OR (p_state <> 'suppressed' AND shown = p_state)
   ), page AS (
-    SELECT f.*, r.name AS root_name FROM filtered f
-    LEFT JOIN public.assets r ON r.id = f.suppressed_by AND r.org_id = v_org AND r.id = ANY (v_assets)
+    SELECT f.* FROM filtered f
     ORDER BY CASE f.shown WHEN 'not_ok' THEN 0 WHEN 'stale' THEN 1 WHEN 'unknown' THEN 2 WHEN 'maintenance' THEN 3 ELSE 4 END,
              f.location_code NULLS LAST, f.name, f.id
     LIMIT greatest(1, least(coalesce(p_limit, 200), 500)) OFFSET greatest(0, coalesce(p_offset, 0))
@@ -160,7 +167,7 @@ BEGIN
     'rows', coalesce((SELECT jsonb_agg(jsonb_build_object(
       'id', p.id, 'name', p.name, 'type', p.type, 'location_id', p.location_id, 'location_code', p.location_code, 'location_name', p.location_name,
       'shown', p.shown, 'state', p.state, 'cause', p.cause, 'reason', p.shown_reason, 'evidence_at', p.evidence_at, 'state_since', p.state_since,
-      'suppressed_by', p.suppressed_by, 'root_name', p.root_name, 'via', p.suppressed_via, 'maintenance_window_id', p.maintenance_window_id,
+      'suppressed_by', p.suppressed_by, 'root_name', (SELECT r.name FROM public.assets r WHERE r.id = p.suppressed_by AND r.org_id IS NOT DISTINCT FROM v_org AND p.suppressed_by = ANY (v_assets)), 'via', p.suppressed_via, 'maintenance_window_id', p.maintenance_window_id,
       'checks', coalesce(p.checks, '[]'::jsonb))) FROM page p), '[]'::jsonb))
   INTO v_out;
   RETURN v_out;
