@@ -8,7 +8,7 @@ import { DEFAULTS, freshState, type CheckConfig, type CheckKind, type CheckState
 import { DEFAULT_LIMITS, selectDue } from '@/lib/central/worker'
 
 /** notifySeq / updateSeq: what migration 0065 stores in mon_incidents.notify_seq / update_seq for the same operations (round 4, R3-4). */
-export type SimIncident = OpenIncident & { openedAt: number; alertedAt: number | null; closedAt: number | null; closeReason: string | null; everAlerted: boolean; notifySeq: number; updateSeq: number }
+export type SimIncident = Omit<OpenIncident, 'openedAt'> & { openedAt: number; alertedAt: number | null; closedAt: number | null; closeReason: string | null; everAlerted: boolean; notifySeq: number; updateSeq: number }
 
 export class CentralSim {
   t = Date.parse('2026-11-20T00:00:00Z')
@@ -58,7 +58,7 @@ export class CentralSim {
       return { ...d, rootSince: p?.rootSince ?? null, attachedRoot: p?.attachedRoot ?? null, graceUntil: p?.graceUntil ?? null, heldSince: p?.heldSince ?? null, lastFailAt: p?.lastFailAt ?? null, failSince: p?.failSince ?? null }
     })
     const ids = new Set(this.devices.map((d) => d.id))
-    const ev = evaluate({ now: t, devices, checks: this.cfgs.filter((c) => ids.has(c.assetId)).map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open(), policy: this.policy })
+    const ev = evaluate({ now: t, devices, checks: this.cfgs.filter((c) => ids.has(c.assetId)).map((cfg) => ({ cfg, row: this.rows.get(cfg.id)! })), maintenance: this.maintenance, openIncidents: this.open().map((i) => ({ ...i, openedAt: new Date(i.openedAt).toISOString() })), policy: this.policy })
     this.prev = ev.devices
     // As mon_worker_apply: opens, updates, releases, window ends, closes, then the re-checks.
     for (const o of ev.incidents.open) {

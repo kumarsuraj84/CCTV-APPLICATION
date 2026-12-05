@@ -121,7 +121,7 @@ describe('review finding 2: absence of evidence never closes an incident; back-o
     sim.run(1800)
     expect(sim.prev.get(ids[0])!.state).toBe('stale')
     expect(sim.incidents.map((i) => i.rootAssetId)).toEqual([ids[0]])
-    expect(sim.incidents[0]).toMatchObject({ affectedCount: 49, everAlerted: true, title: expect.stringContaining('failing together (common cause; it cannot be verified)') })
+    expect(sim.incidents[0]).toMatchObject({ affectedCount: 49, everAlerted: true, title: expect.stringContaining('failing together (common cause; d000 itself cannot be verified)') })
     expect([...sim.prev.values()].filter((d) => d.cause === 'parent')).toHaveLength(49)
   })
 })

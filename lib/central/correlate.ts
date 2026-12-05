@@ -203,6 +203,8 @@ export type OpenIncident = {
   windowEndedAt?: string | null
   /** Members whose recovery grace ran out without them coming back (round 3, P-3). */
   notBackCount?: number
+  /** When it opened (round 5: the anchor of its group, G2). */
+  openedAt?: string | null
 }
 export type MaintenanceHit = { assetId: string; windowId: string; includeDependants: boolean }
 
@@ -275,26 +277,62 @@ export const SETTLE_TICK_MS = 15_000
 /** The settle wait is never longer than this (plus one tick), whatever the ancestors' intervals (review N-4). */
 export const SETTLE_CAP_MS = 120_000
 /**
- * The common-cause rule (round 3, review P-2; made a rule about COINCIDENCE in round 4, review R3-1..R3-3). The units directly behind a
- * parent are its direct children (a child that is a parent counts as one unit, with its whole subtree). A unit is troubled when its
- * reachability or agent check failed within RECENT_FAIL_MS, or when it is a common cause itself. The parent is a common cause when at
- * least COMMON_MIN troubled units, and at least COMMON_RATIO of its units, STARTED failing within COINCIDENCE_MS of each other (the start
- * of a unit's failure episode is carried in fail_since), and, unless the parent already has an open incident, at least COMMON_MIN of them
- * are confirmed (NOT OK, cause host or agent, or already counted under an incident). A unit that started failing before that window is
- * not part of it (its own problem stays its own); one that starts after it joins only while the parent itself has failing evidence that
- * began with it. See docs/drishti/central-monitoring.md section 4 rule 4.
+ * The common-cause rule (round 3, review P-2; a rule about COINCIDENCE since round 4; simplified in round 5, review R4-1 / R4-2). The
+ * units directly behind a parent are its direct children (a child that is a parent counts as one unit, with its whole subtree). A unit is
+ * TROUBLED when its reachability or agent check failed within RECENT_FAIL_MS (or it is a common cause itself); its START is when its
+ * current failure episode began (fail_since). Troubled units form RUNS: sorted by start, a unit belongs to the run before it when it
+ * started at most COINCIDENCE_MS + its own detection time (its slowest reachability / agent interval, DETECT_FACTOR) after the previous
+ * start. A run with a gap longer than that is a separate event. See the invariants at the top of evaluate() and
+ * docs/drishti/central-monitoring.md section 4 rule 4.
  */
 export const COMMON_MIN = 3
 export const COMMON_RATIO = 0.5
-/** Failures of different units that start within this time of each other may share one cause (round 4, R3-2). */
+/** Failures of different units that start within this time of each other (plus the later one's detection time) are one event. */
 export const COINCIDENCE_MS = 180_000
+/** A unit's detection time: its slowest reachability / agent interval times this (the scheduler's jitter is at most 10 %). */
+export const DETECT_FACTOR = 1.2
 /** A unit counts as troubled while its last failure is at most this old (round 4: the hold limit kept units troubled long after they were back). */
 export const RECENT_FAIL_MS = 300_000
+/** A failure that started this long before an incident opened (the hold limit + one window) is not part of it (G2). */
+export const OLD_MS = (p: CorrelationPolicy) => p.holdLimitMs + COINCIDENCE_MS
 
+/** G5: how bad an incident's cause is (check is its own kind and never ranked against the others). */
+const CAUSE_RANK: Record<string, number> = { agent: 1, common: 2, host: 3 }
 const ms = (s: string | null | undefined) => (s ? Date.parse(s) : NaN)
 const iso = (t: number) => new Date(t).toISOString()
 const OWN_CHECK_KINDS = new Set<CheckKind>(['disk_free', 'pending_reboot', 'patch_age', 'cert_expiry', 'recording_health'])
 
+/**
+ * Round 5 (review R4-1..R4-5): incident grouping as ONE rule with stated invariants, in place of the round-3/4 special cases (busiest
+ * window, late joins, "intermittent" groups, all removed). Terms: a UNIT, TROUBLED, its START and RUNS are defined above COMMON_MIN. An
+ * incident is LIVE while its cause is common, or its root is DOWN, in doubt or still in its failure episode; its ANCHOR is when it opened,
+ * or its root's own episode began if that was earlier. OLDER: a start more than OLD_MS (hold limit + one window) before an anchor.
+ *
+ *   G1 FORMING. Behind a parent with no live incident at or above it, the largest run is ONE common cause when it holds at least
+ *      COMMON_MIN units, at least COMMON_RATIO of the parent's units, at least COMMON_MIN units with evidence (confirmed, or failing on and
+ *      off for COINCIDENCE_MS or more in their episode: a lossy link) and at least one confirmed unit. Units outside it are separate events.
+ *   G2 HOME. Behind a parent with a live incident at or above it (its home), the group is: every run ANCHORED to the home's incident (it
+ *      overlaps [anchor - OLD_MS, opened + COINCIDENCE_MS]), plus any run that is a common cause by itself (G1), plus every run while the
+ *      anchored units are on and off (a quarter of them passed their last run: packet loss). Units with an open incident of their own, or
+ *      counted "not back" under a recovered root, stay what they are. A device with an open incident, DOWN without a break since
+ *      OLD_MS before the root that would now explain it, keeps that incident (never merged); a device whose episode is older than its root's anchor is not kept under it.
+ *      A device's episode does not restart while it, an ancestor or a group incident below it is open, so one outage stays one event.
+ *   G3 WAITING. A root candidate in a forming run (at least COMMON_MIN troubled units behind a parent with no group yet) waits, for at
+ *      most the hold limit after it became a candidate. A candidate whose ancestors have no reachability check waits one window plus a
+ *      tick (R4-2: never 0), so the units behind them can form a group first.
+ *   G4 RELEASE (positive evidence only). An incident closes when nothing is counted under it, its root shows no failing evidence of its
+ *      own and, when devices depend on it, has not failed within the hold limit (a flapping uplink keeps one incident), and no group exists behind
+ *      it any more; a grouped incident whose devices a root ABOVE it now explains (DOWN, or its group) is merged into that root's incident
+ *      (one event), as is an incident whose root is now explained by a DOWN or grouped root above it.
+ *   G5 NOTIFY. An incident's cause only gets worse (agent < common < host; check is its own) and its not_back_count, once above 0, does
+ *      not return to 0 while it is open: notify_seq (migration 0065) moves on open, release, the first "not back", a worse cause and the
+ *      close (a merged close included), never on a relabel (R4-3) or a device coming and going.
+ *
+ * Bounds (the seeded tests in tests/unit/central-outage-sim-r5.test.ts; docs/drishti/central-monitoring.md section 4.9): G3 delays an
+ * incident by at most the hold limit plus a settle time; packet loss for hours behind one checked router is one incident (two behind a
+ * core switch: the core's group merged into the router's), notify_seq at most 4 each; independent failures in different runs, older than
+ * an incident, or after a recovery, open their own incidents.
+ */
 export function evaluate(input: EvaluationInput): Evaluation {
   const now = input.now
   const policy: CorrelationPolicy = { ...DEFAULT_POLICY, ...input.policy }
@@ -310,6 +348,12 @@ export function evaluate(input: EvaluationInput): Evaluation {
   const own = new Map<string, OwnState>()
   for (const d of input.devices) own.set(d.id, deviceOwnState(checksOf.get(d.id) ?? [], now))
   const reachOf = (id: string) => (checksOf.get(id) ?? []).find((c) => c.cfg.kind === 'reachability')
+  /** Since when a device has been NOT OK on its reachability / agent checks without a break (NaN: it is not). */
+  const downSince = (id: string) => {
+    const t = (checksOf.get(id) ?? []).filter((c) => (c.cfg.kind === 'reachability' || c.cfg.kind === 'agent_heartbeat') && c.row.state === 'not_ok')
+      .map((c) => ms(c.row.stateSince)).filter(Number.isFinite)
+    return t.length ? Math.min(...t) : NaN
+  }
   const openByRoot = new Map(input.openIncidents.map((i) => [i.rootAssetId, i]))
 
   /** DOWN: confirmed NOT OK because the host does not answer. */
@@ -393,6 +437,9 @@ export function evaluate(input: EvaluationInput): Evaluation {
   const watchedKind = (k: CheckKind) => k === 'reachability' || k === 'agent_heartbeat'
   const lastFail = new Map<string, number>()
   const failSince = new Map<string, number>()
+  // Parents with a group incident (cause common) open below them: their own episode is part of that event too.
+  const groupBelow = new Set<string>()
+  for (const i of input.openIncidents) if (i.cause === 'common') for (const a of anc(i.rootAssetId)) groupBelow.add(a)
   for (const d of input.devices) {
     let tf = ms(d.lastFailAt)
     let fs = ms(d.failSince)
@@ -403,15 +450,20 @@ export function evaluate(input: EvaluationInput): Evaluation {
       .sort((a, b) => a - b)
     for (const at of fresh) {
       if (at <= tf) continue
-      // A device with an open incident is still in that episode, however long it passed in between (a lossy WAN can pass ten runs in a row).
-      if (!Number.isFinite(tf) || !Number.isFinite(fs) || (at - tf > policy.holdLimitMs && !openByRoot.has(d.id))) fs = at
+      // A device with an open incident, behind one, or above a group incident (round 5, R4-1), is still in that episode, however long
+      // it passed in between (a lossy link can pass ten runs in a row): its start stays where the outage began, so it stays in its run.
+      const inOpen = openByRoot.has(d.id) || groupBelow.has(d.id) || anc(d.id).some((a) => openByRoot.has(a))
+      if (!Number.isFinite(tf) || !Number.isFinite(fs) || (at - tf > policy.holdLimitMs && !inOpen)) fs = at
       tf = at
     }
     if (Number.isFinite(tf)) lastFail.set(d.id, tf)
     if (Number.isFinite(tf) && Number.isFinite(fs)) failSince.set(d.id, fs)
   }
-  /** Failed recently: a troubled unit. */
-  const recent = (x: string) => { const tf = lastFail.get(x); return tf !== undefined && now - tf <= RECENT_FAIL_MS }
+  /** How long a unit may take to see a failure that already happened (its slowest reachability / agent interval, with jitter). */
+  const detectMs = (x: string) =>
+    Math.max(0, ...(checksOf.get(x) ?? []).filter((c) => watchedKind(c.cfg.kind)).map((c) => c.cfg.intervalSec * 1000 * DETECT_FACTOR))
+  /** TROUBLED: failed within RECENT_FAIL_MS, or since its last run (a check run once an hour stays troubled until its next result). */
+  const recent = (x: string) => { const tf = lastFail.get(x); return tf !== undefined && now - tf <= Math.max(RECENT_FAIL_MS, detectMs(x)) }
   /** In a failure episode (last failure within the hold limit). */
   const inEpisode = (x: string) => { const tf = lastFail.get(x); return tf !== undefined && now - tf <= policy.holdLimitMs }
   const watched = (x: string) => (checksOf.get(x) ?? []).some((c) => watchedKind(c.cfg.kind))
@@ -431,26 +483,65 @@ export function evaluate(input: EvaluationInput): Evaluation {
     if (!inEpisode(a) || fs === undefined || fs < start - COINCIDENCE_MS) return false
     // Its episode began with the group's (a lossy WAN may fail its first run a little later), or it already has an open incident of
     // this episode (devices still failing under it join it instead of opening another).
-    return fs - start <= COINCIDENCE_MS || openByRoot.has(a)
+    return fs - start <= COINCIDENCE_MS || (live(a) && !older(start, a))
   }
-  /** A unit starting at `s`, later than the group behind p that began at `start`: explained when p or a parent above it is DOWN, cannot
-   *  be verified, or failed in an episode that began with the group (at most one window before it, and no later than one window after
-   *  this unit) and is still going or still has the group's incident open. */
-  const lateJoin = (p: string, start: number, s: number) =>
-    [p, ...anc(p)].some((a) => {
-      if (down(a) || (doubtful(a) && !inEpisode(a))) return true
-      // Its failure began with the group (a lossy WAN may fail its first run a little after a device), and it is still failing, or the
-      // group's incident on p is still open (a lossy WAN can pass ten runs in a row while the devices behind it keep failing).
-      const fs = failSince.get(a)
-      return fs !== undefined && fs >= start - COINCIDENCE_MS && fs <= s + COINCIDENCE_MS && (inEpisode(a) || openByRoot.has(p))
-    })
   /** Confirmed: NOT OK with cause host or agent, or already counted under an incident (attached). */
   const confirmedOwn = (x: string) => {
     const o = own.get(x)
     return (o?.state === 'not_ok' && (o.cause === 'host' || o.cause === 'agent')) || !!byId.get(x)?.attachedRoot
   }
+  type Unit = { c: string; s: number }
+  /** The runs of units (sorted by start): a unit joins the run before it when it started within COINCIDENCE_MS + its detection time. */
+  const runsOf = (act: readonly Unit[]): Unit[][] => {
+    const out: Unit[][] = []
+    for (const x of act) {
+      const cur = out[out.length - 1]
+      if (cur && x.s - cur[cur.length - 1].s <= COINCIDENCE_MS + detectMs(x.c)) cur.push(x)
+      else out.push([x])
+    }
+    return out
+  }
+  /**
+   * LIVE (G2): the open incident on p (any cause but a device's own check) is the home of failures behind p while its cause is common, p
+   * is DOWN, in doubt or failed within the hold limit, or at least COMMON_MIN devices behind p that failed with it are still troubled.
+   */
+  const liveMemo = new Map<string, boolean>()
+  const live = (p: string): boolean => {
+    if (liveMemo.has(p)) return liveMemo.get(p)!
+    const i = openByRoot.get(p)
+    let v = !!i && i.cause !== 'check' && (i.cause === 'common' || down(p) || doubtful(p) || inEpisode(p))
+    if (i && !v && i.cause !== 'check') {
+      const t0 = anchor(p)
+      v = descendants(p).filter((x) => {
+        const fs = failSince.get(x)
+        return recent(x) && fs !== undefined && !openByRoot.has(x) && !byId.get(x)?.graceUntil &&
+          (!Number.isFinite(t0) || (fs <= eventEnd(p) && fs >= t0 - OLD_MS(policy)))
+      }).length >= COMMON_MIN
+    }
+    liveMemo.set(p, v)
+    return v
+  }
+  /** When the open incident on r opened (NaN: no incident, or a snapshot without the time). */
+  const openedAt = (r: string) => ms(openByRoot.get(r)?.openedAt)
+  /** When the event of the open incident on r began: it opened, or r's own failure episode began before that (kept while it is open). */
+  const anchor = (r: string) => { const fs = failSince.get(r); return fs !== undefined && fs < openedAt(r) ? fs : openedAt(r) }
+  /** The last start that is still part of the open incident on r's event: one window after it opened. */
+  const eventEnd = (r: string) => (Number.isFinite(openedAt(r)) ? openedAt(r) : anchor(r)) + COINCIDENCE_MS
+  /** OLDER (G2, R4-5): a failure that started at `s`, more than OLD_MS before the open incident on r opened, is a problem of its own. */
+  const older = (s: number, r: string) => s < anchor(r) - OLD_MS(policy)
+  /** The live incident nearest p (p itself, else the nearest ancestor): the home of the failures behind p, or null. */
+  const homeMemo = new Map<string, string | null>()
+  const homeOf = (p: string): string | null => {
+    if (homeMemo.has(p)) return homeMemo.get(p)!
+    homeMemo.set(p, null)
+    const h = [p, ...anc(p)].find(live) ?? null
+    homeMemo.set(p, h)
+    return h
+  }
   type Group = { start: number; members: Set<string> }
   const ccMemo = new Map<string, Group | null>()
+  /** G3: the largest run behind a parent that has no group yet (it may still be forming). */
+  const forming = new Map<string, Unit[]>()
   /** When a unit's trouble started: its own episode (if it failed recently) or the start of its own common cause. */
   const unitStart = (c: string): number | null => {
     const s: number[] = []
@@ -459,35 +550,49 @@ export function evaluate(input: EvaluationInput): Evaluation {
     if (g) s.push(g.start)
     return s.length ? Math.min(...s) : null
   }
-  /** The common cause behind p (counted bottom-up, per unit, on coincidence), or null. */
+  /** Evidence a unit gives a forming group (G1): confirmed, or failing on and off for at least COINCIDENCE_MS in its episode (a lossy link). */
+  const evidenced = (x: string) => {
+    if (ccMemo.get(x) || confirmedOwn(x)) return true
+    const tf = lastFail.get(x)
+    const fs = failSince.get(x)
+    return tf !== undefined && fs !== undefined && tf - fs >= COINCIDENCE_MS
+  }
+  /** A run belongs to the incident on h when it began by the time that incident opened (+ one window) and was not over long before. */
+  const anchored = (run: readonly Unit[], h: string) => {
+    const t0 = anchor(h)
+    return !Number.isFinite(t0) || (run[0].s <= eventEnd(h) && run[run.length - 1].s >= t0 - OLD_MS(policy))
+  }
+  /** The common cause behind p (counted bottom-up, per unit, on runs of coincident starts: G1 / G2), or null. */
   function ccOf(p: string): Group | null {
     if (ccMemo.has(p)) return ccMemo.get(p)!
     ccMemo.set(p, null) // the topology is acyclic; this only guards a malformed input
     const units = [...new Set(children.get(p) ?? [])].filter((c) => byId.has(c) && unitWatched(c))
+    const home = homeOf(p)
     const act = units
       .map((c) => ({ c, s: unitStart(c) }))
-      .filter((x): x is { c: string; s: number } => x.s !== null)
+      .filter((x): x is Unit => x.s !== null)
+      // G2: under a home, a unit with an incident of its own, or counted as not back, stays what it is.
+      .filter((x) => !home || (!openByRoot.has(x.c) && !byId.get(x.c)?.graceUntil))
       .sort((a, b) => a.s - b.s || a.c.localeCompare(b.c))
-    let best = -1
-    let bestN = 0
-    for (let i = 0, j = 0; i < act.length; i++) {
-      if (j < i) j = i
-      while (j < act.length && act[j].s - act[i].s <= COINCIDENCE_MS) j++
-      if (j - i > bestN) { bestN = j - i; best = i }
+    const runs = runsOf(act)
+    if (!runs.length) return null
+    // G1: a run is a common cause by itself when it is big enough, a large enough share of p's units, and shows evidence.
+    const qualifies = (run: Unit[]) => run.length >= COMMON_MIN && run.length >= COMMON_RATIO * units.length &&
+      run.filter((x) => evidenced(x.c)).length >= COMMON_MIN && run.some((x) => ccMemo.get(x.c) || confirmedOwn(x.c))
+    // The largest run (the latest on a tie) is the event in progress.
+    const largest = runs.reduce((x, y) => (y.length >= x.length ? y : x))
+    // G2: under a home, the runs that belong to its incident (whatever their size) and any run that is a common cause by itself. When the
+    // home's own units fail ON AND OFF (at least a quarter of them passed their last run: a degraded link), every later failure behind p
+    // is that link too; a fresh failure behind units that are hard down (PCs switched off) is its own (R3-2 QC).
+    const own0 = home ? runs.filter((r) => anchored(r, home)).flat() : []
+    const onAndOff = own0.length > 0 && own0.filter((x) => own.get(x.c)?.last?.outcome === 'pass').length * 4 >= own0.length
+    const members = home ? runs.filter((r) => onAndOff || anchored(r, home) || qualifies(r)).flat() : qualifies(largest) ? largest : null
+    if (members && !members.length) return null
+    if (!members) {
+      forming.set(p, largest)
+      return null
     }
-    if (best < 0 || bestN < COMMON_MIN) return null
-    const start = act[best].s
-    // The window found is the busiest one; units that started up to one window before it belong to the same event (a lossy link makes
-    // the first failures straggle), anything earlier is an older problem of its own (never part of this group).
-    const inWindow = act.filter((x) => x.s >= start - COINCIDENCE_MS && x.s - start <= COINCIDENCE_MS)
-    // Units that start later join while the parent (or a parent above it) has failing evidence that began with the group, or while the
-    // group is INTERMITTENT (at least a quarter of its units passed their last run: packet loss, where a device's first failed run can come
-    // minutes after the others'). A fresh failure behind a group of devices that are hard down (PCs switched off) is its own (R3-2).
-    const intermittent = inWindow.filter((x) => own.get(x.c)?.last?.outcome === 'pass').length * 4 >= inWindow.length
-    const members = act.filter((x) => x.s >= start - COINCIDENCE_MS && (x.s - start <= COINCIDENCE_MS || intermittent || lateJoin(p, start, x.s)))
-    const confirmed = members.filter((x) => ccMemo.get(x.c) || confirmedOwn(x.c)).length
-    const ok = members.length >= COMMON_MIN && members.length >= COMMON_RATIO * units.length && (confirmed >= COMMON_MIN || openByRoot.has(p))
-    const g = ok ? { start: Math.min(start, ...members.map((x) => x.s)), members: new Set(members.map((x) => x.c)) } : null
+    const g = { start: Math.min(...members.map((x) => x.s)), members: new Set(members.map((x) => x.c)) }
     ccMemo.set(p, g)
     return g
   }
@@ -563,14 +668,24 @@ export function evaluate(input: EvaluationInput): Evaluation {
       const near = list.find(down)
       const attached = d.attachedRoot ?? null
       const graceEnd = ms(d.graceUntil)
-      const root = rootWalk(d.id)
+      const walked = rootWalk(d.id)
+      // Round 5 (G2): a device with an open incident of its own that has been DOWN without a break since more than OLD_MS before the
+      // root's failure is a separate problem (a PC or switch dead for an hour before its uplink went down): it keeps its own incident,
+      // never merged into the newer one. A device that failed on and off meanwhile (a lossy core switch) is part of the same event.
+      const rootT = walked === null ? NaN : Number.isFinite(anchor(walked)) ? anchor(walked)
+        : Math.min(failSince.get(walked) ?? now, Number.isFinite(downSince(walked)) ? downSince(walked) : now)
+      const root = walked !== null && openByRoot.has(d.id) && downSince(d.id) < rootT - OLD_MS(policy) ? null : walked
       // Only a device with failing evidence of its own stays counted under a root that recovered: a device that cannot be checked or has
       // no check is shown under a root while it is down, never counted as "did not come back" (round 4, review R3-3).
       const evidence = o.state === 'not_ok' || o.last?.outcome === 'fail'
       // Round 4 (R3-1): a device counted under an open incident stays with it while what explains it now is below that incident's root
       // (a core switch still down after the WAN came back): no second incident for the same outage.
-      const keepAttached = !!attached && attached !== d.id && openByRoot.has(attached) && evidence &&
-        (root === null || (root !== attached && anc(root).includes(attached)))
+      // Round 5 (R4-5): a device DOWN without a break since more than OLD_MS before its root's event is not kept under that root.
+      const isOlder = !!attached && older(downSince(d.id), attached)
+      // Round 5 (G2): once a root that was confirmed down is OK again, a device still out is "not back", never a member of a new group.
+      const rootBack = !!attached && own.get(attached)?.state === 'ok' && !!openByRoot.get(attached) && openByRoot.get(attached)!.cause !== 'common'
+      const keepAttached = !!attached && attached !== d.id && openByRoot.has(attached) && evidence && !isOlder &&
+        (root === null || (root === attached && rootBack) || (root !== attached && anc(root).includes(attached)))
       if (root && !keepAttached) {
         // 1. Explained by a DOWN ancestor, a common cause, or a failing parent above them: suppressed, attached to that root.
         const ro = own.get(root)!
@@ -581,7 +696,7 @@ export function evaluate(input: EvaluationInput): Evaluation {
           reason: isDown
             ? `Not known while ${label(root)} is NOT OK: caused by ${label(root)}.${near && near !== root ? ' The nearest parent that is down is on the way to it.' : ''}`
             : `Not known: devices behind ${label(root)} started failing together (a common cause there). Own result: ${o.reason}` }
-      } else if (evidence && attached && (keepAttached || byId.has(attached) || openByRoot.has(attached) || (Number.isFinite(graceEnd) && now < graceEnd))) {
+      } else if (evidence && attached && !isOlder && (keepAttached || byId.has(attached) || openByRoot.has(attached) || (Number.isFinite(graceEnd) && now < graceEnd))) {
         // 2. Review N-1: its root recovered (or left) but the device is not back yet. It stays counted under the root's incident: within
         //    the grace "not back yet" (re-checked at once when the grace starts), after it "did not come back". Never an incident of its own.
         //    Review N-5: a root that was archived or lost its check keeps its devices for the grace too.
@@ -652,7 +767,8 @@ export function evaluate(input: EvaluationInput): Evaluation {
   const settleMs = (id: string) => {
     const intervals = anc(id).map((p) => reachOf(p)?.cfg.intervalSec ?? 0)
     const max = Math.max(0, ...intervals)
-    return max > 0 ? Math.min(max * 1000, SETTLE_CAP_MS) + SETTLE_TICK_MS : 0
+    // Round 5 (R4-2): ancestors none of which is checked: one coincidence window, so the units behind them can show a group first.
+    return max > 0 ? Math.min(max * 1000, SETTLE_CAP_MS) + SETTLE_TICK_MS : anc(id).length ? COINCIDENCE_MS + SETTLE_TICK_MS : 0
   }
   const roots: string[] = []
   // Review N-4 (and round 4, R3-1: a grouped root too): every ancestor must have a result taken after it became a candidate (forced at
@@ -663,8 +779,13 @@ export function evaluate(input: EvaluationInput): Evaluation {
     devices.get(id)!.rootSince = iso(since)
     const stale = anc(id).map(reachOf).filter((c): c is { cfg: CheckConfig; row: CheckStateRow } => !!c && !(ms(c.row.lastRunAt) > since))
     for (const c of stale) recheckCheck(c)
-    if (stale.length === 0 && now - since >= settleMs(id)) roots.push(id)
+    if (stale.length === 0 && now - since >= settleMs(id) && !(waiting(id) && now - since < policy.holdLimitMs)) roots.push(id)
   }
+  /** G3: in a forming run of at least COMMON_MIN troubled units behind a parent with no group yet (bounded by the hold limit, above). */
+  const waiting = (id: string) => (topo.parents.get(id) ?? []).some((p) => {
+    const run = forming.get(p)
+    return !!run && !ccMemo.get(p) && run.length >= COMMON_MIN && run.some((x) => x.c === id)
+  })
   for (const e of candidates) {
     if (own.get(e.assetId)?.cause === 'check') {
       const prev = ms(byId.get(e.assetId)?.rootSince)
@@ -689,11 +810,17 @@ export function evaluate(input: EvaluationInput): Evaluation {
     const e = devices.get(root)
     const n = counted(root).length
     if (!e) return `${label(root)}: no longer monitored`
-    if (groupedRoots.has(root) && !down(root)) {
+    const name = byId.get(root)?.name ?? root
+    // G5: an incident whose root was confirmed down keeps that story once the root answers again: recovered, devices not back.
+    const pinnedDown = ['host', 'agent'].includes(openByRoot.get(root)?.cause ?? '')
+    if (groupedRoots.has(root) && !down(root) && !(pinnedDown && e.state === 'ok' && n > 0)) {
+      // R4-4: the devices behind it are what failed; the parent itself is only where their common cause lies.
       const o = own.get(root)!
-      const how = o.cause === 'no_checks' ? 'it is not checked' : e.state === 'ok' ? 'it answers' : doubtful(root) ? 'it cannot be verified' : `it is ${e.display.toUpperCase()}`
-      return `${label(root)}: ${plural(n)} behind it failing together (common cause; ${how})`
+      const how = o.cause === 'no_checks' ? 'is not checked' : e.state === 'ok' ? 'answers' : doubtful(root) ? 'cannot be verified' : `is ${e.display.toUpperCase()}`
+      return `${plural(n)} behind ${label(root)} failing together (common cause; ${name} itself ${how})`
     }
+    const g = ccMemo.get(root)
+    if (n === 0 && g && !down(root)) return `${label(root)}: ${plural(g.members.size)} behind it failing now and then (none down right now)`
     if (e.state === 'ok' && n > 0) {
       const waiting = counted(root).some((x) => { const g = ms(devices.get(x)?.graceUntil); return Number.isFinite(g) && now < g })
       return `${label(root)}: recovered; ${plural(n)} behind it ${waiting ? 'not back yet' : 'did not come back'}`
@@ -732,7 +859,10 @@ export function evaluate(input: EvaluationInput): Evaluation {
     // has no failing evidence of its own (no check, or a check that answers or cannot run), so an unchecked switch's incident closes once
     // every device behind it is back.
     const noOwnFailure = e.state === 'ok' || o.cause === 'no_checks' || (i.cause === 'common' && o.state !== 'not_ok' && o.last?.outcome !== 'fail')
-    if (list.length === 0 && noOwnFailure && !keepForCheck && !groupedRoots.has(i.rootAssetId)) {
+    // G4: and no group behind it any more (no unit behind it failed within RECENT_FAIL_MS), and a root that devices depend on did not
+    // fail within the hold limit (its failure episode: a flapping or lossy uplink keeps ONE incident open, not one per down spell).
+    if (list.length === 0 && noOwnFailure && !keepForCheck && !groupedRoots.has(i.rootAssetId) && !ccMemo.get(i.rootAssetId) &&
+      !(i.cause !== 'check' && (children.get(i.rootAssetId) ?? []).length > 0 && inEpisode(i.rootAssetId))) {
       ops.close.push({ id: i.id, reason: 'recovered', mergedIntoRoot: null })
       continue
     }
@@ -742,12 +872,25 @@ export function evaluate(input: EvaluationInput): Evaluation {
       ops.close.push({ id: i.id, reason: 'merged', mergedIntoRoot: into })
       continue
     }
+    // Round 5: a group incident whose root answers, while the devices behind it are now explained by a root ABOVE it (the WAN went down
+    // during a lossy spell at the core switch): one event, merged into that root's incident.
+    if (i.cause === 'common' && !e.suppressedBy && !keepForCheck) {
+      // Only devices the root above explains NOW (DOWN, or its group), not ones merely still counted under it while they come back.
+      const up = (children.get(i.rootAssetId) ?? []).filter((c) => how.get(c) === 'root').map((c) => devices.get(c)?.suppressedBy)
+        .find((r) => !!r && anc(i.rootAssetId).includes(r))
+      if (up && (openByRoot.has(up) || opening.has(up))) {
+        ops.close.push({ id: i.id, reason: 'merged', mergedIntoRoot: up })
+        continue
+      }
+    }
     const t = keepForCheck && e.cause !== 'check' ? `${label(i.rootAssetId)}: check failing (its host is not answering now)` : title(i.rootAssetId)
     let cause: IncidentCause = keepForCheck ? 'check' : groupedRoots.has(i.rootAssetId) ? 'common'
       : e.cause === 'parent' || e.cause === 'none' || e.cause === 'no_checks' ? (i.cause as IncidentCause) : (e.cause as IncidentCause)
-    // A root once confirmed down stays recorded as such while it flaps (no notification per flap, R3-4).
-    if (i.cause === 'host' && cause === 'common') cause = 'host'
-    const nb = notBack(i.rootAssetId)
+    // G5 (R3-4, R4-3): the recorded cause only gets worse, so a flap or a relabel (host -> agent, host -> common) moves no notification.
+    if (i.cause !== 'check' && cause !== 'check' && (CAUSE_RANK[i.cause] ?? 0) > (CAUSE_RANK[cause] ?? 0)) cause = i.cause as IncidentCause
+    // G5: not_back_count does not return to 0 while the incident is open (the latest count above 0 is kept), so "devices did not come
+    // back" is one escalation per incident, not one per lossy device that comes and goes.
+    const nb = notBack(i.rootAssetId) || (i.notBackCount ?? 0)
     if (i.affectedCount !== list.length || i.title !== t || i.cameraCount !== camerasUnder(i.rootAssetId) || i.cause !== cause || (i.notBackCount ?? 0) !== nb) {
       ops.update.push({ id: i.id, title: t, affectedCount: list.length, cameraCount: camerasUnder(i.rootAssetId), affected: list.slice(0, AFFECTED_SAMPLE), cause, notBackCount: nb })
     }

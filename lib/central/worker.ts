@@ -54,7 +54,7 @@ export type Snapshot = {
   agents: { asset: string; checkin: string | null; next_sec: number | null; metrics_at: string | null; disks: { drive: string; free_pct: number | null }[] | null; updates_at: string | null; pending: boolean | null; last_install: string | null; hotfix: string | null }[]
   devices: { a: string; loc: string | null; state: DeviceEval['state']; display: DeviceEval['display']; cause: DeviceEval['cause']; reason: string; ev: string | null; fu: string | null; sb: string | null; via: string | null; mw: string | null; checks: DeviceEval['checks']; rs?: string | null; ps?: DeviceEval['period'] | null; at?: string | null; gu?: string | null; hs?: string | null; lf?: string | null; fs?: string | null }[]
   maintenance: { asset: string; window: string; dep: boolean }[]
-  incidents: { id: string; root: string; alert: 'alerting' | 'held'; affected: number; cams: number; title: string; cause: string; we?: string | null; nb?: number | null }[]
+  incidents: { id: string; root: string; alert: 'alerting' | 'held'; affected: number; cams: number; title: string; cause: string; we?: string | null; nb?: number | null; oa?: string | null }[]
 }
 
 export type TickReport = { org: string; checksRun: number; devicesWritten: number; opened: number; closed: number; released: number; ms: number; issues: number }
@@ -148,7 +148,7 @@ export async function runCentralOrg(deps: CentralDeps, orgId: string): Promise<T
       rootSince: c?.rs ?? null, attachedRoot: c?.at ?? null, graceUntil: c?.gu ?? null, heldSince: c?.hs ?? null, lastFailAt: c?.lf ?? null, failSince: c?.fs ?? null }
   })
   const maintenance: MaintenanceHit[] = snap.maintenance.map((m) => ({ assetId: m.asset, windowId: m.window, includeDependants: m.dep }))
-  const openIncidents: OpenIncident[] = snap.incidents.map((i) => ({ id: i.id, rootAssetId: i.root, alert: i.alert, affectedCount: i.affected, cameraCount: i.cams, title: i.title, cause: i.cause, windowEndedAt: i.we ?? null, notBackCount: i.nb ?? 0 }))
+  const openIncidents: OpenIncident[] = snap.incidents.map((i) => ({ id: i.id, rootAssetId: i.root, alert: i.alert, affectedCount: i.affected, cameraCount: i.cams, title: i.title, cause: i.cause, windowEndedAt: i.we ?? null, notBackCount: i.nb ?? 0, openedAt: i.oa ?? null }))
   const ev = evaluate({ now, devices, checks: all, maintenance, openIncidents, policy: deps.policy })
   const payload = buildPayload(snap, runs, updated, ev)
   const applied = (await fenced(deps, 'mon_worker_apply', { p_org: orgId, p_payload: payload })) as { devices?: number } | null

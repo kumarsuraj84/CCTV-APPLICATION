@@ -95,10 +95,11 @@ describe('round 4 R3-5 / R3-7: a switch without a check', () => {
 describe('round 4 R3-4: the A-1 trigger (notify_seq) moves a few times per outage, not once per device', () => {
   const cases = [['restore', 0, 0], ['restore', 600, 0], ['erroring', 600, 0], ['flapping', 600, 0.5], ['loss', 0, 0.5], ['loss', 0, 0.7], ['loss', 0, 0.9]] as const
   for (const [mode, SP, p] of cases) {
-    it.each(SEEDS)(`flat location of 200, ${mode}${mode === 'loss' || mode === 'flapping' ? ` ${p * 100} %` : ''}, back over 0..${SP} s: one incident, notify_seq at most 3 while update_seq moves many times (seed %i)`, (seed) => {
+    it.each(SEEDS)(`flat location of 200, ${mode}${mode === 'loss' || mode === 'flapping' ? ` ${p * 100} %` : ''}, back over 0..${SP} s: one incident, notify_seq at most 4 while update_seq moves many times (seed %i)`, (seed) => {
       const r = S.flatOutage(seed, mode, SP, p)
       expect(r.opened).toBe(1)
-      expect(r.notify).toBeLessThanOrEqual(3)
+      // Round 5 (G5): opened, cause confirmed (common -> host: a worse cause), the first "did not come back", closed; never a relabel.
+      expect(r.notify).toBeLessThanOrEqual(4)
       expect(r.notify).toBeGreaterThanOrEqual(2) // opened alerting, closed
     })
   }
