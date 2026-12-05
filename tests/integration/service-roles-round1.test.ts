@@ -165,10 +165,21 @@ function dbLogSince(sinceUnix: number): string {
   const r = spawnSync('docker', ['logs', '--since', String(sinceUnix), DB_CONTAINER], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   return `${r.stdout ?? ''}\n${r.stderr ?? ''}`
 }
+/**
+ * Review R4-8: whether `docker logs --since` returns this container's FRESH log lines (on Docker 29.8 it exits 0 and returns nothing).
+ * A marker is written to the server log (RAISE LOG, the level the product's line uses) and must come back through dbLogSince, the
+ * reader the test uses; otherwise the test is skipped, not failed. When it comes back, the test asserts exactly what it did before.
+ */
 function dockerLogsReadable(): boolean {
   try {
-    execFileSync('docker', ['logs', '--since', '1s', DB_CONTAINER], { stdio: 'ignore' })
-    return true
+    const since = Math.floor(Date.now() / 1000) - 2
+    const marker = `drishti-log-probe-${randomUUID()}`
+    execFileSync('docker', ['exec', DB_CONTAINER, 'psql', '-U', 'postgres', '-qAtc', `DO $$ BEGIN RAISE LOG '${marker}'; END $$`], { stdio: 'ignore' })
+    for (let i = 0; i < 10; i++) {
+      if (dbLogSince(since).includes(marker)) return true
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+    }
+    return false
   } catch {
     return false
   }
