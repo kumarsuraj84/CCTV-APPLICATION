@@ -83,27 +83,37 @@ parent may be OK again while its children are still backed off. No alerting deci
    failures (disk, restart, patch age, certificate, recording) are never hidden behind a parent (review finding 5): they stay their own roots.
 4. **Suppressed by parent, or by a common cause** (round 3, review P-2; a rule about COINCIDENCE since round 4, review R3-1..R3-3).
    A device with an explainable problem and a DOWN ancestor (any level, any parent) is UNKNOWN, cause parent, `suppressed_by` = its root,
-   `suppressed_via` = the nearest DOWN parent. The **common-cause rule** counts in UNITS, bottom-up: each direct child of a parent is one
-   unit (the child, or its whole subtree when it is a parent itself). A unit is troubled when its reachability or agent check failed within
-   the last 5 minutes (`last_fail_at`), or when its subtree is a common cause itself. Each device carries when its current failure episode
-   began (`fail_since`; failures less than the hold limit apart are one episode, and so are failures of a device whose incident is still
-   open). A parent is a common cause when at least 3 troubled units, and at least half of its units, STARTED failing within 3 minutes of
-   each other (or up to 3 minutes before that busiest window), and, unless the parent already has an open incident, at least 3 of them are
-   confirmed (NOT OK with cause host or agent, or already counted under an incident). So:
-   - a unit that started failing earlier is not part of the group: its own problem (an agent-silent PC with its own incident) stays its
-     own, and a short blip that confirms nothing groups nothing;
-   - a unit that starts later joins only while the parent (or a parent above it) has failing evidence of its own that began with the
-     group, or while the group is intermittent (at least a quarter of its units passed their last run: packet loss); a fresh failure behind
-     a group that is hard down (three PCs switched off, a fourth dies later) is its own incident;
+   `suppressed_via` = the nearest DOWN parent. The **common-cause rule** (simplified in round 5: one rule, invariants G1-G5 written at the
+   top of `evaluate()`; the round-3/4 special cases "busiest window", "late join" and "intermittent group" are gone) counts in UNITS,
+   bottom-up: each direct child of a parent is one unit (the child, or its whole subtree when it is a parent itself). A unit is troubled
+   when its reachability or agent check failed within the last 5 minutes, or within its own interval for a slow check (`last_fail_at`),
+   or when its subtree is a common cause itself. Each device carries when its current failure episode began (`fail_since`; failures less
+   than the hold limit apart are one episode, and so are failures of a device that has, or is behind, an open incident). Troubled units
+   form RUNS: sorted by start, a unit joins the run before it when it started at most 3 minutes plus its own detection time (its slowest
+   reachability or agent interval x 1.2) after the previous one. Then:
+   - **G1 forming.** Behind a parent with no live incident, the largest run is one common cause when it has at least 3 units, at least half
+     of the parent's units, at least 3 units with evidence (confirmed NOT OK with cause host or agent, or failing on and off for 3 minutes
+     or more: a lossy link) and at least one confirmed unit. A short blip that confirms nothing groups nothing.
+   - **G2 home.** Behind a parent with a LIVE open incident (its cause is common, or its root is DOWN, in doubt or still in its failure
+     episode), every run that began with that incident (from the hold limit + 3 minutes before it opened to 3 minutes after) belongs to it,
+     whatever its size, and so does any later run that is a common cause by itself, and every run while the incident's devices are on and
+     off (a quarter of them passed their last run: packet loss). A fresh failure later behind a group that is hard down (three PCs switched
+     off, a fourth dies later) is its own incident. A unit with an open incident of its own, or counted "not back" under a recovered root,
+     stays what it is; a device whose own incident began more than the hold limit + 3 minutes before the root that would now explain it
+     keeps its own incident (a switch dead 20 minutes before the WAN cut: R4-5).
+   - **G3 waiting.** A root candidate in a forming run (at least 3 troubled units, no group yet) waits for the group, for at most the hold
+     limit. A candidate whose ancestors have no reachability check waits 3 minutes + one tick (R4-2: the settle time is never 0 when a
+     parent could explain it), so the devices behind an unchecked switch can form their group first.
    - a device without a check, or whose check cannot run, never forms or joins a group, and is never counted as "did not come back".
    The root of a device is the topmost of an unbroken chain, walking up from it, of DOWN ancestors, common-cause ancestors whose group it
    belongs to, and ancestors directly above such a root whose own failure began with it (a WAN that flaps, loses packets or cannot be
    verified, above a core switch that is down: one incident, on the WAN). A parent above a confirmed DOWN root takes it over only when it is
    DOWN itself, has failing evidence that began with it, or is a common cause of at least 3 units (of which that root is one) that started
    together; failures that did not start together are separate incidents. A root that is not DOWN is a **grouped root**: its incident has
-   cause `common` ("N devices behind X failing together (common cause; X answers / is not checked / cannot be verified / ...)"; a root
-   later confirmed DOWN is recorded as `host` and stays so while it flaps), and it waits for its ancestors' fresh results and the settle
-   time like any candidate (rule 7). An open incident of a device is merged into a group only once the group's incident exists. A device
+   cause `common` ("N devices behind X failing together (common cause; X itself answers / is not checked / cannot be verified / ...)"; a
+   root later confirmed DOWN is recorded as `host` and stays so while it flaps or recovers, G5), and it waits for its ancestors' fresh results and the settle
+   time like any candidate (rule 7). An open incident of a device is merged into a group only once the group's incident exists; a group incident whose devices are now
+   explained by a root above it (the WAN went down during a lossy spell at the core switch) is merged into that root's incident (G4). A device
    counted under an open incident stays with it while what explains it now is below that incident's root (the WAN is back, the core switch
    still down), so the recovery opens nothing new. A device alone (its siblings healthy) is judged on its own.
 5. **Held while a parent is in doubt, for a bounded time** (review N-2). If no ancestor is DOWN but one is IN DOUBT (its reachability is
@@ -126,11 +136,13 @@ parent may be OK again while its children are still backed off. No alerting deci
 7. **Root candidates and settle time** (review N-4). A candidate is NOT OK, not suppressed, held or attached, and still seen failing (its
    last result a failure: a NOT OK that is recovering opens nothing). If a parent could explain its problem, every ancestor's reachability
    must have a result taken after the device became a candidate (those checks are made due at once) and the candidate must have waited the
-   settle time (the longest ancestor reachability interval, capped at 120 s, + one 15 s tick; `root_since`). A device with no ancestor (or a
-   check failure of its own) opens at once.
+   settle time (the longest ancestor reachability interval, capped at 120 s, + one 15 s tick; `root_since`; when no ancestor has a
+   reachability check: 3 minutes + one tick, round 5, R4-2), and it may wait longer for a forming group (G3, at most the hold limit). A
+   device with no ancestor (or a check failure of its own) opens at once.
 8. **One incident per root cause.** Each root has exactly one open incident (a unique index in the database too) with the number of devices
    it explains or that are still not back (and the cameras of NVRs among them). Incidents close only on POSITIVE evidence: the root OK again
-   with nothing behind it still out (`recovered`), the root now explained by a DOWN or unverifiable parent (`merged`), or the device no longer
+   with nothing behind it still out (`recovered`; since round 5, G4, also: a root that devices depend on has not failed within the hold limit and no
+   device behind it failed within 5 minutes, so a flapping or lossy root or link keeps one incident and an outage closes up to that long after it ends), the root now explained by a DOWN or unverifiable parent (`merged`), or the device no longer
    monitored (`removed`). A root that turns STALE or UNKNOWN keeps its incident open; a grouped incident (cause `common`) closes once every
    device behind it is back and its root has no failing evidence of its own (no check, a check that answers or cannot run: round 4, R3-5). An incident about a device's OWN check (recording,
    disk, ...) stays open while that check is NOT OK, even while the device's host is unreachable (review N-6), so a WAN cut does not close
@@ -166,6 +178,24 @@ parent may be OK again while its children are still backed off. No alerting deci
    times. The seeded topologies are flat locations (devices directly behind the uplink) and these nested shapes: WAN -> 4 switches, router
    -> 4 switches x 49, router -> 2 switches + PCs, uplink -> switch -> 3 switches, dual-homed devices, WAN -> one core switch. Not shown:
    other topologies and timings; packet loss below 50 % behind a core switch.
+   Round 5 (`tests/unit/central-outage-sim-r5.test.ts`, re-review 4's scenarios R4-1..R4-5, 40 seeds unless noted; the round-1 to
+   round-4 files still pass, with two bounds changed and stated there: one outage-and-restore may move `notify_seq` 4 times, open, common
+   -> host, first "not back", close; and a dead device behind a flapping uplink keeps its own incident). The round-3/4 loss tests above
+   lasted 30 minutes and their independent failures were 10 minutes apart; round 5 adds hours. Packet loss of 20 / 30 / 50 % on every
+   check for 6 h at a 30-device location behind a checked router: one incident on the router (at 20 %, in 1 of 40 runs, also one device
+   confirmed before the group formed), `notify_seq` at most 4; 30 % for 2 h on 200 devices (10 seeds): one; router -> core switch -> 200
+   devices, 30 % for 2 h (10 seeds): at most 3, at most 2 open at once (verification runs, not in the unit gate: 6 h at 20 / 30 / 50 %
+   on 200 devices, flat: one; behind the core switch: at most 6 / 4 / 2). A 2 h WAN cut with 30 devices at intervals 30..3,600 s behind
+   an unchecked, erroring or checked router: one incident, no failing device uncovered for more than 45 s. 40 devices dying over 300 / 600
+   s behind a switch that answers, is not checked or dies, and power fading over 300 / 600 s with the router last: one incident; over
+   1,200 s: at most 2; the longest a failing device waited uncovered: 675 s (bound: hold limit + 3 minutes + 2 ticks). Two devices behind
+   a router: one incident each when the router is unchecked (uncovered 195 s: the 3-minute settle) or erroring (600 s: the hold limit), one
+   when it is checked. A flaky device (25 % for 4 h) then a WAN cut: one incident for the cut, the flaky device only its own. An
+   agent-silent PC on a 30 / 50 % lossy link for 2 h: one incident, `notify_seq` at most 2. Three PCs switched off together and a 4th 15 /
+   50 minutes later: the group's incident and the 4th's (a first PC's own incident, opened before the group formed, merged into it in some runs per
+   case: 4 of 40). A switch dead 20 minutes before a WAN cut keeps its own incident, still open after the WAN is back. A device dying 60 / 180 /
+   300 s after a restore: at most 2 incidents, covered. Two WAN cuts 20 minutes apart: two incidents. Not shown: other topologies and
+   timings; loss behind a core switch can give up to 6 incidents in 6 h (the router's own confirmed-down spells and the core's group).
 
 Cameras are not M-1 devices: the NVR -> camera correlation is Release 1 code, unchanged by M-1 (a camera whose NVR is down is "Recorder not
 reachable", grouped under the NVR's outage). An NVR's incident here only carries the number of cameras mapped to it.
@@ -228,6 +258,8 @@ the run covers warm-up, a 200-device location outage and a staggered recovery (u
 | One evaluation tick (snapshot, checks, evaluation, fenced write), p95 | < 5 s | 689 ms and 2,809 ms (two runs of 34 ticks, fix round 2; the second while other suites had just run) |
 | One evaluation tick, max | < 10 s | 744 ms / 2,810 ms |
 | Dashboard query as a person (organisation-wide counts + first 200 rows; one location) | < 1 s | 30-35 ms p50, 32-37 ms max |
+| The same with `effective_cache_size` 128 MB / 4 GB / 16 GB (`SET LOCAL`, round 5; PostgreSQL's default is 4 GB) | < 1 s | 20-22 ms each (2026-12-05, migration 0074) |
+| The same with planner statistics taken before the organisation's 5,000 devices existed (right after a bulk import, before autovacuum analyses; rolled back), 128 MB / 4 GB | < 1 s | 22-27 ms (the first SECURITY DEFINER version, with a join for the root's name: 2.9-6 s, so the lookups were rewritten) |
 
 Retention (`mon_worker_prune`): results 7 days and the newest 300 per check (pruned through each check's own index, review finding 10);
 periods 90 days after they end; closed incidents 180 days; windows 90 days after they are over; evaluation gaps 90 days. Queries are capped:
@@ -236,8 +268,12 @@ dashboard page 500 rows, incidents 500 open / 200 closed, windows 1,000.
 ## 9. Permissions
 
 - View: row-level security on every `mon_*` table by the IT view (`it.inventory.view` / `it.monitoring.view`) at the device or its
-  location (`it_view_asset_ids`); windows by their scope (`mon_window_visible`). Camera rights give nothing. `mon_dashboard` and
-  `mon_windows_list` are SECURITY INVOKER (row-level security decides).
+  location (`it_view_asset_ids`); windows by their scope (`mon_window_visible`). Camera rights give nothing. `mon_windows_list` is
+  SECURITY INVOKER (row-level security decides). `mon_dashboard` is SECURITY DEFINER since round 5 (migration 0074, empty search_path,
+  grant unchanged: authenticated), so its plan does not depend on the planner settings or on fresh statistics (section 8): each device's location and state, and a
+  root's name, are primary-key lookups; it evaluates the person's visible
+  devices (`it_view_asset_ids`) and locations (`any_grant_location_ids`) once and applies the same rules as the tables' policies
+  (organisation = `current_org_id()`; `mon_eval` only for a person who sees at least one device; a root's name only for a visible device).
 - Changes: `mon_check_save`, `mon_dependency_set`, `mon_window_create`, `mon_window_cancel` run as the person: administrative role, active,
   own password; `admin.inventory` at the scope (`has_capability_for_user`, MFA as the session has it; a scope the caller may not change is
   refused exactly like one that does not exist, review finding 12); a sign-in within the hour; audited.
@@ -252,7 +288,10 @@ and `lib/central/queries.ts` (`listIncidents`, `getIncident`). A-1 adds acknowle
 builds no notification routing. The machine-readable triggers (round 3, P-3; corrected in round 4, R3-4): **`notify_seq` is the A-1
 notification trigger** (migration 0065): 1 when the incident opens alerting (0 when it opens held), + 1 when a held incident is released,
 when `not_back_count` goes from 0 to more than 0 or the cause changes while it alerts, and when an incident that alerted closes; notify
-when it moves. `update_seq` (1 at opening, + 1 on every change of counts, title or cause, release, window end and close) is for "something
+when it moves. Round 5 (R4-3, R4-6): the engine records the cause so that it only gets worse (agent < common < host; `check` is its own
+kind) and keeps `not_back_count` above 0 once it got there while the incident is open, so `notify_seq` moves on genuine escalations only:
+open, release, the first "not back", a worse cause, close. **A `merged` close moves it too**: A-1 must read `close_reason` and
+`merged_into` and must not announce "resolved" for a merge (the devices are now under the other incident, which has notified itself). `update_seq` (1 at opening, + 1 on every change of counts, title or cause, release, window end and close) is for "something
 changed" (refresh a view), NOT for notifying: it moves with every device that returns. Incident `cause`: `host`, `agent`, `check`, or
 `common` (devices behind the root failed together while the root is not confirmed down). `not_back_count` / `not_back_since` (devices behind the root whose recovery grace
 ran out without them coming back, and when that count went above 0: the escalation of an outage that "recovered" but left devices dead).
