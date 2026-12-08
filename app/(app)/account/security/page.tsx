@@ -57,7 +57,7 @@ export default async function SecurityPage() {
             </>
           )
         ) : (
-          <Link href="/mfa/enrol?next=%2Faccount%2Fsecurity" className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]">
+          <Link href="/mfa/enrol?next=%2Faccount%2Fsecurity" className="inline-flex h-9 items-center rounded-lg border btn-face px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]">
             Set up two-step sign-in
           </Link>
         )}

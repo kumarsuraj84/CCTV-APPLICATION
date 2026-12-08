@@ -174,7 +174,7 @@ export function AccessBuilder(props: {
   if (!area) return <p className="text-sm text-muted-foreground">There are no rights you may give this person.</p>
 
   const radio = (value: BuilderMode, label: string, help: string) => (
-    <label className="flex items-start gap-2 rounded-lg border border-[#7C8795] p-3 text-sm has-[:checked]:border-[var(--ring)] has-[:checked]:bg-[var(--secondary)]">
+    <label className="flex items-start gap-2 rounded-lg border border-field-border p-3 text-sm has-[:checked]:border-[var(--ring)] has-[:checked]:bg-[var(--secondary)]">
       <input type="radio" name="coverage-mode" value={value} checked={mode === value} onChange={() => { setMode(value); setWholeOrg(value === 'organization' ? true : wholeOrg) }} className={`mt-0.5 ${CHECK}`} />
       <span><span className="font-medium">{label}</span><span className={`block ${HELP}`}>{help}</span></span>
     </label>
@@ -187,7 +187,7 @@ export function AccessBuilder(props: {
       <div role="group" aria-label="Area" className="flex flex-wrap gap-2">
         {areas.map((a) => (
           <button key={a} type="button" aria-pressed={area === a} onClick={() => { setArea(a); setError(null); setMode(a === 'cctv' ? 'location' : 'organization') }}
-            className={`rounded-md border px-3 py-1.5 text-sm ${area === a ? 'border-[var(--ring)] bg-[var(--secondary)] font-semibold' : 'border-[#7C8795]'} ${FOCUS}`}>
+            className={`rounded-md border px-3 py-1.5 text-sm ${area === a ? 'border-[var(--ring)] bg-[var(--secondary)] font-semibold' : 'border-field-border'} ${FOCUS}`}>
             {AREA_LABELS[a]}
           </button>
         ))}
@@ -311,7 +311,7 @@ export function AccessBuilder(props: {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className={LABEL}>Rights for each place</h3>
             <button type="button" onClick={() => tickAll(PRESETS.find((p) => p.id === 'store-viewer')!.capabilities)} disabled={rows.length === 0}
-              className={`rounded-md border border-[#7C8795] px-2.5 py-1 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-[#5B646F] ${FOCUS}`}>
+              className={`rounded-md border border-field-border px-2.5 py-1 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-field-disabled-foreground ${FOCUS}`}>
               Preset: Location CCTV viewer (live + playback)
             </button>
           </div>
@@ -354,7 +354,7 @@ export function AccessBuilder(props: {
           <legend className={LABEL}>Rights</legend>
           {area === 'it' && (
             <button type="button" onClick={() => setAreaCaps(new Set(PRESETS.find((p) => p.id === 'store-it-viewer')!.capabilities.filter((k) => props.grantable.includes(k))))}
-              className={`mb-1 rounded-md border border-[#7C8795] px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`}>Preset: Location IT viewer</button>
+              className={`mb-1 rounded-md border border-field-border px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`}>Preset: Location IT viewer</button>
           )}
           <div className="grid gap-1 sm:grid-cols-2">
             {capsOf(area).map((c) => (
@@ -383,11 +383,11 @@ export function AccessBuilder(props: {
 
       {error && <p role="alert" className="text-sm font-medium text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={area === 'cctv' ? addCctv : addArea} className={`rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 ${FOCUS}`}>
+        <button type="button" onClick={area === 'cctv' ? addCctv : addArea} className={`rounded-lg btn-face border px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 ${FOCUS}`}>
           Add to the list of changes
         </button>
         {area === 'admin' && orgPresets.map((p) => (
-          <button key={p.id} type="button" onClick={() => addPreset(p)} className={`rounded-md border border-[#7C8795] px-3 py-2 text-sm hover:bg-muted ${FOCUS}`} title={p.help}>
+          <button key={p.id} type="button" onClick={() => addPreset(p)} className={`rounded-md border border-field-border px-3 py-2 text-sm hover:bg-muted ${FOCUS}`} title={p.help}>
             Add preset: {p.label}
           </button>
         ))}

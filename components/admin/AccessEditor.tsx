@@ -14,8 +14,8 @@ import { BADGE, FIELD, FOCUS, HELP, NOTE, STATUS } from './fields'
 
 export type EditorPrefill = { revokeIds: string[]; revokeReason: string; builder: BuilderPrefill | null }
 
-const PRIMARY = `rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-[#EAF1F8] disabled:text-[#5B646F] ${FOCUS}`
-const SECONDARY = `rounded-md border border-[#7C8795] px-3 py-2 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-[#5B646F] ${FOCUS}`
+const PRIMARY = `rounded-lg btn-face border px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-field-disabled disabled:text-field-disabled-foreground ${FOCUS}`
+const SECONDARY = `rounded-md border border-field-border px-3 py-2 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-field-disabled-foreground ${FOCUS}`
 
 /**
  * The access editor (P2-3; replaces the interim editor of P2-1). The administrator builds a list of changes — grants to add and grants

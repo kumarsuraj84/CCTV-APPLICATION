@@ -1,11 +1,11 @@
 // Visible form controls for the administration screens built in P2-3, following docs/design/ASSET-MANAGEMENT-DESIGN-REFERENCE.md §6.4
 // before the global re-skin (P3) lands: a white field with a 1 px border of at least 3:1 against the field and its surface
-// (#7C8795 = 3.64:1 on white; #8A96A6 on the dark card), a darker border on hover, and on focus the ring colour as border AND a
+// (UI-1: the --field-border token, at least 3:1 on every surface; tests/unit/field-contrast.test.ts), a darker border on hover, and on focus the ring colour as border AND a
 // solid 2 px ring (never the faint glow alone). Placeholders use full-strength muted text (no opacity). Labels are always visible.
 export const FIELD =
-  'h-10 w-full min-w-0 rounded-lg border border-[#7C8795] bg-white px-3 text-base text-[#071727] placeholder:text-[#576574] ' +
-  'hover:border-[#5A6A80] focus-visible:border-[var(--ring)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] ' +
-  'disabled:cursor-not-allowed disabled:bg-[#EAF1F8] disabled:text-[#5B646F] md:text-sm ' +
+  'h-10 w-full min-w-0 rounded-lg border border-field-border bg-field px-3 text-base text-foreground placeholder:text-field-placeholder ' +
+  'hover:border-field-border-hover focus-visible:border-[var(--ring)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] ' +
+  'disabled:cursor-not-allowed disabled:bg-field-disabled disabled:text-field-disabled-foreground md:text-sm ' +
   'dark:border-[#8A96A6] dark:bg-[#0B1220] dark:text-[#E6EAF0] dark:placeholder:text-[#A9B4C2]'
 
 export const TEXTAREA = FIELD.replace('h-10', 'min-h-[72px] py-2')

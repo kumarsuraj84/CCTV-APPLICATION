@@ -79,7 +79,7 @@ export function AccessGrantTable(props: {
                             <button
                               type="button"
                               onClick={() => props.onRevoke?.(g)}
-                              className={`rounded-md border border-[#7C8795] px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`}
+                              className={`rounded-md border border-field-border px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`}
                               aria-label={`Remove ${g.capabilityLabel} for ${g.scopeLabel}`}
                             >
                               Remove…

@@ -3,6 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
+// UI-1: the CK Desk glossy face on the main button (btn-face) and the raised light face on outline (btn-face-soft), see app/globals.css.
 // P3-0: a solid 2 px focus ring with a gap (the old 50 % glow was too faint), heights that line up with the fields (h-9), and an
 // outline button whose edge is the visible field edge. Light theme only.
 const buttonVariants = cva(
@@ -10,9 +11,9 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/85",
+        default: "btn-face font-semibold text-primary-foreground",
         outline:
-          "border-field-border bg-background text-foreground hover:border-field-border-hover hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground",
+          "btn-face-soft border-field-border bg-card text-foreground hover:border-field-border-hover hover:text-primary aria-expanded:bg-muted aria-expanded:text-foreground",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:

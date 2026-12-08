@@ -10,7 +10,7 @@ import { BADGE, FIELD, FOCUS, HELP, RT, STATUS } from './fields'
 
 export type ReviewGroup = { userId: string; personName: string; personEmail: string; personRole: string; personActive: boolean; manageable: boolean; self: boolean; items: ReviewItem[] }
 
-const LINK = `rounded-md border border-[#7C8795] px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`
+const LINK = `rounded-md border border-field-border px-2.5 py-1 text-sm hover:bg-muted ${FOCUS}`
 
 /**
  * The open review items per person (P2-3, D-2a): grants moved over from the home-location rule, the manager role and the
@@ -92,7 +92,7 @@ function Group({ g, selfConfirm }: { g: ReviewGroup; selfConfirm: boolean }) {
               <label htmlFor={`self-${g.userId}`} className="block text-sm font-medium">Reason (at least 10 characters, required)</label>
               <input id={`self-${g.userId}`} value={selfReason} onChange={(e) => setSelfReason(e.target.value)} maxLength={500} className={FIELD} placeholder="For example: only super administrator, set up the system" />
             </div>
-            <button type="button" disabled={busy || selfReason.trim().length < 10} onClick={selfConfirmAll} className={`rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-[#EAF1F8] disabled:text-[#5B646F] ${FOCUS}`}>
+            <button type="button" disabled={busy || selfReason.trim().length < 10} onClick={selfConfirmAll} className={`rounded-lg btn-face border px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-field-disabled disabled:text-field-disabled-foreground ${FOCUS}`}>
               Confirm my own access
             </button>
           </div>
@@ -105,7 +105,7 @@ function Group({ g, selfConfirm }: { g: ReviewGroup; selfConfirm: boolean }) {
             <input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} className={FIELD} placeholder="For example: confirmed with the area manager" />
           </div>
           {keepable.length > 0 && (
-            <button type="button" disabled={busy} onClick={() => keep(keepable.map((i) => i.grantId))} className={`rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 ${FOCUS}`}>
+            <button type="button" disabled={busy} onClick={() => keep(keepable.map((i) => i.grantId))} className={`rounded-lg btn-face border px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/85 ${FOCUS}`}>
               {busy ? 'Saving…' : `Keep all ${keepable.length} you may confirm`}
             </button>
           )}

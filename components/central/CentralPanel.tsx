@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { StatCard, type StatTone } from '@/components/ui/StatCard'
 import { CentralStateBadge } from '@/components/central/StateBadge'
 import { formatAge } from '@/lib/central/state-machine'
 import { KIND_LABELS } from '@/lib/central/types'
@@ -27,12 +28,13 @@ export function CentralPanel({ data, error, state, locationId, locations, incide
     return <p role="alert" className="rounded-lg border border-destructive bg-destructive-soft/40 p-3 text-sm text-destructive-strong">{error ?? 'Could not read the monitoring states.'} Reload the page to try again.</p>
   }
   const c = data.counts
-  const tiles: { key: DashboardFilter | 'all'; label: string; value: number; tone: string }[] = [
-    { key: 'ok', label: 'OK', value: c.ok, tone: 'text-emerald-700 dark:text-emerald-300' },
-    { key: 'not_ok', label: 'NOT OK', value: c.not_ok, tone: 'text-red-700 dark:text-red-300' },
-    { key: 'unknown', label: 'UNKNOWN', value: c.unknown, tone: 'text-muted-foreground' },
-    { key: 'stale', label: 'STALE', value: c.stale, tone: 'text-amber-800 dark:text-amber-200' },
-    { key: 'maintenance', label: 'MAINTENANCE', value: c.maintenance, tone: 'text-sky-800 dark:text-sky-200' },
+  // UI-1: CK Desk number strip (k3d-strip of StatCards); a figure that needs attention shows its colour, the word is always there.
+  const tiles: { key: DashboardFilter | 'all'; label: string; value: number; tone: StatTone; hot: boolean }[] = [
+    { key: 'ok', label: 'OK', value: c.ok, tone: 'good', hot: c.ok > 0 },
+    { key: 'not_ok', label: 'NOT OK', value: c.not_ok, tone: 'bad', hot: c.not_ok > 0 },
+    { key: 'unknown', label: 'UNKNOWN', value: c.unknown, tone: 'neutral', hot: false },
+    { key: 'stale', label: 'STALE', value: c.stale, tone: 'warn', hot: c.stale > 0 },
+    { key: 'maintenance', label: 'MAINTENANCE', value: c.maintenance, tone: 'info', hot: c.maintenance > 0 },
   ]
   const href = (s?: string) => {
     const q = new URLSearchParams()
@@ -55,14 +57,9 @@ export function CentralPanel({ data, error, state, locationId, locations, incide
           Central monitoring has not evaluated for more than 3 minutes. Every state below is shown as STALE until it runs again (is the worker running?).
         </p>
       )}
-      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" aria-label="Central monitoring summary">
-        {tiles.map((t) => (
-          <Link key={t.key} href={href(t.key)} className="rounded-xl border bg-card px-3 py-2 hover:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)]" aria-current={state === t.key ? 'true' : undefined}>
-            <dt className="text-xs font-medium uppercase text-muted-foreground">{t.label}</dt>
-            <dd className={`text-2xl font-semibold tabular-nums ${t.tone}`}>{t.value}</dd>
-          </Link>
-        ))}
-      </dl>
+      <nav className="k3d-strip" aria-label="Central monitoring summary">
+        {tiles.map((t) => <StatCard key={t.key} label={t.label} value={t.value} tone={t.tone} hot={t.hot} href={href(t.key)} current={state === t.key} />)}
+      </nav>
       {c.suppressed > 0 && (
         <p className="text-sm text-muted-foreground">
           <Link className="underline" href={href('suppressed')}>{c.suppressed} of the UNKNOWN</Link> are not known because a device they depend on is NOT OK (shown once, as its root cause).

@@ -36,7 +36,7 @@ export type UserRowData = {
 
 type Listed = { id: string; capabilityLabel: string; scopeLabel: string; lastDay: string | null; state: string; source: string }
 
-const BTN = `rounded-md border border-[#7C8795] px-2.5 py-1 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-[#5B646F] ${FOCUS}`
+const BTN = `rounded-md border border-field-border px-2.5 py-1 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:text-field-disabled-foreground ${FOCUS}`
 const DANGER = `${BTN} border-red-700 text-red-800 dark:text-red-200`
 // P2-4: deactivation ends the person's open video too (the media session registry; within a minute, AC-14).
 export const MSG_DEACTIVATE =

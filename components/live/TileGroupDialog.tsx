@@ -58,12 +58,14 @@ export function TileGroupDialog({ camera, groups, onClose }: { camera: { id: str
     })
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="tile-group-title" className="w-full max-w-sm space-y-3 rounded-xl border bg-card p-4 text-foreground shadow-lg outline-none">
-        <div className="flex items-start justify-between gap-2">
-          <h2 id="tile-group-title" className="text-sm font-semibold">Add {camera.label} to a group</h2>
-          <Button type="button" size="sm" variant="ghost" aria-label="Close" onClick={onClose}><X aria-hidden="true" /></Button>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="tile-group-title" className="k3d-dialog max-w-sm text-foreground outline-none animate-in fade-in-0 zoom-in-95 duration-150">
+        {/* UI-1: the CK Desk soft pop-up window (k3d-dialog, head and body) */}
+        <div className="k3d-dialog-head">
+          <h2 id="tile-group-title" className="text-base font-bold leading-tight">Add {camera.label} to a group</h2>
+          <button type="button" className="k3d-iconbtn" aria-label="Close" onClick={onClose}><X aria-hidden="true" /></button>
         </div>
+        <div className="space-y-3 overflow-y-auto px-5 py-4">
         {groups.length > 0 ? (
           <ul className="max-h-60 space-y-1 overflow-y-auto">
             {groups.map((g) => (
@@ -90,6 +92,7 @@ export function TileGroupDialog({ camera, groups, onClose }: { camera: { id: str
             <Button type="submit" disabled={pending || name.trim() === ''}>Create</Button>
           </div>
         </form>
+        </div>
       </div>
     </div>
   )

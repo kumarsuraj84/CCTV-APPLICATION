@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { StatCard, type StatTone } from '@/components/ui/StatCard'
 import { CentralPanel } from '@/components/central/CentralPanel'
 import { MonitoringBanner } from '@/components/monitor/MonitoringBanner'
 import { StatusBadge } from '@/components/monitor/StatusBadge'
@@ -55,10 +56,10 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
     else if (st?.status === 'up' && !isStale(st.last_checked_at, now)) ok++
   }
   const unchecked = devices.length - ok - notOk
-  const tiles = [
-    { label: 'OK', value: ok, tone: 'text-emerald-700 dark:text-emerald-300' },
-    { label: 'NOT OK', value: notOk, tone: 'text-red-700 dark:text-red-300' },
-    { label: 'Not checked', value: unchecked, tone: 'text-muted-foreground' },
+  const tiles: { label: string; value: number; tone: StatTone; hot: boolean }[] = [
+    { label: 'OK', value: ok, tone: 'good', hot: ok > 0 },
+    { label: 'NOT OK', value: notOk, tone: 'bad', hot: notOk > 0 },
+    { label: 'Not checked', value: unchecked, tone: 'neutral', hot: false },
   ]
   return (
     <div className="space-y-4">
@@ -66,20 +67,16 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
       <MonitoringBanner monitoring={monitoring} />
       <CentralPanel data={central} error={centralError} state={centralState} locationId={centralLocation} locations={locationRows ?? []} incidents={openIncidents} now={now} />
       <h2 className="pt-2 text-base font-semibold">Reachability (ping) and uptime</h2>
-      <dl className="grid grid-cols-3 gap-3" aria-label="Device summary">
-        {tiles.map((t) => (
-          <div key={t.label} className="rounded-xl border bg-card px-4 py-3">
-            <dt className="text-xs font-medium uppercase text-muted-foreground">{t.label}</dt>
-            <dd className={`text-2xl font-semibold tabular-nums ${t.tone}`}>{t.value}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className="flex flex-wrap gap-2 text-sm">
-        <Link href="/devices" aria-current={!active ? 'page' : undefined} className={!active ? 'font-medium underline' : 'underline'}>All</Link>
-        {DEVICE_TYPES.map((t) => (
-          <Link key={t} href={`/devices?type=${t}`} aria-current={active === t ? 'page' : undefined} className={active === t ? 'font-medium underline' : 'underline'}>{DEVICE_TYPE_LABELS[t]}</Link>
-        ))}
+      <div className="k3d-strip" role="group" aria-label="Device summary">
+        {tiles.map((t) => <StatCard key={t.label} label={t.label} value={t.value} tone={t.tone} hot={t.hot} />)}
       </div>
+      {/* UI-1: the CK Desk tab row (k3d-seg); the chosen type is marked aria-current="page" */}
+      <nav className="k3d-seg" aria-label="Device type">
+        <Link href="/devices" aria-current={!active ? 'page' : undefined} className="k3d-seg-item">All</Link>
+        {DEVICE_TYPES.map((t) => (
+          <Link key={t} href={`/devices?type=${t}`} aria-current={active === t ? 'page' : undefined} className="k3d-seg-item">{DEVICE_TYPE_LABELS[t]}</Link>
+        ))}
+      </nav>
       <div className="overflow-x-auto rounded-xl border bg-card">
         <table className="w-full text-sm">
           <thead className="bg-muted text-left text-xs uppercase text-muted-foreground">

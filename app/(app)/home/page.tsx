@@ -19,6 +19,7 @@ import { loadHomeRollups } from '@/lib/queries/home-rollups'
 import { getDashboard, outageLabel, type Dashboard } from '@/lib/queries/status'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
+import { StatCard } from '@/components/ui/StatCard'
 import { formatDateTime } from '@/lib/time'
 
 export const metadata = { title: 'Home' }
@@ -104,11 +105,9 @@ export default async function HomePage() {
   const checkedAt = worker ? lastCheckedAt(worker) : null
   const cameraProblems = d.recentOutages.filter((o) => o.kind === 'camera')
   const itProblems = d.recentOutages.filter((o) => o.kind !== 'camera')
+  // UI-1: the CK Desk number card (components/ui/StatCard.tsx): a bad figure above 0 and a good figure show their colour, with the word.
   const tile = (key: string, label: string, value: string | number, href: string, tone?: 'good' | 'bad') => (
-    <Link key={key} href={href} className="rounded-xl border bg-card p-4 hover:bg-muted">
-      <div className={`text-2xl font-semibold ${tone === 'bad' && Number(value) > 0 ? 'text-red-600 dark:text-red-400' : tone === 'good' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>{value}</div>
-      <div className="text-sm text-muted-foreground">{label}</div>
-    </Link>
+    <StatCard key={key} label={label} value={value} href={href} tone={tone ?? 'neutral'} hot={tone === 'good' || (tone === 'bad' && Number(value) > 0)} />
   )
   return (
     <div className="space-y-6">

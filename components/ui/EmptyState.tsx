@@ -7,11 +7,11 @@ interface EmptyStateProps {
   action?: React.ReactNode
 }
 
-// P3-1: on the design tokens (app/globals.css) instead of fixed colours, so it reads like the rest of the light theme.
+// UI-1: CK Desk's empty state (section 7.10) with the tile on the theme tokens (bg-primary/10, text-primary), not CK Desk's fixed indigo.
 export function EmptyState({ icon: Icon, title, description, action }: EmptyStateProps) {
   return (
     <div className="flex flex-col items-center gap-2.5 px-4 py-8 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10">
         <Icon aria-hidden="true" className="h-5 w-5 text-primary" />
       </div>
       <div className="space-y-1">
