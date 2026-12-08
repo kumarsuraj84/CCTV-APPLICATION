@@ -3,9 +3,9 @@
 export function AuthCard({ title, description, children, footer }: { title: string; description?: React.ReactNode; children: React.ReactNode; footer?: React.ReactNode }) {
   return (
     <>
-      <section aria-labelledby="auth-title" className="rounded-xl border bg-card px-5 py-6 text-card-foreground shadow-[var(--shadow-md)] sm:px-8 sm:py-8">
+      <section aria-labelledby="auth-title" className="k3d-card px-5 py-6 text-card-foreground sm:px-8 sm:py-8">
         <div className="mb-6 space-y-1.5 text-center">
-          <h1 id="auth-title" className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+          <h1 id="auth-title" className="text-xl font-extrabold tracking-tight sm:text-2xl">{title}</h1>
           {description && <p className="text-sm text-muted-foreground">{description}</p>}
         </div>
         {children}

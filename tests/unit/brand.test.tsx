@@ -143,7 +143,7 @@ describe('shell branding', () => {
   const render = (role: 'user' | 'operator' | 'manager' | 'admin' | 'platform_owner') =>
     renderToStaticMarkup(<AppShell profile={{ full_name: 'Asha Rao', role, capabilities: caps }}>page</AppShell>)
 
-  it('the sidebar has the full logo and the narrow top bar has only the mark', () => {
+  it('the top bar has the full logo (md and wider) and the compact mark (phone), each on a white chip', () => {
     const html = render('user')
     expect(fullLogos(html)).toHaveLength(1)
     assertUndistorted(fullLogos(html)[0])

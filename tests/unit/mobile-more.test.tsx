@@ -26,7 +26,7 @@ describe('the phone menu (C M-14)', () => {
     const more: NavItem[] = [{ href: '/groups', label: 'Groups', icon: 'grid', group: 'CCTV Monitoring' }, { href: '/admin/users', label: 'Users', icon: 'users', group: 'Admin' }]
     const html = renderToStaticMarkup(<MobileNav items={bar} more={more} />)
     expect(html).toContain('<summary')
-    expect(html).toMatch(/More/)
+    expect(html).toMatch(/Menu/) // UI-1: CK Desk names it "Menu" (a left drawer)
     expect(html.match(/<a [^>]*href="\/groups"[^>]*>/)?.[0]).toContain('aria-current="page"')
     expect(html).toContain('href="/admin/users"')
     expect(renderToStaticMarkup(<MobileNav items={bar} more={[]} />)).not.toContain('<summary')

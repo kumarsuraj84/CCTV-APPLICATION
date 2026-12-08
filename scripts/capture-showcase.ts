@@ -171,7 +171,7 @@ async function main() {
       await page.settle(1500, 60_000)
       if (shot.wait) await page.waitForText(shot.wait, 30_000).catch(() => {})
       if (shot.videos) await page.waitFor(`${VIDEO_STATE}.playing >= ${size.w < 768 ? 1 : shot.videos}`, 'playing videos', 45_000).catch(() => {})
-      if (shot.mobileMore && size.w < 768) await page.click('More').catch(() => {})
+      if (shot.mobileMore && size.w < 768) await page.click('Menu').catch(() => {})
       if (shot.before) await page.eval(shot.before).catch(() => {})
       await sleep(800)
       await page.eval(MASK)

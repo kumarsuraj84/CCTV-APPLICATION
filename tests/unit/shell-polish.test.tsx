@@ -33,14 +33,16 @@ describe('top bar', () => {
 })
 
 describe('sidebar', () => {
+  // UI-1 (CK Desk look): the sidebar sits under the sticky 64 px top bar, so it sticks at top-16 with the rest of the screen's height.
   it('stays in view at full height while a long page scrolls (it ended after one screen, seen on the users page)', async () => {
     const { Sidebar } = await import('@/components/layout/Sidebar')
     const html = renderToStaticMarkup(<Sidebar items={[]} />)
-    expect(html).toMatch(/<aside[^>]*class="[^"]*\bsticky\b[^"]*\btop-0\b[^"]*\bh-dvh\b/)
+    expect(html).toMatch(/<aside[^>]*class="[^"]*\bsticky\b[^"]*\btop-16\b[^"]*h-\[calc\(100dvh-4rem\)\]/)
     // Its container must grow with the page: fixed to one screen (h-full) it held the sidebar to the first screen.
     const { AppShell } = await import('@/components/layout/AppShell')
     const shell = renderToStaticMarkup(<AppShell profile={{ full_name: 'A', role: 'user', capabilities: { failed: false, grants: {} } }}>x</AppShell>)
-    expect(shell).toContain('<div class="flex min-h-screen">')
+    expect(shell).toContain('<div class="flex min-h-screen flex-col">')
+    expect(shell).toMatch(/<header class="sticky top-0[^"]*\bh-16\b/)
   })
 })
 
