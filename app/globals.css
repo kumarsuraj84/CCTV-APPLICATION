@@ -3,23 +3,26 @@
 @import "shadcn/tailwind.css";
 
 /*
- * CityKart Drishti — one light theme (P3-0).
- * Tokens follow the CityKart Asset Management reference (docs/design/ASSET-MANAGEMENT-DESIGN-REFERENCE.md §13) plus the Drishti
- * field-visibility tokens. The final values and their measured contrast ratios are in docs/design/drishti-tokens.md, and
+ * CityKart Drishti — the Citykart Desk look (UI-1, 8 Dec 2026), default "Blue" theme only.
+ * Tokens and the soft 3D kit (k3d-*) are copied from Citykart Desk (app/globals.css, main 9501d74); see docs/design/CKDESK-LOOK.md for
+ * what was taken and what was kept. Drishti's own token names (--field*, --*-soft, --on-*-soft, --*-strong, --dot-*, --row-*, --teal,
+ * --primary-soft) are redefined from the new palette. The measured contrast values are in docs/design/drishti-tokens.md, and
  * tests/unit/field-contrast.test.ts fails if a field edge, the focus ring or a placeholder drops below its WCAG threshold.
  *
- * There is no dark theme: the reference has none, and the old one made fields invisible. `dark:` utilities that remain in some
- * components are tied to a `.dark` class that nothing sets any more. Keep this line: without it Tailwind would follow the
- * computer's dark setting instead. A reviewed dark set can return later by redefining the same variables under `.dark`.
+ * Form fields keep a VISIBLE edge (owner requirement, 22 Oct): CK Desk's own faint #E3E9F0 field border is NOT used for fields; --input
+ * and --field-border are the darker Drishti edge, and the k3d-field utility below uses it too.
+ *
+ * Only the Blue theme ships (the five other CK Desk themes did not all pass the field and text contrast checks; see the report). `dark:`
+ * utilities stay tied to a `.dark` class that nothing sets. Keep this line: without it Tailwind would follow the computer's dark setting.
  */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);   /* 8px  — inputs, select, textarea */
-  --radius-md: calc(var(--radius) - 2px);   /* 10px — buttons, cards */
-  --radius-lg: var(--radius);               /* 12px — dialogs, drawers */
-  --radius-xl: calc(var(--radius) + 4px);   /* 16px — auth card */
-  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-md: calc(var(--radius) - 2px);   /* 10px — buttons */
+  --radius-lg: var(--radius);               /* 12px */
+  --radius-xl: calc(var(--radius) + 4px);   /* 16px — cards, panels */
+  --radius-2xl: calc(var(--radius) + 8px);  /* 20px — big dialogs */
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 20px);
 
@@ -80,7 +83,6 @@
   --color-row-exception-bg: var(--row-exception-bg);
   --color-row-selected-bg: var(--row-selected-bg);
 
-  /* Older names still used by copied components; they point at the tokens above. */
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
   --color-ink: var(--ink);
@@ -114,109 +116,127 @@
 :root {
   --radius: 0.75rem;
 
-  /* Surfaces (CKAM) */
-  --background: oklch(0.985 0.006 240);        /* #F7FBFE top bar, outline buttons, sheets */
-  --foreground: oklch(0.20 0.04 250);          /* #071727 body text */
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.20 0.04 250);
-  --popover: oklch(0.995 0.004 240);
-  --popover-foreground: oklch(0.20 0.04 250);
-  --muted: oklch(0.955 0.012 250);             /* #EAF1F8 page canvas */
-  --muted-foreground: oklch(0.44 0.04 250);    /* #425468 secondary text */
+  /* Surfaces (CK Desk "Citykart Harmony — Blue") */
+  --background: #F3F5F8;                       /* page canvas */
+  --foreground: #17202B;
+  --card: #FFFFFF;
+  --card-foreground: #17202B;
+  --popover: #FFFFFF;
+  --popover-foreground: #17202B;
+  --muted: #EEF1F5;                            /* sunken areas, table heading band */
+  --muted-foreground: #5E6B7B;                 /* CK Desk #637080, one step darker so labels stay 4.5:1 on --muted */
 
-  /* Brand (CKAM) */
-  --primary: oklch(0.32 0.085 258);            /* #14325D deep navy */
-  --primary-foreground: oklch(0.99 0 0);
-  --primary-soft: oklch(0.93 0.025 258);       /* #DEE9F9 active navigation */
-  --primary-glow: oklch(0.46 0.10 258);
-  --secondary: oklch(0.94 0.02 250);
-  --secondary-foreground: oklch(0.25 0.06 250);
-  --accent: oklch(0.92 0.04 250);
-  --accent-foreground: oklch(0.25 0.08 250);
-  --teal: oklch(0.465 0.083 218);              /* accent, sparingly */
+  /* Brand */
+  --primary: #1A4D8F;
+  --primary-foreground: #FFFFFF;
+  --primary-glow: #2E6FE6;
+  --primary-soft: #E3ECFA;                     /* = CK Desk --sidebar-active */
+  --secondary: #EBF3FC;
+  --secondary-foreground: #163F75;
+  --accent: #EBF3FC;
+  --accent-foreground: #163F75;
+  --teal: #14757A;                             /* accent, sparingly (CK Desk Petrol glow) */
 
-  /* Lines and focus */
-  --border: oklch(0.90 0.015 250);             /* cards and dividers only, never the only edge of a field */
-  --input: oklch(0.62 0.025 255);              /* = field edge, so shadcn `border-input` is visible */
-  --ring: oklch(0.46 0.10 258);                /* focus ring, solid */
+  /* Lines and focus. --border is CK Desk's card and divider line; it is NEVER the only edge of a field. */
+  --border: #E3E9F0;
+  --input: oklch(0.60 0.025 255);              /* = field edge, so shadcn `border-input` is visible */
+  --ring: #1A4D8F;                             /* focus ring, solid */
 
-  /* Form fields — Drishti visibility tokens */
-  --field: oklch(1 0 0);                       /* white fill on every surface */
-  --field-border: oklch(0.62 0.025 255);       /* field edge at rest */
-  --field-border-hover: oklch(0.52 0.04 255);
+  /* Form fields — Drishti visibility tokens (kept on purpose; CK Desk's field edge is too faint) */
+  --field: #FFFFFF;
+  --field-border: oklch(0.60 0.025 255);       /* field edge at rest */
+  --field-border-hover: oklch(0.50 0.04 255);
   --field-placeholder: oklch(0.50 0.03 250);
-  --field-readonly: oklch(0.975 0.008 250);    /* edge kept */
-  --field-disabled: oklch(0.955 0.012 250);
-  --field-disabled-foreground: oklch(0.50 0.02 250);
+  --field-readonly: #F7F9FB;                   /* edge kept */
+  --field-disabled: #EEF1F5;
+  --field-disabled-foreground: #5E6B7B;
 
-  /* Status (CKAM solids, soft fills and on-soft text) */
-  --destructive: oklch(0.58 0.22 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --destructive-soft: oklch(0.93 0.055 25);
-  --on-destructive-soft: oklch(0.50 0.18 25);
-  --success: oklch(0.62 0.16 160);
-  --success-foreground: oklch(0.99 0 0);       /* large or bold text only */
-  --success-soft: oklch(0.94 0.045 160);
-  --on-success-soft: oklch(0.45 0.12 160);
-  --warning: oklch(0.78 0.15 75);
-  --warning-foreground: oklch(0.22 0.06 60);
-  --warning-soft: oklch(0.95 0.060 85);
-  --on-warning-soft: oklch(0.47 0.10 75);
-  --info: oklch(0.68 0.12 230);
-  --info-foreground: oklch(0.15 0.04 240);
-  --info-soft: oklch(0.93 0.045 230);
-  --on-info-soft: oklch(0.45 0.11 230);
+  /* Status (CK Desk semantic palette; constant across light themes) */
+  --destructive: #C93535;
+  --destructive-foreground: #FFFFFF;
+  --destructive-soft: #FBEAEA;
+  --on-destructive-soft: #9E2A2A;
+  --success: #1A8050;
+  --success-foreground: #FFFFFF;
+  --success-soft: #E5F3EB;
+  --on-success-soft: #13613C;
+  --warning: #B07B18;
+  --warning-foreground: #1F1503;               /* CK Desk uses white (3.7:1); dark text keeps AA on the amber */
+  --warning-soft: #FBF1DC;
+  --on-warning-soft: #7A5410;
+  --info: #2260A8;
+  --info-foreground: #FFFFFF;
+  --info-soft: #E6EFF9;
+  --on-info-soft: #1A4D86;
 
   /* Drishti: readable status text on white and status dots of at least 3:1 */
-  --destructive-strong: oklch(0.50 0.19 25);
-  --success-strong: oklch(0.48 0.12 160);
-  --warning-strong: oklch(0.50 0.11 70);
-  --info-strong: oklch(0.48 0.11 235);
-  --neutral-strong: oklch(0.55 0.02 250);
-  --dot-success: oklch(0.58 0.14 160);
-  --dot-warning: oklch(0.62 0.13 70);
-  --dot-info: oklch(0.56 0.12 235);
-  --dot-destructive: oklch(0.58 0.22 25);
+  --destructive-strong: #A82C2C;
+  --success-strong: #166B43;
+  --warning-strong: #8A5F12;
+  --info-strong: #1D5596;
+  --neutral-strong: #5E6B7B;
+  --dot-success: #1A8050;
+  --dot-warning: #B07B18;
+  --dot-info: #2260A8;
+  --dot-destructive: #C93535;
 
-  --row-exception-bg: oklch(0.975 0.03 25);
-  --row-selected-bg: oklch(0.955 0.03 218);
+  --row-exception-bg: #FDF3F3;
+  --row-selected-bg: #EEF4FC;
 
-  /* Sidebar (CKAM) */
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.20 0.04 250);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--primary-soft);
-  --sidebar-accent-foreground: var(--primary);
-  --sidebar-border: oklch(0.90 0.015 250);
-  --sidebar-ring: var(--ring);
-  --sidebar-active: var(--primary-soft);
-  --sidebar-muted: var(--muted-foreground);
+  /* Sidebar */
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #17202B;
+  --sidebar-primary: #1A4D8F;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #EBF3FC;
+  --sidebar-accent-foreground: #163F75;
+  --sidebar-border: #E3E9F0;
+  --sidebar-ring: #1A4D8F;
+  --sidebar-active: #E3ECFA;
+  --sidebar-muted: #5E6B7B;
 
   /* Older names (copied components) */
-  --surface: var(--card);
-  --surface-raised: var(--card);
-  --ink: var(--foreground);
-  --ink-soft: var(--muted-foreground);
-  --peach: var(--warning-strong);
-  --peach-foreground: var(--primary-foreground);
-  --mint: var(--success-strong);
-  --sky: var(--info-strong);
+  --surface: #FFFFFF;
+  --surface-raised: #FFFFFF;
+  --ink: #17202B;
+  --ink-soft: #5E6B7B;
+  --peach: #B07B18;
+  --peach-foreground: #FFFFFF;
+  --mint: #1A8050;
+  --sky: #2260A8;
 
-  --chart-1: var(--primary);
-  --chart-2: var(--info-strong);
-  --chart-3: var(--success-strong);
-  --chart-4: var(--warning-strong);
-  --chart-5: var(--destructive);
+  --chart-1: #1A4D8F;
+  --chart-2: #2260A8;
+  --chart-3: #1A8050;
+  --chart-4: #B07B18;
+  --chart-5: #C93535;
 
-  /* Elevation and motion (CKAM) */
-  --shadow-sm: 0 2px 6px oklch(0.30 0.08 250 / 0.08), 0 1px 2px oklch(0.30 0.08 250 / 0.05);
-  --shadow-md: 0 8px 20px -6px oklch(0.30 0.08 250 / 0.14), 0 2px 6px oklch(0.30 0.08 250 / 0.06);
-  --shadow-lg: 0 18px 40px -12px oklch(0.30 0.10 250 / 0.22), 0 4px 12px oklch(0.30 0.10 250 / 0.08);
+  /* Elevation (CK Desk) and the older Drishti shadow names */
+  --shadow-soft: 0 1px 2px oklch(0.2 0.02 50 / 0.04), 0 2px 8px oklch(0.2 0.02 50 / 0.04);
+  --shadow-card: 0 1px 2px oklch(0.2 0.02 50 / 0.04), 0 6px 24px -8px oklch(0.2 0.02 50 / 0.08);
+  --shadow-pop: 0 8px 32px -12px oklch(0.2 0.02 50 / 0.18);
+  --shadow-glossy: inset 0 1px 0 oklch(1 0 0 / 0.35), 0 1px 2px oklch(0.2 0.02 50 / 0.2), 0 6px 16px -6px var(--primary);
+  --shadow-glossy-press: inset 0 2px 4px oklch(0 0 0 / 0.15), 0 1px 1px oklch(0.2 0.02 50 / 0.2);
+  --shadow-sm: var(--shadow-soft);
+  --shadow-md: var(--shadow-card);
+  --shadow-lg: var(--shadow-pop);
+  --gradient-primary: linear-gradient(180deg, var(--primary-glow), var(--primary) 55%, color-mix(in oklab, var(--primary) 80%, black));
+  --gradient-primary-glow: linear-gradient(135deg, var(--primary-glow) 0%, var(--primary) 100%);
+  --nav-active-shadow: var(--shadow-glossy);
+  /* The deep brand bar of the top header, derived from --primary. */
+  --gradient-nav: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--primary) 80%, black),
+    color-mix(in oklab, var(--primary) 90%, black) 50%,
+    color-mix(in oklab, var(--primary) 80%, black)
+  );
   --dur-fast: 140ms;
   --dur-base: 220ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Soft 3D kit (CK Desk, 2026-11/12): highlight and shade used by the k3d-* utilities below. */
+:root { --k3d-hi: oklch(1 0 0 / 0.85); --k3d-shade: oklch(0.25 0.04 255 / 0.10); }
 
 @layer base {
   * {
@@ -229,7 +249,7 @@
     text-rendering: optimizeLegibility;
   }
   body {
-    background: var(--color-muted);
+    background: var(--color-background);
     color: var(--color-foreground);
     font-feature-settings: "ss01", "cv11";
   }
@@ -240,7 +260,7 @@
 
   /*
    * Native fields everywhere get the visible field edge, including screens that still use a bare <select> or <input> with their own
-   * classes (they are moved to components/ui one by one). Component classes still win where they set something else on purpose.
+   * classes. Component classes still win where they set something else on purpose.
    */
   input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"])),
   select,
@@ -284,6 +304,405 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+}
+
+/* ══ Soft 3D kit (copied from CK Desk; every colour comes from the theme tokens) ══
+   Sizes are set with --k3d-h / --k3d-px / --k3d-fs (k3d-sm = the smaller toolbar size). */
+@utility k3d-sm { --k3d-h: 2rem; --k3d-px: 0.85rem; --k3d-fs: 0.75rem; }
+
+/* Main action: soft gradient, light top edge, gentle drop shadow */
+@utility k3d-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: var(--k3d-h, 2.25rem);
+  padding: 0 var(--k3d-px, 1.1rem);
+  border-radius: 0.75rem;
+  font-size: var(--k3d-fs, 0.8125rem);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--k3d-on, var(--color-primary-foreground));
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--k3d-glow, var(--color-primary-glow)) 86%, white), color-mix(in oklab, var(--k3d-main, var(--color-primary)) 88%, var(--k3d-glow, var(--color-primary-glow))));
+  border: 1px solid color-mix(in oklab, var(--k3d-main, var(--color-primary)) 82%, black);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.30), inset 0 -2px 0 oklch(0 0 0 / 0.10), 0 6px 14px -7px color-mix(in oklab, var(--k3d-main, var(--color-primary)) 70%, transparent);
+  transition: transform 140ms ease, box-shadow 180ms ease, filter 180ms ease;
+  & > svg { width: 1rem; height: 1rem; flex: none; }
+  &:hover:not(:disabled) { filter: brightness(1.05); transform: translateY(-1px); }
+  &:active:not(:disabled) { transform: translateY(0); filter: brightness(0.97); box-shadow: inset 0 2px 4px oklch(0 0 0 / 0.18); }
+  &:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+  &:disabled { opacity: 0.55; cursor: not-allowed; filter: saturate(0.7); }
+}
+/* Add next to k3d-btn for a delete / destructive action */
+@utility k3d-danger {
+  --k3d-main: var(--color-destructive);
+  --k3d-glow: var(--color-destructive);
+  --k3d-on: var(--color-destructive-foreground);
+}
+@utility k3d-chip-sm { --k3d-chip-h: 1.625rem; --k3d-chip-px: 0.55rem; --k3d-chip-fs: 0.75rem; }
+
+/* Second action (Cancel, Export...): raised light button, same size as k3d-btn. Drishti: the visible field edge, not the faint line. */
+@utility k3d-btn-soft {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: var(--k3d-h, 2.25rem);
+  padding: 0 var(--k3d-px, 1.1rem);
+  border-radius: 0.75rem;
+  font-size: var(--k3d-fs, 0.8125rem);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--color-foreground);
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 82%, white), color-mix(in oklab, var(--color-card) 92%, var(--color-muted)));
+  border: 1px solid var(--color-field-border);
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 2px 6px -3px var(--k3d-shade);
+  transition: transform 140ms ease, box-shadow 180ms ease, border-color 180ms ease, color 180ms ease;
+  & > svg { width: 1rem; height: 1rem; flex: none; }
+  &:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--color-field-border-hover); color: var(--color-primary); box-shadow: inset 0 1px 0 var(--k3d-hi), 0 5px 12px -6px var(--k3d-shade); }
+  &:active:not(:disabled) { transform: translateY(0); box-shadow: inset 0 2px 3px var(--k3d-shade); }
+  &:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+  &:disabled { opacity: 0.55; cursor: not-allowed; }
+}
+
+/* Colour chip: the colour comes from --tone (set on the element); data-set="true" makes it a little stronger */
+@utility k3d-chip {
+  --tone: var(--color-muted-foreground);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: var(--k3d-chip-h, 2rem);
+  padding: 0 var(--k3d-chip-px, 0.75rem);
+  border-radius: 0.625rem;
+  font-size: var(--k3d-chip-fs, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  color: color-mix(in oklab, var(--tone) 78%, var(--color-foreground));
+  border: 1.5px solid color-mix(in oklab, var(--tone) 24%, var(--color-border));
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--tone) 5%, var(--color-card)), color-mix(in oklab, var(--tone) 11%, var(--color-card)));
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 2px 6px -3px color-mix(in oklab, var(--tone) 45%, transparent);
+  & > svg { width: 1rem; height: 1rem; flex: none; }
+  &[data-set="true"] {
+    border-color: color-mix(in oklab, var(--tone) 50%, var(--color-border));
+    background-image: linear-gradient(180deg, color-mix(in oklab, var(--tone) 11%, var(--color-card)), color-mix(in oklab, var(--tone) 20%, var(--color-card)));
+  }
+}
+
+/* Text boxes (CK Desk k3d-field), with Drishti's visible edge, solid focus ring and full-strength placeholder */
+@utility k3d-field {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-field-border);
+  background: var(--k3d-field-bg, var(--color-field));
+  color: var(--color-foreground);
+  padding: 0.6rem 0.85rem;
+  font-size: var(--k3d-field-fs, 0.875rem);
+  font-weight: var(--k3d-field-fw, 500);
+  outline: none;
+  box-shadow: inset 0 1px 2px var(--k3d-shade);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+  &::placeholder { color: var(--color-field-placeholder); opacity: 1; font-weight: 500; }
+  &:hover { border-color: var(--color-field-border-hover); }
+  &:focus-visible { border-color: var(--color-ring); box-shadow: 0 0 0 2px var(--color-ring); }
+}
+
+/* Pop-up window parts */
+@utility k3d-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
+  border-radius: 1.125rem;
+  background: var(--color-card);
+  border: 1px solid color-mix(in oklab, var(--color-primary) 16%, var(--color-border));
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 32px 64px -24px oklch(0.2 0.05 255 / 0.5), 0 12px 24px -14px oklch(0.2 0.05 255 / 0.35);
+}
+@utility k3d-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.9rem 1.5rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--color-primary) 14%, var(--color-border));
+  background-image: linear-gradient(90deg, color-mix(in oklab, var(--color-primary-glow) 10%, var(--color-card)), var(--color-card));
+}
+@utility k3d-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.5rem;
+  border-top: 1px solid color-mix(in oklab, var(--color-primary) 14%, var(--color-border));
+  background: color-mix(in oklab, var(--color-primary) 4%, var(--color-card));
+}
+/* The raised icon square in a header */
+@utility k3d-tile {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  border-radius: 0.75rem;
+  color: var(--color-primary-foreground);
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-primary-glow) 86%, white), color-mix(in oklab, var(--color-primary) 88%, var(--color-primary-glow)));
+  border: 1px solid color-mix(in oklab, var(--color-primary) 82%, black);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.30), inset 0 -2px 0 oklch(0 0 0 / 0.10), 0 6px 12px -6px color-mix(in oklab, var(--color-primary) 70%, transparent);
+  & > svg { width: 1.125rem; height: 1.125rem; }
+}
+/* Square raised icon button (close, small actions) */
+@utility k3d-iconbtn {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  border-radius: 0.625rem;
+  cursor: pointer;
+  color: var(--color-muted-foreground);
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 82%, white), color-mix(in oklab, var(--color-card) 92%, var(--color-muted)));
+  border: 1.5px solid var(--color-border);
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 2px 6px -3px var(--k3d-shade);
+  transition: transform 140ms ease, color 160ms ease, border-color 160ms ease;
+  & > svg { width: 1rem; height: 1rem; }
+  &:hover { color: var(--color-foreground); border-color: color-mix(in oklab, var(--color-primary) 35%, var(--color-border)); transform: translateY(-1px); }
+  &:active { transform: translateY(0); }
+  &:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+}
+/* Small heading above a group or a field */
+@utility k3d-label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+  & > svg { width: 0.875rem; height: 0.875rem; }
+}
+/* Pick-list menu */
+@utility k3d-menu {
+  border-radius: 0.875rem;
+  border: 1.5px solid color-mix(in oklab, var(--color-primary) 14%, var(--color-border));
+  background: var(--color-popover);
+  padding: 0.35rem;
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 18px 40px -16px oklch(0.2 0.05 255 / 0.45), 0 6px 14px -8px oklch(0.2 0.05 255 / 0.3);
+}
+
+/* A raised card on a page (page header card) */
+@utility k3d-card {
+  border-radius: 1.125rem;
+  border: 1.5px solid color-mix(in oklab, var(--color-primary) 13%, var(--color-border));
+  background: var(--color-card);
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 10px 24px -16px oklch(0.25 0.05 255 / 0.35), 0 2px 6px -4px var(--k3d-shade);
+}
+/* Every tab row: a frosted glass bar (k3d-seg) holding the tabs (k3d-seg-item). The chosen tab is marked by aria-selected="true",
+   aria-current="page" or data-active="true". */
+@utility k3d-seg {
+  display: flex;
+  gap: 0.3rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+  border-radius: 0.95rem;
+  padding: 0.3rem;
+  border: 1px solid color-mix(in oklab, var(--color-primary) 12%, var(--color-border));
+  background-image:
+    linear-gradient(180deg, oklch(1 0 0 / 0.55), oklch(1 0 0 / 0.12)),
+    linear-gradient(180deg, color-mix(in oklab, var(--color-primary-glow) 7%, var(--color-card)), color-mix(in oklab, var(--color-primary) 9%, var(--color-muted)));
+  box-shadow:
+    inset 0 1px 0 var(--k3d-hi),
+    inset 0 -1px 2px color-mix(in oklab, var(--color-primary) 8%, transparent),
+    0 10px 24px -18px oklch(0.25 0.06 255 / 0.45),
+    0 2px 6px -4px var(--k3d-shade);
+}
+@utility k3d-seg-item {
+  display: inline-flex;
+  flex: var(--k3d-seg-flex, 0 0 auto);
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 0.7rem;
+  border: 1px solid transparent;
+  padding: var(--k3d-seg-py, 0.45rem) var(--k3d-seg-px, 0.9rem);
+  font-size: var(--k3d-seg-fs, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--color-muted-foreground);
+  transition: color 140ms ease, background 160ms ease, box-shadow 180ms ease, transform 140ms ease;
+  & > svg { width: 0.95rem; height: 0.95rem; flex: none; }
+  &:hover {
+    color: var(--color-foreground);
+    background-image: linear-gradient(180deg, oklch(1 0 0 / 0.55), oklch(1 0 0 / 0.2));
+    border-color: oklch(1 0 0 / 0.6);
+    box-shadow: inset 0 1px 0 var(--k3d-hi), 0 2px 6px -4px var(--k3d-shade);
+  }
+  &:focus-visible { outline: 2px solid var(--color-ring); outline-offset: -2px; }
+  &[aria-selected="true"], &[aria-current="page"], &[data-active="true"] {
+    color: var(--color-primary);
+    font-weight: 700;
+    border-color: color-mix(in oklab, var(--color-primary) 22%, var(--color-border));
+    background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 70%, white), color-mix(in oklab, var(--color-primary-glow) 9%, var(--color-card)));
+    box-shadow:
+      inset 0 1px 0 var(--k3d-hi),
+      inset 0 -2px 0 color-mix(in oklab, var(--color-primary) 12%, transparent),
+      0 6px 14px -8px color-mix(in oklab, var(--color-primary) 60%, transparent),
+      0 1px 2px var(--k3d-shade);
+    transform: translateY(-0.5px);
+  }
+}
+
+/* One number card (CK Desk 7 Dec: "simple line, no shadow"). Only a card that needs attention (data-heat="hot") takes its colour
+   (--tone, set by components/ui/StatCard.tsx) on the line and on the number. */
+@utility k3d-stat {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.2rem;
+  border-radius: 0.875rem;
+  padding: 0.85rem 1.05rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  transition: border-color 150ms ease;
+  &[data-heat="hot"] { border-color: color-mix(in oklab, var(--tone, var(--color-primary)) 60%, var(--color-border)); }
+  &[data-interactive="true"] { cursor: pointer; text-align: left; }
+  &[data-interactive="true"]:hover { border-color: color-mix(in oklab, var(--tone, var(--color-primary)) 55%, var(--color-border)); }
+  &[data-interactive="true"]:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+}
+
+/* The number strip: the number cards of a page sit in ONE slim box, side by side, name and number on one line. Wraps on narrow screens. */
+@layer components {
+  .k3d-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: 0.875rem;
+    background: var(--color-border);
+  }
+  .k3d-strip > .k3d-stat {
+    flex: 1 1 auto;
+    min-width: 7rem;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    padding: 0.5rem 0.9rem !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .k3d-strip > .k3d-stat[data-interactive="true"]:hover { background: color-mix(in oklab, var(--tone, var(--color-primary)) 6%, var(--color-card)); }
+  .k3d-strip [data-stat-row] { align-items: center !important; min-width: 0; }
+  .k3d-strip [data-stat-main] { display: flex !important; align-items: baseline; gap: 0.5rem; min-width: 0; }
+  .k3d-strip [data-stat-label] { order: 1; flex: 0 1 auto; font-size: 11px !important; letter-spacing: 0.04em !important; }
+  .k3d-strip [data-stat-value] { order: 2; flex: 0 0 auto; font-size: 1.2rem !important; line-height: 1.2; }
+  .k3d-strip [data-stat-icon], .k3d-strip [data-stat-bar], .k3d-strip [data-stat-sub] { display: none !important; }
+}
+
+/* A flat card that darkens its line on hover (CK Desk service card) */
+@utility k3d-service {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  border-radius: 0.875rem;
+  padding: 0.9rem 1rem 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  transition: border-color 150ms ease, background-color 150ms ease;
+  &:hover, &:focus-visible {
+    border-color: color-mix(in oklab, var(--color-primary) 55%, var(--color-border));
+    background: color-mix(in oklab, var(--color-primary) 3%, var(--color-card));
+  }
+}
+
+/* The plain box of the app: one thin line, even rounded corners, the card colour. Every list box, table box and panel. */
+@utility k3d-plain {
+  border-radius: 0.875rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+}
+
+/* Glossy face for components/ui/button.tsx (the CK Desk btn-gradient look without its geometry, which the Button sizes set). */
+@utility btn-face {
+  color: var(--color-primary-foreground);
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-primary-glow) 86%, white), color-mix(in oklab, var(--color-primary) 88%, var(--color-primary-glow)));
+  border-color: color-mix(in oklab, var(--color-primary) 82%, black);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.30), inset 0 -2px 0 oklch(0 0 0 / 0.10), 0 6px 14px -7px color-mix(in oklab, var(--color-primary) 70%, transparent);
+  &:hover:not(:disabled) { filter: brightness(1.05); }
+}
+@utility btn-face-soft {
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 82%, white), color-mix(in oklab, var(--color-card) 92%, var(--color-muted)));
+  box-shadow: inset 0 1px 0 var(--k3d-hi), 0 2px 6px -3px var(--k3d-shade);
+}
+
+/* Glossy filter chip (pill) */
+@utility chip-3d {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 9999px;
+  padding: 0.25rem 0.625rem;
+  font-weight: 600;
+  font-size: 0.6875rem;
+  background-image: linear-gradient(180deg, oklch(1 0 0), color-mix(in oklab, var(--color-background) 80%, black 6%));
+  border: 1px solid var(--color-border);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.8), 0 1px 2px oklch(0.2 0.02 50 / 0.06);
+  white-space: nowrap;
+}
+
+/* Chip / badge */
+@utility chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 9999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+/* Card with soft elevation */
+@utility card-soft {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+/* Nav active gradient pill (CK Desk mobile drawer and collapsed rail) */
+@utility nav-active {
+  background: var(--gradient-primary);
+  color: var(--color-primary-foreground);
+  box-shadow: var(--nav-active-shadow);
+}
+
+/* Every table heading (CK Desk 5 Dec: "a little darker"): one slightly darker band with darker, bold heading text. A heading row that
+   is deliberately coloured (class bg-primary on its thead) is left alone. Outside the Tailwind layers so it wins over per-page classes. */
+thead:not(.bg-primary) > tr > th {
+  background-color: color-mix(in srgb, var(--foreground) 6%, var(--muted));
+  background-image: none;
+  color: color-mix(in srgb, var(--foreground) 82%, var(--muted-foreground));
+  font-weight: 700;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--foreground) 14%, var(--border));
 }
 
 /* The thin timer bar on a pop-up notification: it empties as the card is about to go away. */
