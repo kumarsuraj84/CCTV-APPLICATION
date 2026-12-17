@@ -11,8 +11,8 @@
 # with the switch (docs/drishti/runbook-tls.md, "Temporary plain http on the office network"). Do NOT forward 3214 on the router, and
 # do not open it in the Windows Firewall to anything but the office network.
 #
-# How it is installed (the owner's convention for this server): this file lives in D:\Citykart_Applications\Citykart_Drishti_Caddy\
-# (not in the Drishti program folder), is imported with ONE line at the end of the shared Caddyfile.skillkart, is checked with
+# How it is installed (the owner's convention for this server): this file lives in D:\Citykart_Applications\Citykart_Drishti_App\caddy\
+# (in the folder given for Drishti, as the other apps do), is imported with ONE line at the end of the shared Caddyfile.skillkart, is checked with
 #   D:\Citykart_Tools\caddy\reload-caddy.ps1 -Check            (then -Check -CaddyfileCandidate for the edited Caddyfile)
 # and only then reloaded with reload-caddy.ps1 (never caddy run/start/stop by hand). Undo: remove the import line or rename this file
 # to drishti-lan-http.caddy.off, then reload with the same script.
@@ -46,7 +46,7 @@ http://10.0.1.98:3214 {
 	}
 
 	log {
-		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-access.log {
+		output file D:\Citykart_Applications\Citykart_Drishti_App\caddy\logs\drishti-access.log {
 			roll_size 20MiB
 			roll_keep 10
 		}
@@ -79,7 +79,7 @@ http://127.0.0.1:3220 {
 	}
 
 	log {
-		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-api.log {
+		output file D:\Citykart_Applications\Citykart_Drishti_App\caddy\logs\drishti-api.log {
 			roll_size 20MiB
 			roll_keep 5
 		}

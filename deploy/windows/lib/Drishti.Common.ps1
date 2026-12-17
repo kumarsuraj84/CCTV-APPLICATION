@@ -1712,7 +1712,8 @@ function Set-DrishtiAcl {
   # the folder is locked nobody else can add anything, so this second read is complete.
   if ($exists -and -not $leaf) {
     $again = @(Get-DrishtiTreeEntries -Path $Path -Exclude $Exclude)
-    $late = if ($NoWalk) { @(Get-DrishtiServiceFolderProblems -Entries $again -ServiceSids $serviceSids -Operator $operator) } else { @(Get-DrishtiTreeProblems -Entries $again -AllowedLinks $links -TrustedOwners $operator) }
+    # Windows PowerShell 5.1: an empty array out of an if-expression is $null, and .Count on $null stops under strict mode: wrap the whole expression.
+    $late = @(if ($NoWalk) { Get-DrishtiServiceFolderProblems -Entries $again -ServiceSids $serviceSids -Operator $operator } else { Get-DrishtiTreeProblems -Entries $again -AllowedLinks $links -TrustedOwners $operator })
     if ($late.Count -gt 0) { throw "Refused below $Path (found after the lock; the folder itself is locked; nothing was followed): $($late -join '; '). Look at each one, and run -Action RepairAcl again." }
   }
 }
