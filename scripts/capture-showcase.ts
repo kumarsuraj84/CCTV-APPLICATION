@@ -18,12 +18,15 @@ process.loadEnvFile('.env.local')
 
 const APP = process.env.SHOWCASE_APP ?? 'http://localhost:3212'
 const DEBUG_PORT = Number(process.env.SHOWCASE_DEBUG_PORT ?? 9561)
-const OUT = path.resolve('docs/drishti/showcase')
-const SIZES = [
-  { dir: 'desktop-1920', w: 1920, h: 1080, maxH: 2400 },
-  { dir: 'desktop-1366', w: 1366, h: 768, maxH: 2400 },
-  { dir: 'mobile-390', w: 390, h: 844, maxH: 6000 },
-] as const
+// SHOWCASE_OUT: a folder under docs/drishti/showcase (UI-1: ckdesk-look). SHOWCASE_SIZES: e.g. 1920x1080,1366x768,1024x768,390x844.
+const OUT = path.resolve('docs/drishti/showcase', process.env.SHOWCASE_OUT ?? '')
+const SIZES: { dir: string; w: number; h: number; maxH: number }[] = process.env.SHOWCASE_SIZES
+  ? process.env.SHOWCASE_SIZES.split(',').map((v) => { const [w, h] = v.split('x').map(Number); return { dir: `${w < 768 ? 'mobile' : 'desktop'}-${w}`, w, h, maxH: w < 768 ? 6000 : 2400 } })
+  : [
+      { dir: 'desktop-1920', w: 1920, h: 1080, maxH: 2400 },
+      { dir: 'desktop-1366', w: 1366, h: 768, maxH: 2400 },
+      { dir: 'mobile-390', w: 390, h: 844, maxH: 6000 },
+    ]
 
 type PersonKey = 'owner' | 'admin' | 'operator' | 'manager_bihar' | 'manager_upw' | 'viewer' | 'auditor'
 type Shot = {
@@ -65,17 +68,17 @@ async function main() {
   const loc = async (code: string) => (await db.from('locations').select('id').eq('org_id', org.id).eq('code', code).single()).data!.id
   const dm01 = await loc('DM01')
   const dm03 = await loc('DM03')
-  const nvr = (await db.from('recorders').select('id, assets!recorders_asset_fk!inner(name)').eq('org_id', org.id).eq('location_id', dm03).eq('assets.name', 'First floor NVR').single()).data!.id
-  const group = (await db.from('camera_groups').select('id').eq('org_id', org.id).eq('name', 'Demo Patna wall').single()).data!.id
-  const entrance = (await db.from('cameras').select('id').eq('org_id', org.id).eq('location_id', dm01).eq('channel', 1).single()).data!.id
-  const endpoint = (await db.from('endpoints').select('asset_id').eq('org_id', org.id).eq('computer_name', 'DEMO-LKO-BO-01').single()).data!.asset_id
-  const policy = (await db.from('branding_policies').select('id').eq('org_id', org.id).eq('name', 'Demo standard location desktop').single()).data!.id
-  const artifact = (await db.from('fleet_artifacts').select('id').eq('org_id', org.id).like('name', 'Demo POS client%').single()).data!.id
+  const nvr = (await db.from('recorders').select('id, assets!recorders_asset_fk!inner(name)').eq('org_id', org.id).eq('location_id', dm03).eq('assets.name', 'First floor NVR').maybeSingle()).data?.id ?? 'missing'
+  const group = (await db.from('camera_groups').select('id').eq('org_id', org.id).eq('name', 'Demo Patna wall').maybeSingle()).data?.id ?? 'missing'
+  const entrance = (await db.from('cameras').select('id').eq('org_id', org.id).eq('location_id', dm01).eq('channel', 1).maybeSingle()).data?.id ?? 'missing'
+  const endpoint = (await db.from('endpoints').select('asset_id').eq('org_id', org.id).eq('computer_name', 'DEMO-LKO-BO-01').maybeSingle()).data?.asset_id ?? 'missing'
+  const policy = (await db.from('branding_policies').select('id').eq('org_id', org.id).eq('name', 'Demo standard location desktop').maybeSingle()).data?.id ?? 'missing'
+  const artifact = (await db.from('fleet_artifacts').select('id').eq('org_id', org.id).like('name', 'Demo POS client%').maybeSingle()).data?.id ?? 'missing'
   const rollouts = ((await db.from('fleet_rollouts').select('id, record').eq('ns', `org:${org.id}`)).data ?? []) as unknown as { id: string; record: { title?: string } }[]
-  const rollout = (t: string) => rollouts.find((r) => JSON.stringify(r.record).includes(t))!.id
-  const person = async (email: string) => (await db.from('profiles').select('id').eq('email', email).single()).data!.id
+  const rollout = (t: string) => rollouts.find((r) => JSON.stringify(r.record).includes(t))?.id ?? 'missing'
+  const person = async (email: string) => (await db.from('profiles').select('id').eq('email', email).maybeSingle()).data?.id ?? 'missing'
   const managerId = await person(S.showcaseEmail('manager_bihar'))
-  const erp = (await db.from('assets').select('id').eq('org_id', org.id).eq('name', 'Demo ERP server').single()).data!.id
+  const erp = (await db.from('assets').select('id').eq('org_id', org.id).eq('name', 'Demo ERP server').maybeSingle()).data?.id ?? 'missing'
   const today = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10)
 
   const SHOTS: Shot[] = [
@@ -125,6 +128,8 @@ async function main() {
     { n: '44', name: 'viewer-live', title: 'Camera-only viewer: Live', what: 'The same viewer\'s live view: only the two locations granted.', as: 'viewer', url: '/live' },
     { n: '45', name: 'manager-locations', title: 'Area manager: only their cluster', what: 'The Bihar area manager sees only the Bihar cluster\'s locations.', as: 'manager_bihar', url: '/locations' },
     { n: '46', name: 'manager-devices', title: 'Area manager: Device Dashboard', what: 'The same manager\'s device view, limited to the Bihar cluster.', as: 'manager_bihar', url: '/devices' },
+    { n: '48', name: 'dialog-add-to-group', title: 'Dialog: add a camera to a group', what: 'The soft pop-up window (k3d-dialog) opened from a live tile.', as: 'owner', url: `/live?location=${dm01}`, videos: 1, before: "[...document.querySelectorAll('button')].find((b) => /Add to group/.test(b.textContent))?.click()" },
+    { n: '49', name: 'phone-menu', title: 'Phone Menu drawer', what: 'The bottom bar Menu drawer (phone only; desktop shows the sidebar).', as: 'owner', url: '/home', mobileMore: true },
     { n: '47', name: 'auditor-audit', title: 'Auditor: audit log only', what: 'The Demo Auditor holds only the audit-log right (and IT read): the admin menu shows only Audit log.', as: 'auditor', url: '/admin/audit' },
   ]
 
