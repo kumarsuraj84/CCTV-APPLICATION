@@ -1,0 +1,277 @@
+{
+ "app": "http://localhost:3212",
+ "at": "2026-12-17T07:40:36.032Z",
+ "shots": [
+  {
+   "n": "01",
+   "name": "login",
+   "title": "Sign in",
+   "as": null,
+   "url": "/login",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "01-login.png",
+     "height": 1080,
+     "bytes": 84799,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "01-login.png",
+     "height": 768,
+     "bytes": 76781,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "03",
+   "name": "home",
+   "title": "Home",
+   "as": "owner",
+   "url": "/home",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "03-home.png",
+     "height": 1769,
+     "bytes": 392860,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "03-home.png",
+     "height": 1905,
+     "bytes": 366616,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "04",
+   "name": "locations",
+   "title": "Locations",
+   "as": "owner",
+   "url": "/locations",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "04-locations.png",
+     "height": 1080,
+     "bytes": 306924,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "04-locations.png",
+     "height": 1324,
+     "bytes": 296893,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "05",
+   "name": "location-detail",
+   "title": "Location detail (Patna Boring Road)",
+   "as": "owner",
+   "url": "/locations/d5b35f9c-cec6-45dc-b0b5-aecdc2c8fada",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "05-location-detail.png",
+     "height": 1166,
+     "bytes": 307423,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "05-location-detail.png",
+     "height": 1362,
+     "bytes": 277315,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "11",
+   "name": "device-dashboard",
+   "title": "Device Dashboard",
+   "as": "operator",
+   "url": "/devices",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "11-device-dashboard.png",
+     "height": 2400,
+     "bytes": 642377,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "11-device-dashboard.png",
+     "height": 2400,
+     "bytes": 499083,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "12",
+   "name": "incidents",
+   "title": "Incidents",
+   "as": "operator",
+   "url": "/devices/incidents",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "12-incidents.png",
+     "height": 1080,
+     "bytes": 263160,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "12-incidents.png",
+     "height": 1081,
+     "bytes": 233446,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "27",
+   "name": "users",
+   "title": "Users",
+   "as": "owner",
+   "url": "/admin/users",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "27-users.png",
+     "height": 1517,
+     "bytes": 404343,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "27-users.png",
+     "height": 2400,
+     "bytes": 414667,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "42",
+   "name": "account-security",
+   "title": "Account security",
+   "as": "owner",
+   "url": "/account/security",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "42-account-security.png",
+     "height": 1080,
+     "bytes": 190240,
+     "overflowX": false
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "42-account-security.png",
+     "height": 768,
+     "bytes": 149935,
+     "overflowX": false
+    }
+   ],
+   "console": []
+  },
+  {
+   "n": "48",
+   "name": "dialog-add-to-group",
+   "title": "Dialog: add a camera to a group",
+   "as": "owner",
+   "url": "/live?location=d5b35f9c-cec6-45dc-b0b5-aecdc2c8fada",
+   "sizes": [
+    {
+     "dir": "desktop-1920",
+     "file": "48-dialog-add-to-group.png",
+     "height": 1145,
+     "bytes": 260826,
+     "overflowX": false,
+     "videos": {
+      "videos": 4,
+      "playing": 0
+     }
+    },
+    {
+     "dir": "desktop-1024",
+     "file": "48-dialog-add-to-group.png",
+     "height": 768,
+     "bytes": 206061,
+     "overflowX": false,
+     "videos": {
+      "videos": 4,
+      "playing": 0
+     }
+    }
+   ],
+   "console": [
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event",
+    "warning: Event"
+   ]
+  }
+ ]
+}
