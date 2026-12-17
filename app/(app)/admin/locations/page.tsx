@@ -1,3 +1,4 @@
+import { Building2 as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { LocationForm } from '@/components/admin/inventory/LocationForm'
 import { Section } from '@/components/admin/inventory/fields'
@@ -29,7 +30,7 @@ export default async function LocationsPage({ searchParams }: { searchParams: Pr
   const liveClusters = tree.clusters.filter((c) => !c.archived_at)
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Locations and NVRs"
         description="Every kind of location (shops, head office, distribution centres, warehouses) with its NVRs. Region and cluster are optional."
         actions={<><Link href="/admin/regions" className={LINK}>Regions and clusters</Link><Link href="/admin/reconciliation" className={LINK}>Reconciliation</Link><Link href="/admin/locations/discover" className={LINK}>Find cameras for all</Link><Link href="/admin/import" className={LINK}>Import</Link></>}

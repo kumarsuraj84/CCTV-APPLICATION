@@ -1,3 +1,4 @@
+import { PackageCheck as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { Boxes } from 'lucide-react'
 import { ArchiveArtifact, ArtifactUploadForm, DecideSigningKey } from '@/components/admin/fleet/FleetForms'
@@ -35,14 +36,14 @@ export default async function FleetPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Fleet changes"
         description="Approved, versioned changes on Windows computers: software, approved scripts, configuration, diagnostics, controlled restarts and Windows updates. Every change is approved by someone other than its author, signed by a separate authority and verified on each computer."
         actions={manage ? <Link href="/admin/fleet/rollouts/new" className={LINK}>New rollout</Link> : undefined}
       />
 
       <section aria-labelledby="rollouts-heading" className="space-y-2">
-        <h2 id="rollouts-heading" className="font-medium">Rollouts</h2>
+        <h2 id="rollouts-heading" className="font-bold">Rollouts</h2>
         {rollouts.error && <p role="alert" className="text-sm text-destructive">{rollouts.error} Reload the page in a moment.</p>}
         <div className="overflow-x-auto rounded-xl border bg-card">
           <table className="w-full text-sm">
@@ -70,7 +71,7 @@ export default async function FleetPage() {
       </section>
 
       <section aria-labelledby="keys-heading" className="space-y-2 rounded-xl border bg-card p-4">
-        <h2 id="keys-heading" className="font-medium">Signing keys</h2>
+        <h2 id="keys-heading" className="font-bold">Signing keys</h2>
         <p className="text-sm text-muted-foreground">
           The signer only proposes a key. Computers trust it, and it signs, only after an administrator holding it.script.run for the whole
           organisation confirms it in a session confirmed with the authenticator app. A rotation is confirmed only when its signature
@@ -102,7 +103,7 @@ export default async function FleetPage() {
       </section>
 
       <section aria-labelledby="library-heading" className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 id="library-heading" className="font-medium">Approved library</h2>
+        <h2 id="library-heading" className="font-bold">Approved library</h2>
         {lib.error && <p role="alert" className="text-sm text-destructive">{lib.error} Reload the page in a moment.</p>}
         {manage && <ArtifactUploadForm families={[...families.values()]} />}
         {lib.rows.length === 0 && !lib.error ? (

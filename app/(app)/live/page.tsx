@@ -1,3 +1,4 @@
+import { Video as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ExternalLink, LayoutGrid, Search, Video } from 'lucide-react'
@@ -61,7 +62,7 @@ export default async function LivePage({ searchParams }: {
     return (
       <LivePresence idleMs={idleMs} refreshMs={LIVE_STATUS_REFRESH_MS}>
         <div className="space-y-4">
-          <PageHeader title={scope.title} description={scope.description} breadcrumbs={crumbs} />
+          <PageHeader icon={HeaderIcon} title={scope.title} description={scope.description} breadcrumbs={crumbs} />
           {scope.cameras.length === 0 ? (
             <div className="rounded-xl border bg-card">
               <EmptyState icon={Video} title="No cameras to show" description="There are no working cameras here that you can watch live." />
@@ -113,7 +114,7 @@ export default async function LivePage({ searchParams }: {
 
       {q.length >= MIN_SEARCH && (
         <section aria-labelledby="live-camera-matches" className="space-y-2">
-          <h2 id="live-camera-matches" className="text-sm font-semibold">Cameras matching “{q}”</h2>
+          <h2 id="live-camera-matches" className="text-sm font-bold">Cameras matching “{q}”</h2>
           {landing.cameraMatches.length === 0 ? (
             <p className="text-sm text-muted-foreground">No camera you can watch live has that in its name.</p>
           ) : (
@@ -137,7 +138,7 @@ export default async function LivePage({ searchParams }: {
       )}
 
       <section aria-labelledby="live-groups" className="space-y-2">
-        <h2 id="live-groups" className="text-sm font-semibold">Camera groups</h2>
+        <h2 id="live-groups" className="text-sm font-bold">Camera groups</h2>
         {landing.groups.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No camera groups to show yet. <Link href="/groups" className="underline">Open camera groups</Link> to see or make one.
@@ -157,7 +158,7 @@ export default async function LivePage({ searchParams }: {
       </section>
 
       <section aria-labelledby="live-places" className="space-y-2">
-        <h2 id="live-places" className="text-sm font-semibold">Regions, clusters and locations</h2>
+        <h2 id="live-places" className="text-sm font-bold">Regions, clusters and locations</h2>
         {!hasAnything && !q ? (
           <div className="rounded-xl border bg-card">
             <EmptyState icon={Video} title="No locations with cameras" description="You will see a location here once it has a working camera that you can watch live." />

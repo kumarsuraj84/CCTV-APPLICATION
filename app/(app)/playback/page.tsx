@@ -1,3 +1,4 @@
+import { History as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { History, Video } from 'lucide-react'
@@ -42,7 +43,7 @@ export default async function PlaybackPage({ searchParams }: { searchParams: Pro
     const fastPlayback = (await remuxFromEnv().check(process.env)).ok ? 'available' : 'not-set-up'
     return (
       <div className="space-y-4">
-        <PageHeader
+        <PageHeader icon={HeaderIcon}
           title={`Playback · ${camera.name}`}
           description={scope.description}
           breadcrumbs={[{ label: 'Playback', href: '/playback' }, { label: `${camera.storeCode} · ${camera.name}` }]}
@@ -64,7 +65,7 @@ export default async function PlaybackPage({ searchParams }: { searchParams: Pro
     if (!scope) notFound()
     return (
       <div className="space-y-4">
-        <PageHeader title={`Playback · ${scope.title}`} description="Choose a camera." breadcrumbs={[{ label: 'Playback', href: '/playback' }, { label: scope.title }]} />
+        <PageHeader icon={HeaderIcon} title={`Playback · ${scope.title}`} description="Choose a camera." breadcrumbs={[{ label: 'Playback', href: '/playback' }, { label: scope.title }]} />
         {scope.cameras.length === 0 ? (
           <div className="rounded-xl border bg-card">
             <EmptyState icon={Video} title="No cameras to show" description="There are no working cameras here whose recordings you can play back." />
@@ -91,7 +92,7 @@ export default async function PlaybackPage({ searchParams }: { searchParams: Pro
   const stores = needle ? allStores.filter((s) => [s.code, s.name, s.city ?? ''].some((v) => v.toLowerCase().includes(needle))) : allStores
   return (
     <div className="space-y-4">
-      <PageHeader title="Playback" description="Choose a location, then a camera, to look at its recordings." />
+      <PageHeader icon={HeaderIcon} title="Playback" description="Choose a location, then a camera, to look at its recordings." />
       {allStores.length > 0 && (
         <form role="search" action="/playback" className="flex max-w-xl gap-2">
           <label htmlFor="playback-search" className="sr-only">Search locations</label>

@@ -1,3 +1,4 @@
+import { Siren as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { CircleCheck } from 'lucide-react'
 import { CentralStateBadge } from '@/components/central/StateBadge'
@@ -34,7 +35,7 @@ export default async function IncidentsPage() {
   const evaluationStale = !evaluatedAt || new Date().getTime() - Date.parse(evaluatedAt) > 3 * 60_000
   return (
     <div className="space-y-4">
-      <PageHeader title="Incidents" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Incidents' }]}
+      <PageHeader icon={HeaderIcon} title="Incidents" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Incidents' }]}
         description="Open root causes of the devices you can see: one per cause, however many devices it affects. A failure inside a maintenance window is held and alerts only if it still fails when the window ends." />
       <p className="text-xs text-muted-foreground">{evaluatedAt ? <>Last evaluated {formatDateTime(evaluatedAt)}.</> : 'Central monitoring has not evaluated yet (no check is enabled).'}</p>
       {evaluatedAt && evaluationStale && (
@@ -46,7 +47,7 @@ export default async function IncidentsPage() {
       {data && (
         <>
           <section aria-labelledby="open-heading" className="space-y-2">
-            <h2 id="open-heading" className="text-base font-semibold">Open ({data.open.length})</h2>
+            <h2 id="open-heading" className="text-base font-bold">Open ({data.open.length})</h2>
             {data.open.length === 0 ? (
               <div className="rounded-xl border bg-card"><EmptyState icon={CircleCheck} title="No open incident" description={evaluationStale ? 'No incident is recorded, but the evaluation is not current: this says nothing about the devices now.' : 'Nothing you can see is NOT OK right now.'} /></div>
             ) : (
@@ -54,7 +55,7 @@ export default async function IncidentsPage() {
             )}
           </section>
           <section aria-labelledby="closed-heading" className="space-y-2">
-            <h2 id="closed-heading" className="text-base font-semibold">Closed in the last 7 days ({data.closed.length})</h2>
+            <h2 id="closed-heading" className="text-base font-bold">Closed in the last 7 days ({data.closed.length})</h2>
             {data.closed.length === 0 ? <p className="text-sm text-muted-foreground">None.</p> : <IncidentTable rows={data.closed} open={false} />}
           </section>
         </>

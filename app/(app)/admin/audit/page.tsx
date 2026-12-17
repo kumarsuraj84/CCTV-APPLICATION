@@ -1,3 +1,4 @@
+import { ScrollText as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { buttonVariants } from '@/components/ui/button'
@@ -25,7 +26,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Audit log" description="Who did what, and every sign-in. Newest first; times in India time. The application cannot change or remove entries." />
+      <PageHeader icon={HeaderIcon} title="Audit log" description="Who did what, and every sign-in. Newest first; times in India time. The application cannot change or remove entries." />
       <nav aria-label="Kind of entry" className="flex flex-wrap gap-2 text-sm">
         {(['actions', 'sign_ins'] as const).map((k) => (
           <Link

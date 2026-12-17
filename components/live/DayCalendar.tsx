@@ -88,7 +88,7 @@ export function DayCalendar({
         <Button type="button" size="icon" variant="outline" aria-label="Previous month" aria-disabled={!canPrev} title={canPrev ? undefined : "Not available: the calendar goes back 12 months."} className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" onClick={() => canPrev && onMonth(-1)}>
           <ChevronLeft aria-hidden="true" />
         </Button>
-        <h3 className="text-sm font-semibold" aria-live="polite">{monthLabel(year, month)}</h3>
+        <h3 className="text-sm font-bold" aria-live="polite">{monthLabel(year, month)}</h3>
         <Button type="button" size="icon" variant="outline" aria-label="Next month" aria-disabled={!canNext} title={canNext ? undefined : "Not available: this is the current month."} className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" onClick={() => canNext && onMonth(1)}>
           <ChevronRight aria-hidden="true" />
         </Button>

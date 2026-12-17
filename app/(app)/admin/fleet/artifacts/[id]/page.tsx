@@ -45,7 +45,7 @@ export default async function ArtifactPage({ params }: { params: Promise<{ id: s
         {a.description && <div className="sm:col-span-2"><dt className="text-xs text-muted-foreground">Description</dt><dd>{a.description}</dd></div>}
       </dl>
       <section aria-labelledby="params-heading" className="space-y-2 rounded-xl border bg-card p-4">
-        <h2 id="params-heading" className="font-medium">Declared parameters</h2>
+        <h2 id="params-heading" className="font-bold">Declared parameters</h2>
         {Object.keys(d.params_schema).length === 0 ? <p className="text-sm text-muted-foreground">None.</p> : (
           <ul className="space-y-1 text-sm">
             {Object.entries(d.params_schema).map(([n, s]) => (
@@ -53,11 +53,11 @@ export default async function ArtifactPage({ params }: { params: Promise<{ id: s
             ))}
           </ul>
         )}
-        <h2 className="pt-2 font-medium">How it runs</h2>
+        <h2 className="pt-2 font-bold">How it runs</h2>
         {d.run ? (
           <p className="text-sm">Silent arguments: <span className="font-mono text-xs">{d.run.args.join(' ') || '(none)'}</span>; at most {Math.round(d.run.timeout_sec / 60)} minutes; success exit codes {d.run.success_exit_codes.join(', ')}{d.run.reboot_exit_codes.length ? `; restart pending on ${d.run.reboot_exit_codes.join(', ')}` : ''}. From the agent&apos;s administrators-only staging folder, after its SHA-256 is checked.</p>
         ) : <p className="text-sm">A built-in action of the agent.</p>}
-        <h2 className="pt-2 font-medium">How the result is verified</h2>
+        <h2 className="pt-2 font-bold">How the result is verified</h2>
         <pre className="overflow-auto rounded bg-muted p-2 text-xs">{JSON.stringify(d.detection, null, 2)}</pre>
       </section>
       {a.status === 'pending_review' && isAdminRole(profile.role) && (

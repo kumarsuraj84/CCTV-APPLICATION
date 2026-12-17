@@ -1,3 +1,4 @@
+import { Wifi as HeaderIcon } from 'lucide-react'
 import { WifiInventoryTable } from '@/components/wifi/WifiInventoryTable'
 import { FormAlert } from '@/components/ui/form-alert'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -28,7 +29,7 @@ export default async function WifiInventoryPage({ searchParams }: { searchParams
     && (!location || i.locationCode === location) && (!kind || i.kind === kind))
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Wi-Fi inventory"
         description="Access points, routers and switches of your locations, with what their documentation says they support. Nothing here changes a device."
       />

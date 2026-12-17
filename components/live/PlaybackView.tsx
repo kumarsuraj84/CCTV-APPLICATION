@@ -322,7 +322,7 @@ export function PlaybackView({ camera, today, initialDay, fastPlayback = 'not-se
         <section aria-labelledby={`${ids}-day`} className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 id={`${ids}-day`} className="text-sm font-semibold">{label}</h2>
+              <h2 id={`${ids}-day`} className="text-sm font-bold">{label}</h2>
               <p className="text-xs text-muted-foreground">Times are India time (IST), 24-hour.</p>
             </div>
             <div className="flex gap-1">
@@ -432,7 +432,7 @@ export function PlaybackView({ camera, today, initialDay, fastPlayback = 'not-se
 
       {session && (
         <div ref={playerBox} tabIndex={-1} className="space-y-2 outline-none" aria-label="Playback" onKeyDown={playerKeys}>
-          <h2 className="text-sm font-semibold">Playing {session.label}</h2>
+          <h2 className="text-sm font-bold">Playing {session.label}</h2>
           {session.kind === 'fast' ? (
             <FastStreamPlayer
               key={session.id}

@@ -1,3 +1,4 @@
+import { Monitor as HeaderIcon } from 'lucide-react'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
 import Link from 'next/link'
@@ -23,7 +24,7 @@ function Section({ view }: { view: SectionView }) {
   return (
     <section className="rounded-xl border bg-card p-4" aria-labelledby={`s-${view.section}`}>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id={`s-${view.section}`} className="font-medium">{view.title}</h2>
+        <h2 id={`s-${view.section}`} className="font-bold">{view.title}</h2>
         {view.collectedAt && <span className="text-xs text-muted-foreground">Collected {formatDateTime(view.collectedAt)}</span>}
       </div>
       {view.state !== 'ok' && <p className="text-sm text-muted-foreground">{view.state === 'missing' ? view.reason : <>Unavailable: {view.reason}</>}</p>}
@@ -93,7 +94,7 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
   if (e.state === 'revoked') facts.push(['Revoked', `${formatDateTime(e.revoked_at)}${e.revoke_reason ? `: ${e.revoke_reason}` : ''}`])
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title={name}
         description="An enrolled Windows PC and what it last reported."
         breadcrumbs={[{ label: 'Endpoints', href: '/admin/endpoints' }, { label: name }]}
@@ -105,7 +106,7 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
         ))}
       </dl>
       <section className="rounded-xl border bg-card p-4" aria-labelledby="branding">
-        <h2 id="branding" className="mb-2 font-medium">Wallpaper and screensaver</h2>
+        <h2 id="branding" className="mb-2 font-bold">Wallpaper and screensaver</h2>
         {brand === null || accounts === null ? (
           <p role="alert" className="text-sm text-destructive">The branding state could not be read just now.</p>
         ) : !b ? (
@@ -140,7 +141,7 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
         )}
       </section>
       <section className="rounded-xl border bg-card p-4" aria-labelledby="fleet-jobs">
-        <h2 id="fleet-jobs" className="mb-2 font-medium">Fleet changes on this computer</h2>
+        <h2 id="fleet-jobs" className="mb-2 font-bold">Fleet changes on this computer</h2>
         <p className="mb-2 text-xs text-muted-foreground">Fleet ready: {e.fleet_ready_at ? `since ${formatDateTime(e.fleet_ready_at)} (the agent holds the signing keys)` : 'no (agent 0.4.0 or later needed)'}.</p>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -164,7 +165,7 @@ export default async function EndpointPage({ params }: { params: Promise<{ id: s
       </section>
       {allSections(e.latest).map((v) => <Section key={v.section} view={v} />)}
       <section className="rounded-xl border bg-card p-4" aria-labelledby="checkins">
-        <h2 id="checkins" className="mb-2 font-medium">Recent check-ins</h2>
+        <h2 id="checkins" className="mb-2 font-bold">Recent check-ins</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-xs uppercase text-muted-foreground">

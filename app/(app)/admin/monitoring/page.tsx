@@ -1,3 +1,4 @@
+import { Activity as HeaderIcon } from 'lucide-react'
 import { GatewayHealthPanel } from '@/components/admin/GatewayHealthPanel'
 import { AutoRefresh } from '@/components/monitor/AutoRefresh'
 import { CheckNowButton } from '@/components/monitor/CheckNowButton'
@@ -82,11 +83,11 @@ export default async function MonitoringPage() {
   return (
     <div className="space-y-6">
       <AutoRefresh busy={worker.running || !!asked} />
-      <PageHeader title="Monitoring" description="Is the checker running, and what did it find?" />
+      <PageHeader icon={HeaderIcon} title="Monitoring" description="Is the checker running, and what did it find?" />
       <section className="space-y-3 rounded-xl border bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <h2 className="font-medium">The checker</h2>
+            <h2 className="font-bold">The checker</h2>
             <StatusBadge status={worker.ok ? 'up' : 'down'} />
             <span className="text-sm text-muted-foreground">{worker.ok ? 'Running' : 'Not running'}</span>
           </div>
@@ -126,7 +127,7 @@ export default async function MonitoringPage() {
       </p>
 
       <section className="space-y-2">
-        <h2 className="font-medium">What it found</h2>
+        <h2 className="font-bold">What it found</h2>
         <div className="grid gap-3 sm:grid-cols-3">
           {(['camera', 'recorder', 'device'] as const).map((t) => {
             const c = counts[t] ?? { up: 0, down: 0, unknown: 0, stale: 0, unreachable: 0 }
@@ -147,7 +148,7 @@ export default async function MonitoringPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="font-medium">Times the checker was not running (last {GAP_DAYS} days)</h2>
+        <h2 className="font-bold">Times the checker was not running (last {GAP_DAYS} days)</h2>
         {gaps === null ? (
           <p className="text-sm text-muted-foreground">This list could not be read just now.</p>
         ) : gaps.length === 0 ? (

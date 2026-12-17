@@ -46,7 +46,7 @@ export function CentralPanel({ data, error, state, locationId, locations, incide
   return (
     <section aria-labelledby="central-heading" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="central-heading" className="text-base font-semibold">Central monitoring</h2>
+        <h2 id="central-heading" className="text-base font-bold">Central monitoring</h2>
         <p className="text-xs text-muted-foreground">
           {data.evaluated_at ? <>Evaluated {formatDateTime(data.evaluated_at)}</> : 'Not evaluated yet: no check is enabled.'}
           {' · '}<Link className="underline" href="/devices/incidents">Incidents</Link>{' · '}<Link className="underline" href="/devices/availability">Availability</Link>
@@ -67,7 +67,7 @@ export function CentralPanel({ data, error, state, locationId, locations, incide
       )}
       {incidents.length > 0 && (
         <div className="rounded-xl border bg-card p-3">
-          <h3 className="mb-2 text-sm font-semibold">Root causes now</h3>
+          <h3 className="mb-2 text-sm font-bold">Root causes now</h3>
           <ul className="space-y-1 text-sm">
             {incidents.slice(0, 5).map((i) => (
               <li key={i.id} className="flex flex-wrap items-center gap-2">

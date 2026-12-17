@@ -179,7 +179,7 @@ export function PreviewPanel({ preview, archive, onArchive, showUnchanged, onSho
   const nameOf = (l: PlanLocationView) => (l.previousName ? `${l.previousName} → ${l.name}` : l.name)
   return (
     <section aria-labelledby="import-preview" className="space-y-3 rounded-md border bg-card p-4 shadow-sm">
-      <h3 id="import-preview" className="text-base font-semibold">What the import would do</h3>
+      <h3 id="import-preview" className="text-base font-bold">What the import would do</h3>
       <p className="text-sm text-muted-foreground">Nothing has been saved yet. Rows read: {preview.rows}.</p>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
         <Tile label="New locations" value={c.locationsNew} />

@@ -18,7 +18,7 @@ export function RollupCards({ title, level, rows, liveIds }: { title: string; le
   const id = `rollups-${level}`
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <h3 id={id} className="text-sm font-medium">{title}</h3>
+      <h3 id={id} className="text-sm font-bold">{title}</h3>
       <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {[...rows].sort(problemsFirst).map((r) => {
           const nvr = recorderText(r.recorders)

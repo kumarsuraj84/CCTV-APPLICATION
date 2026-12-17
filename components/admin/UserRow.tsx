@@ -97,7 +97,7 @@ export function RoleChangePanel(p: {
   if (p.result) {
     return (
       <section aria-label="Review remaining access" className="space-y-2">
-        <h3 className="font-medium">Review remaining access</h3>
+        <h3 className="font-bold">Review remaining access</h3>
         <p>The role of {p.name} was changed. {p.result.revoked === 0 ? 'No rights were removed.' : `${p.result.revoked} ${p.result.revoked === 1 ? 'right was' : 'rights were'} removed.`}</p>
         {p.result.remaining === null ? <p className={NOTE}>Someone with the access right should review what they can still use.</p>
           : p.result.remaining.length === 0 ? <p>They have no other access.</p> : (<><p>What they can still use:</p><GrantList grants={p.result.remaining} /></>)}

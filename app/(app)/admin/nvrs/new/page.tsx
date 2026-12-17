@@ -1,3 +1,4 @@
+import { HardDrive as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { z } from 'zod'
 import { RecorderForm } from '@/components/admin/inventory/RecorderForm'
@@ -31,7 +32,7 @@ export default async function AddNvrPage({ searchParams }: { searchParams: Promi
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Add NVR" description="Choose the cluster and the location the NVR is in, then give its name, address and login." />
+      <PageHeader icon={HeaderIcon} title="Add NVR" description="Choose the cluster and the location the NVR is in, then give its name, address and login." />
 
       <Section id="nvr-cluster" title="1. Cluster">
         <form method="get" className="grid gap-3 sm:grid-cols-[minmax(0,24rem)_auto] sm:items-end">

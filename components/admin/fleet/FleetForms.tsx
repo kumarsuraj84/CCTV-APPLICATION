@@ -172,7 +172,7 @@ export function ApprovalPanel({ rolloutId, subject, needsAck, impact }: { rollou
   })
   return (
     <div className="space-y-2 rounded-xl border bg-card p-4" aria-label="Approve or reject">
-      <h2 className="font-medium">Your decision</h2>
+      <h2 className="font-bold">Your decision</h2>
       <p className="text-sm text-muted-foreground">
         You approve exactly this version (approval subject <span className="font-mono text-xs">{subject.slice(0, 16)}…</span>): the payload, the
         computers and the exclusions shown here. Any later change makes a new version that needs new approvals.

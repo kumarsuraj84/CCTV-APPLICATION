@@ -1,3 +1,4 @@
+import { Boxes as HeaderIcon } from 'lucide-react'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
 import { ArchiveButton } from '@/components/admin/inventory/ArchiveButton'
@@ -29,7 +30,7 @@ export default async function AssetPage({ params }: { params: Promise<{ id: stri
   const archived = !!a.archived_at
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title={a.name}
         description={`${ASSET_TYPE_LABELS[a.type as AssetType] ?? a.type}${a.location_id ? ` · ${code.get(a.location_id) ?? ''}` : ' · no location'}${archived ? ' · archived' : ''}`}
         breadcrumbs={[{ label: 'Assets', href: '/admin/assets' }, { label: a.name }]}

@@ -28,7 +28,7 @@ export function HealthChecks({ health }: { health: DetailedHealth }) {
   return (
     <div className="space-y-4">
       <section aria-labelledby="health-overall" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card p-4">
-        <h2 id="health-overall" className="font-medium">Overall</h2>
+        <h2 id="health-overall" className="font-bold">Overall</h2>
         <HealthStateBadge state={health.status === 'ok' ? (attention > 0 ? 'warning' : 'ok') : 'failed'} />
         <span className="text-sm text-muted-foreground">
           {problems > 0 ? `${problems} problem${problems === 1 ? '' : 's'}` : 'No problem'}
@@ -39,7 +39,7 @@ export function HealthChecks({ health }: { health: DetailedHealth }) {
         {health.checks.map((c) => (
           <li key={c.key} className="space-y-2 rounded-xl border bg-card p-4" aria-labelledby={`health-${c.key}`}>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 id={`health-${c.key}`} className="font-medium">{c.label}</h3>
+              <h3 id={`health-${c.key}`} className="font-bold">{c.label}</h3>
               <HealthStateBadge state={c.state} />
             </div>
             <p className={cn('text-sm', c.state === 'failed' ? 'text-destructive' : 'text-foreground')}>{c.summary}</p>

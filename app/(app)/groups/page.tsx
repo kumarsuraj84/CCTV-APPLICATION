@@ -1,3 +1,4 @@
+import { LayoutGrid as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { LayoutGrid } from 'lucide-react'
 import { DeleteButton } from '@/components/admin/DeleteButton'
@@ -29,7 +30,7 @@ export default async function GroupsPage() {
   const canManage = hasGroupEditingAuthority(profile.role) && holds(profile.capabilities, 'cctv.live')
   return (
     <div className="space-y-4">
-      <PageHeader title="Camera groups" description="Sets of cameras you can look at together, for example all the entrance doors." />
+      <PageHeader icon={HeaderIcon} title="Camera groups" description="Sets of cameras you can look at together, for example all the entrance doors." />
       {canManage && <CreateGroupForm />}
       {groups.length === 0 ? (
         <div className="rounded-xl border bg-card">

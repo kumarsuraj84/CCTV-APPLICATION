@@ -82,7 +82,7 @@ export default async function BrandingPolicyPage({ params }: { params: Promise<{
 
       {policy.status === 'active' && (
         <section aria-labelledby="board-heading" className="space-y-3">
-          <h2 id="board-heading" className="font-medium">Status board</h2>
+          <h2 id="board-heading" className="font-bold">Status board</h2>
           {computers === null || sessions === null ? (
             <p role="alert" className="text-sm text-destructive">The states could not be read just now. Reload the page in a moment.</p>
           ) : (
@@ -157,7 +157,7 @@ export default async function BrandingPolicyPage({ params }: { params: Promise<{
 
       {manage && (
         <section aria-labelledby="next-heading" className="space-y-2 rounded-xl border bg-card p-4">
-          <h2 id="next-heading" className="font-medium">Publish a new version</h2>
+          <h2 id="next-heading" className="font-bold">Publish a new version</h2>
           <PolicyEditor
             policy={{ id: policy.id, name: policy.name, scopeKind: policy.scope_kind, scopeId: policy.scope_id, scopeLabel }}
             initial={current ? {
@@ -172,7 +172,7 @@ export default async function BrandingPolicyPage({ params }: { params: Promise<{
       )}
 
       <section aria-labelledby="history-heading" className="rounded-xl border bg-card p-4">
-        <h2 id="history-heading" className="mb-2 font-medium">Versions</h2>
+        <h2 id="history-heading" className="mb-2 font-bold">Versions</h2>
         <ol className="space-y-1 text-sm">
           {versions.map((v) => (
             <li key={v.id} className="flex flex-wrap gap-x-3 border-t py-1 first:border-t-0">

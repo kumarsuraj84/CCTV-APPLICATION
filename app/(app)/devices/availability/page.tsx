@@ -1,3 +1,4 @@
+import { Gauge as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { BarChart3 } from 'lucide-react'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -34,7 +35,7 @@ export default async function AvailabilityPage({ searchParams }: { searchParams:
   }
   return (
     <div className="space-y-4">
-      <PageHeader title="Availability" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Availability' }]}
+      <PageHeader icon={HeaderIcon} title="Availability" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Availability' }]}
         description="Availability counts only the time a device's state was known. Coverage says how much of the period that was; the rest is unknown, never counted as up. When a location is cut off, the devices behind its uplink are unknown because of a parent: that share has its own column." />
       <nav aria-label="Period" className="flex flex-wrap gap-3 text-sm">
         {(Object.keys(PERIODS) as PeriodKey[]).map((p) => (

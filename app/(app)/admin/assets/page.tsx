@@ -1,3 +1,4 @@
+import { Boxes as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { AssetForm } from '@/components/admin/inventory/AssetForm'
 import { Section } from '@/components/admin/inventory/fields'
@@ -30,7 +31,7 @@ export default async function AssetsPage({ searchParams }: { searchParams: Promi
   const shown = rows.filter((a) => (!type || a.type === type) && (!q || `${a.name} ${a.vendor ?? ''} ${a.model ?? ''} ${a.serial ?? ''} ${a.ip ?? ''} ${a.location_id ? code.get(a.location_id) ?? '' : ''}`.toLowerCase().includes(q)))
   return (
     <div className="space-y-4">
-      <PageHeader title="Assets" description="Switches, access points, routers, SD-WAN edges, UPS, PCs and other IT assets, with what they depend on and their addresses." />
+      <PageHeader icon={HeaderIcon} title="Assets" description="Switches, access points, routers, SD-WAN edges, UPS, PCs and other IT assets, with what they depend on and their addresses." />
       <form method="get" className="grid gap-3 rounded-md border bg-card p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,14rem)_auto_auto] sm:items-end">
         <div className="space-y-1.5">
           <label htmlFor="asset-q" className="block text-sm font-medium">Find an asset</label>

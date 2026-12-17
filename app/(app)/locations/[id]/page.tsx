@@ -1,3 +1,4 @@
+import { MapPin as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { TriangleAlert } from 'lucide-react'
@@ -78,7 +79,7 @@ export default async function LocationPage({ params }: { params: Promise<{ id: s
     <div className="space-y-6">
       {/* Only while monitoring runs: with the checker stopped nothing new will appear. */}
       {monitoring.running && <AutoRefresh busy={false} />}
-      <PageHeader title={locationTitle(store.code, store.name)} description={[store.city, store.zone].filter(Boolean).join(' · ')}
+      <PageHeader icon={HeaderIcon} title={locationTitle(store.code, store.name)} description={[store.city, store.zone].filter(Boolean).join(' · ')}
         actions={anyLive ? <Link href={`/live?location=${store.id}`} className={cn(buttonVariants())}>Watch live</Link> : undefined}
       />
       <MonitoringBanner monitoring={monitoring} />
@@ -112,7 +113,7 @@ export default async function LocationPage({ params }: { params: Promise<{ id: s
       )}
       {groups.map((g) => (
         <section key={g.key}>
-          <h2 className="mb-2 font-medium">{`${g.title ?? 'Cameras'} (${g.cameras.length})`}</h2>
+          <h2 className="mb-2 font-bold">{`${g.title ?? 'Cameras'} (${g.cameras.length})`}</h2>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {g.cameras.map((c) => {
               const st = cameraStates.get(c.id)
@@ -154,7 +155,7 @@ export default async function LocationPage({ params }: { params: Promise<{ id: s
       ))}
       {devices.length > 0 && (
         <section>
-          <h2 className="mb-2 font-medium">Devices</h2>
+          <h2 className="mb-2 font-bold">Devices</h2>
           <ul className="space-y-2 text-sm">
             {devices.map((d) => {
               const st = deviceStates.get(d.id)

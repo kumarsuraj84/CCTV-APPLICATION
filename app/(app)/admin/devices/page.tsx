@@ -1,3 +1,4 @@
+import { Server as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { DeleteButton } from '@/components/admin/DeleteButton'
 import { DeviceForm } from '@/components/admin/DeviceForm'
@@ -27,12 +28,12 @@ export default async function ManageDevicesPage({ searchParams }: { searchParams
   const storeName = new Map(stores.map((s) => [s.id, s.code]))
   return (
     <div className="space-y-6">
-      <PageHeader title="Manage devices" description="Servers, attendance machines, footfall counters and any other device with an IP address." />
+      <PageHeader icon={HeaderIcon} title="Manage devices" description="Servers, attendance machines, footfall counters and any other device with an IP address." />
       <p className="text-sm text-muted-foreground">
         Access points, switches, routers and other network equipment are changed under <Link href="/admin/assets" className={LINK}>Assets</Link>.
       </p>
       <section className="rounded-xl border bg-card p-4">
-        <h2 className="mb-3 font-medium">{editing ? `Change ${editing.name}` : 'Add a device'}</h2>
+        <h2 className="mb-3 font-bold">{editing ? `Change ${editing.name}` : 'Add a device'}</h2>
         <DeviceForm key={editing?.id ?? 'new'} device={editing} stores={stores} />
       </section>
       <div className="overflow-x-auto rounded-xl border bg-card">

@@ -47,7 +47,7 @@ function Group({ g, selfConfirm }: { g: ReviewGroup; selfConfirm: boolean }) {
   return (
     <section aria-labelledby={`p-${g.userId}`} className="space-y-3 rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id={`p-${g.userId}`} className="text-base font-semibold">
+        <h2 id={`p-${g.userId}`} className="text-base font-bold">
           {g.personName} <span className="text-sm font-normal text-muted-foreground">· {g.personEmail} · {ROLE_LABELS[g.personRole as Role] ?? g.personRole}{g.personActive ? '' : ' · deactivated'}</span>
         </h2>
         <Link href={`/admin/users/${g.userId}/access`} className={`text-sm underline ${FOCUS}`}>Open access</Link>

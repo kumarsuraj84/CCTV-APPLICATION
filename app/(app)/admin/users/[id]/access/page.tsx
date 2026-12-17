@@ -1,3 +1,4 @@
+import { KeyRound as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
@@ -47,7 +48,7 @@ export default async function AccessPage({ params, searchParams }: { params: Pro
   const prefill = prefillFrom(data, await searchParams)
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title={`Access for ${data.person.full_name || data.person.email}`}
         description="What this person may see and do: live video, recordings, export, IT and Wi-Fi, administration."
         breadcrumbs={[{ label: 'Users', href: '/admin/users' }, { label: 'Access' }]}

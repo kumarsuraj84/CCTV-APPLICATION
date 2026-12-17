@@ -1,3 +1,4 @@
+import { Image as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { ImageIcon } from 'lucide-react'
 import { DeleteButton } from '@/components/admin/DeleteButton'
@@ -52,14 +53,14 @@ export default async function BrandingPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Wallpaper and screensaver"
         description="Approved branding for every Windows user of the enrolled computers, now and in the future, without anybody's password. A policy is desired state: each computer applies the latest version when it can."
         actions={manage ? <Link href="/admin/branding/policies/new" className={LINK}>New policy</Link> : undefined}
       />
 
       <section aria-labelledby="states-heading" className="space-y-2">
-        <h2 id="states-heading" className="font-medium">Computers by state</h2>
+        <h2 id="states-heading" className="font-bold">Computers by state</h2>
         {status === null ? (
           <p role="alert" className="text-sm text-destructive">The states could not be read just now. Reload the page in a moment.</p>
         ) : (
@@ -75,7 +76,7 @@ export default async function BrandingPage() {
       </section>
 
       <section aria-labelledby="delivery-heading" className="space-y-2 rounded-xl border bg-card p-4">
-        <h2 id="delivery-heading" className="font-medium">Delivery, measured</h2>
+        <h2 id="delivery-heading" className="font-bold">Delivery, measured</h2>
         <p className="text-sm text-muted-foreground">
           Measured from the moment a version became a computer&apos;s policy, for computers that were online then. A computer learns of a new version at its
           next regular check-in, every {interval} s here, so the first receipt can take up to about {interval} s; only after that does it check in every {target} s
@@ -95,7 +96,7 @@ export default async function BrandingPage() {
       </section>
 
       <section aria-labelledby="policies-heading" className="space-y-2">
-        <h2 id="policies-heading" className="font-medium">Policies</h2>
+        <h2 id="policies-heading" className="font-bold">Policies</h2>
         <p className="text-sm text-muted-foreground">The most specific policy wins on each computer: one computer, then its location, cluster, region, then the whole organisation.</p>
         <div className="overflow-x-auto rounded-xl border bg-card">
           <table className="w-full text-sm">
@@ -127,7 +128,7 @@ export default async function BrandingPage() {
       </section>
 
       <section aria-labelledby="library-heading" className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 id="library-heading" className="font-medium">Picture library</h2>
+        <h2 id="library-heading" className="font-bold">Picture library</h2>
         {manage && <AssetUploadForm families={[...families.values()]} />}
         {assets.length === 0 ? (
           <EmptyState icon={ImageIcon} title="No pictures yet" description={manage ? 'Upload an approved PNG, JPEG or BMP picture.' : 'An administrator uploads the approved pictures.'} />

@@ -1,3 +1,4 @@
+import { Map as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { ArchiveButton } from '@/components/admin/inventory/ArchiveButton'
 import { ClusterForm, RegionForm } from '@/components/admin/inventory/HierarchyForms'
@@ -21,7 +22,7 @@ export default async function RegionsPage() {
   const regionName = new Map(regions.map((r) => [r.id, `${r.code} · ${r.name}`]))
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Regions and clusters"
         description="Group locations so people can be given a whole cluster or region at once. Optional: a location without a cluster works everywhere."
         breadcrumbs={[{ label: 'Locations and NVRs', href: '/admin/locations' }, { label: 'Regions and clusters' }]}
@@ -37,7 +38,7 @@ export default async function RegionsPage() {
             </li>
           ))}
         </ul>
-        <div className="border-t pt-3"><h3 className="mb-2 text-sm font-semibold">Add a region</h3><RegionForm /></div>
+        <div className="border-t pt-3"><h3 className="mb-2 text-sm font-bold">Add a region</h3><RegionForm /></div>
       </Section>
       <Section id="clusters" title={`Clusters (${clusters.filter((c) => !c.archived_at).length})`}>
         {/* Final clean-up (review C M-20): the counts open the locations they count. */}
@@ -64,7 +65,7 @@ export default async function RegionsPage() {
             </li>
           ))}
         </ul>
-        <div className="border-t pt-3"><h3 className="mb-2 text-sm font-semibold">Add a cluster</h3><ClusterForm regions={liveRegions} /></div>
+        <div className="border-t pt-3"><h3 className="mb-2 text-sm font-bold">Add a cluster</h3><ClusterForm regions={liveRegions} /></div>
       </Section>
     </div>
   )

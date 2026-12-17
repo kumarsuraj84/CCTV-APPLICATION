@@ -1,3 +1,4 @@
+import { Home as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { Inbox } from 'lucide-react'
 import { RollupCards } from '@/components/live/RollupCards'
@@ -62,7 +63,7 @@ export default async function HomePage() {
   const profile = await requireProfile()
   const show = homeSections({ role: profile.role, capabilities: profile.capabilities })
   const header = (
-    <PageHeader
+    <PageHeader icon={HeaderIcon}
       title={`Welcome, ${profile.full_name || profile.email}`}
       description="What is working and what is not, right now."
       actions={show.checkNow ? <CheckNowButton /> : undefined}
@@ -105,9 +106,9 @@ export default async function HomePage() {
   const checkedAt = worker ? lastCheckedAt(worker) : null
   const cameraProblems = d.recentOutages.filter((o) => o.kind === 'camera')
   const itProblems = d.recentOutages.filter((o) => o.kind !== 'camera')
-  // UI-1: the CK Desk number card (components/ui/StatCard.tsx): a bad figure above 0 and a good figure show their colour, with the word.
+  // UI-1: the CK Desk number card (components/ui/StatCard.tsx): a good or bad figure above 0 shows its colour, with the word.
   const tile = (key: string, label: string, value: string | number, href: string, tone?: 'good' | 'bad') => (
-    <StatCard key={key} label={label} value={value} href={href} tone={tone ?? 'neutral'} hot={tone === 'good' || (tone === 'bad' && Number(value) > 0)} />
+    <StatCard key={key} label={label} value={value} href={href} tone={tone ?? 'neutral'} hot={(tone === 'good' || tone === 'bad') && Number(value) > 0} />
   )
   return (
     <div className="space-y-6">
@@ -124,7 +125,7 @@ export default async function HomePage() {
       {show.cctv && (
         <section aria-labelledby="home-cctv" className="space-y-4">
           <div className="space-y-2">
-            <h2 id="home-cctv" className="font-medium">Cameras</h2>
+            <h2 id="home-cctv" className="font-bold">Cameras</h2>
             {rollups.cameras.total === 0 ? (
               <p className="text-sm text-muted-foreground">No cameras are assigned to you yet. Ask an administrator for access.</p>
             ) : (
@@ -143,7 +144,7 @@ export default async function HomePage() {
             )}
           </div>
           <div className="space-y-2">
-            <h3 className="text-sm font-medium">Recent camera problems</h3>
+            <h3 className="text-sm font-bold">Recent camera problems</h3>
             <OutageList items={cameraProblems} empty="No camera problems have been recorded yet." />
           </div>
         </section>
@@ -152,7 +153,7 @@ export default async function HomePage() {
       {(rollups.regions.length > 0 || rollups.clusters.length > 0) && (
         <section aria-labelledby="home-rollups" className="space-y-4">
           <div className="space-y-1">
-            <h2 id="home-rollups" className="font-medium">By region and cluster</h2>
+            <h2 id="home-rollups" className="font-bold">By region and cluster</h2>
             <p className="text-sm text-muted-foreground">
               &ldquo;Recorder not reachable&rdquo; means the recorder the cameras are on cannot be reached, so whether the cameras themselves work is not known.
             </p>
@@ -164,7 +165,7 @@ export default async function HomePage() {
 
       {show.it && (
         <section aria-labelledby="home-it" className="space-y-4">
-          <h2 id="home-it" className="font-medium">IT devices and recorders</h2>
+          <h2 id="home-it" className="font-bold">IT devices and recorders</h2>
           {d.stores.nvrStale > 0 && (
             <p className="text-sm text-muted-foreground">
               {d.stores.nvrStale} {d.stores.nvrStale === 1 ? 'NVR has' : 'NVRs have'} not been checked lately. Their cameras and status may be out of date.
@@ -172,7 +173,7 @@ export default async function HomePage() {
           )}
           {d.stores.nvrDown.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-sm font-medium">NVRs that are down ({d.stores.nvrDown.length})</h3>
+              <h3 className="text-sm font-bold">NVRs that are down ({d.stores.nvrDown.length})</h3>
               <ul className="divide-y rounded-xl border bg-card text-sm">
                 {d.stores.nvrDown.map((s) => (
                   <li key={s.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
@@ -204,7 +205,7 @@ export default async function HomePage() {
             </div>
           )}
           <div className="space-y-2">
-            <h3 className="text-sm font-medium">Recent device and recorder problems</h3>
+            <h3 className="text-sm font-bold">Recent device and recorder problems</h3>
             <OutageList
               items={itProblems}
               empty={

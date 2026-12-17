@@ -84,7 +84,7 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       )}
 
       <section aria-labelledby="plan-heading" className="space-y-2 rounded-xl border bg-card p-4">
-        <h2 id="plan-heading" className="font-medium">What was approved</h2>
+        <h2 id="plan-heading" className="font-bold">What was approved</h2>
         <dl className="grid gap-2 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-muted-foreground">Library version</dt><dd><Link className={LINK} href={`/admin/fleet/artifacts/${r.plan.artifact.id}`}>v{r.plan.artifact.version}</Link> <span className="break-all font-mono text-[10px]">{r.plan.artifact.sha256}</span></dd></div>
           <div><dt className="text-xs text-muted-foreground">Payload hash</dt><dd className="break-all font-mono text-xs">{r.payload_hash}</dd></div>
@@ -108,7 +108,7 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       </section>
 
       <section aria-labelledby="approvals-heading" className="space-y-2">
-        <h2 id="approvals-heading" className="font-medium">Approvals</h2>
+        <h2 id="approvals-heading" className="font-bold">Approvals</h2>
         <ul className="text-sm">
           {approvals.map((a) => (
             <li key={a.id}>{a.decision === 'approve' ? 'Approved' : 'Rejected'} by {people[a.approver] ?? a.approver.slice(0, 8)} {formatDateTime(a.at)}{a.aal2 ? ' (confirmed with the authenticator app)' : ''}{a.subject === r.approval_subject ? '' : ' (an earlier version: does not count)'}{a.note ? `: ${a.note}` : ''}</li>
@@ -119,7 +119,7 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       </section>
 
       <section aria-labelledby="jobs-heading" className="space-y-2">
-        <h2 id="jobs-heading" className="font-medium">Computers</h2>
+        <h2 id="jobs-heading" className="font-bold">Computers</h2>
         <div className="overflow-x-auto rounded-xl border bg-card">
           <table className="w-full text-sm">
             <caption className="sr-only">State per computer</caption>
@@ -152,7 +152,7 @@ export default async function RolloutPage({ params }: { params: Promise<{ id: st
       </section>
 
       <section aria-labelledby="events-heading" className="space-y-2">
-        <h2 id="events-heading" className="font-medium">Events (newest first)</h2>
+        <h2 id="events-heading" className="font-bold">Events (newest first)</h2>
         <ol className="max-h-96 overflow-auto rounded-xl border bg-card p-3 text-xs">
           {events.map((e) => (
             <li key={e.seq} className="border-b py-1 last:border-0">

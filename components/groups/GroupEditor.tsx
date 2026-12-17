@@ -59,7 +59,7 @@ export function GroupEditor({ groupId, cameras, canManage, stores, selectedStore
   return (
     <div className="space-y-6">
       <section aria-labelledby="group-cameras-title">
-        <h2 id="group-cameras-title" className="mb-2 font-medium">Cameras ({cameras.length})</h2>
+        <h2 id="group-cameras-title" className="mb-2 font-bold">Cameras ({cameras.length})</h2>
         {cameras.length === 0 ? (
           <p className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
             {canManage ? 'There are no cameras in this group yet. Use "Add cameras" below.' : 'There are no cameras in this group that you can see.'}
@@ -85,7 +85,7 @@ export function GroupEditor({ groupId, cameras, canManage, stores, selectedStore
 
       {canManage && (
         <section className="space-y-5 rounded-xl border bg-card p-4" aria-labelledby="add-cameras-title">
-          <h2 id="add-cameras-title" className="font-medium">Add cameras</h2>
+          <h2 id="add-cameras-title" className="font-bold">Add cameras</h2>
 
           <div className="space-y-3">
             <form method="get" className="flex flex-col gap-2 sm:flex-row sm:items-end">

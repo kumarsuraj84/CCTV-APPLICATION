@@ -108,7 +108,7 @@ export function RunResults({ run }: { run: RunView }) {
   const s = run.summary
   return (
     <section aria-labelledby="discover-results" className="space-y-3">
-      <h3 id="discover-results" className="text-base font-semibold">Last search: {run.finishedAt ? formatDateTime(run.finishedAt) : 'still running'}</h3>
+      <h3 id="discover-results" className="text-base font-bold">Last search: {run.finishedAt ? formatDateTime(run.finishedAt) : 'still running'}</h3>
       {run.stopped && <p className="text-sm font-medium">This search was stopped: the NVRs not asked by then are listed as skipped.</p>}
       {run.error ? <FormAlert tone="error">{run.error}</FormAlert> : (
         <p className="text-sm">

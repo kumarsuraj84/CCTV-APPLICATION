@@ -1,3 +1,4 @@
+import { Monitor as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { DeleteButton } from '@/components/admin/DeleteButton'
 import { EndpointActions } from '@/components/admin/endpoints/EndpointActions'
@@ -52,7 +53,7 @@ export default async function EndpointsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Endpoints" description="Windows PCs with the Drishti agent. Each one checks in on its own over HTTPS about every five minutes." />
+      <PageHeader icon={HeaderIcon} title="Endpoints" description="Windows PCs with the Drishti agent. Each one checks in on its own over HTTPS about every five minutes." />
       <dl className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Endpoint summary">
         {(Object.keys(counts) as EndpointPresence[]).map((k) => (
           <div key={k} className="rounded-xl border bg-card px-4 py-3">
@@ -100,7 +101,7 @@ export default async function EndpointsPage() {
 
       {manage && (
         <section className="space-y-4 rounded-xl border bg-card p-4" aria-labelledby="enrol-heading">
-          <h2 id="enrol-heading" className="font-medium">Enrol a computer</h2>
+          <h2 id="enrol-heading" className="font-bold">Enrol a computer</h2>
           <p className="text-sm text-muted-foreground">
             Make a token for the computer&apos;s location, copy the install command, and run it once, as an administrator, on that computer.
             A token works for one computer only and for at most seven days.

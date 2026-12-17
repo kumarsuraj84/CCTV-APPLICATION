@@ -1,3 +1,4 @@
+import { LayoutGrid as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { GroupEditor } from '@/components/groups/GroupEditor'
@@ -53,7 +54,7 @@ export default async function GroupPage({ params, searchParams }: { params: Prom
 
   return (
     <div className="space-y-6">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title={group.name}
         description={`${group.cameras.length} ${group.cameras.length === 1 ? 'camera' : 'cameras'} you can see`}
         breadcrumbs={[{ label: 'Camera groups', href: '/groups' }, { label: group.name }]}

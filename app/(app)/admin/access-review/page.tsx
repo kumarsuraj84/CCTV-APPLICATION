@@ -1,3 +1,4 @@
+import { ClipboardCheck as HeaderIcon } from 'lucide-react'
 import { AccessReviewList, type ReviewGroup } from '@/components/admin/AccessReviewList'
 import { formatDay, SOURCE_LABELS } from '@/components/admin/access-labels'
 import { BADGE, STATUS } from '@/components/admin/fields'
@@ -27,7 +28,7 @@ export default async function AccessReviewPage() {
   }
   return (
     <div className="space-y-6">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Access review"
         description="Access that was moved over from the old rules (home location, manager role, administrator role). Keep it, remove it, or replace it with narrower grants."
         breadcrumbs={[{ label: 'Users', href: '/admin/users' }, { label: 'Access review' }]}
@@ -43,7 +44,7 @@ export default async function AccessReviewPage() {
       <AccessReviewList groups={[...groups.values()]} selfConfirm={review.selfConfirmAllowed} />
 
       <section aria-labelledby="notes" className="space-y-2">
-        <h2 id="notes" className="text-base font-semibold">Notes from the move to the new access model</h2>
+        <h2 id="notes" className="text-base font-bold">Notes from the move to the new access model</h2>
         {review.notes.length === 0 ? <p className="text-sm text-muted-foreground">No notes.</p> : (
           <ul className="space-y-2">
             {review.notes.map((n) => (

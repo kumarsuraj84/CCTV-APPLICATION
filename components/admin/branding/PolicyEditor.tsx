@@ -143,7 +143,7 @@ export function PolicyEditor({ policy, initial, scopes, assets }: {
 
       <section className="space-y-2 rounded-lg border p-3" aria-labelledby="preview-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id="preview-heading" className="text-sm font-medium">Which computers get this, and which policy wins where</h3>
+          <h3 id="preview-heading" className="text-sm font-bold">Which computers get this, and which policy wins where</h3>
           <Button type="button" size="sm" variant="outline" disabled={previewing || (scopeKind !== 'organization' && !scopeId)}
             onClick={() => startPreview(async () => setPreview(await previewBrandingScopeAction(scopeKind, scopeKind === 'organization' ? null : scopeId)))}>
             {previewing ? 'Working it out…' : 'Show the effect'}

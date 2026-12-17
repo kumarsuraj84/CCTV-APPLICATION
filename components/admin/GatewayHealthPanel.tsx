@@ -16,7 +16,7 @@ export function GatewayHealthPanel({ gateway, orgOpen, production }: { gateway: 
   return (
     <section className="space-y-3 rounded-xl border bg-card p-4" aria-labelledby="gateway-health-title">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id="gateway-health-title" className="font-medium">Video gateway</h2>
+        <h2 id="gateway-health-title" className="font-bold">Video gateway</h2>
         <StatusBadge status={fine ? 'up' : 'down'} />
         <span className="text-sm text-muted-foreground">{h === null ? 'Not answering' : fine ? 'Checking access' : 'Cannot check access'}</span>
       </div>

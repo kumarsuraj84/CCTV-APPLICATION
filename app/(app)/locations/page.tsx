@@ -1,3 +1,4 @@
+import { MapPin as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { AutoRefresh } from '@/components/monitor/AutoRefresh'
 import { MonitoringBanner } from '@/components/monitor/MonitoringBanner'
@@ -32,7 +33,7 @@ export default async function LocationsPage({ searchParams }: { searchParams: Pr
     <div className="space-y-4">
       {/* Only while monitoring runs: with the checker stopped nothing new will appear. */}
       {monitoring.running && <AutoRefresh busy={false} />}
-      <PageHeader title="Locations" description="The locations you can see." />
+      <PageHeader icon={HeaderIcon} title="Locations" description="The locations you can see." />
       <MonitoringBanner monitoring={monitoring} />
       <form className="flex flex-wrap gap-2" role="search" aria-label="Find locations">
         <input name="q" aria-label="Search locations" defaultValue={q ?? ''} placeholder="Search by name, code or city"

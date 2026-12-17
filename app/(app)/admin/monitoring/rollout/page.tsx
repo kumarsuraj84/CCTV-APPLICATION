@@ -21,7 +21,7 @@ export default async function MonitoringRolloutPage() {
       </p>
       <MonitoringRollout overview={overview} />
       <section className="space-y-2" aria-labelledby="by-region">
-        <h2 id="by-region" className="font-medium">By region</h2>
+        <h2 id="by-region" className="font-bold">By region</h2>
         {overview.regions.length === 0 ? (
           <p className="text-sm text-muted-foreground">No regions yet: switch locations on one by one, or all at once.</p>
         ) : (

@@ -1,3 +1,4 @@
+import { Users as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { CreateUserForm } from '@/components/admin/CreateUserForm'
 import { FIELD, FOCUS, NOTE, RT } from '@/components/admin/fields'
@@ -41,7 +42,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const showSummary = summaries !== null
   return (
     <div className="space-y-6">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Users"
         description="Add people and give them access."
         actions={accessEditable ? <Link href="/admin/access-review" className={`text-sm underline ${FOCUS}`}>Access review{review ? ` (${review.openCount})` : ''}</Link> : undefined}

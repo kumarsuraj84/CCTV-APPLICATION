@@ -1,3 +1,4 @@
+import { Server as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { StatCard, type StatTone } from '@/components/ui/StatCard'
 import { CentralPanel } from '@/components/central/CentralPanel'
@@ -63,10 +64,10 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   ]
   return (
     <div className="space-y-4">
-      <PageHeader title="Device Dashboard" description="Servers, attendance machines, footfall counters and other devices you can see. Each device is pinged about every minute." />
+      <PageHeader icon={HeaderIcon} title="Device Dashboard" description="Servers, attendance machines, footfall counters and other devices you can see. Each device is pinged about every minute." />
       <MonitoringBanner monitoring={monitoring} />
       <CentralPanel data={central} error={centralError} state={centralState} locationId={centralLocation} locations={locationRows ?? []} incidents={openIncidents} now={now} />
-      <h2 className="pt-2 text-base font-semibold">Reachability (ping) and uptime</h2>
+      <h2 className="pt-2 text-base font-bold">Reachability (ping) and uptime</h2>
       <div className="k3d-strip" role="group" aria-label="Device summary">
         {tiles.map((t) => <StatCard key={t.label} label={t.label} value={t.value} tone={t.tone} hot={t.hot} />)}
       </div>

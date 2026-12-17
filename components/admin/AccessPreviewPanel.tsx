@@ -16,7 +16,7 @@ export function AccessPreviewPanel(props: { capabilities: PreviewCapability[]; l
   const revokes = props.lines.filter((l) => l.op === 'revoke')
   return (
     <section aria-labelledby="preview-title" className="space-y-3 rounded-xl border border-[var(--ring)] bg-card p-4" aria-live="polite">
-      <h2 id="preview-title" className="text-base font-semibold">Effect of these changes</h2>
+      <h2 id="preview-title" className="text-base font-bold">Effect of these changes</h2>
       {!props.personActive && (
         <p role="note" className={NOTE}>The person is deactivated or has not chosen a password yet: the changes apply once they can sign in.</p>
       )}
@@ -40,7 +40,7 @@ export function AccessPreviewPanel(props: { capabilities: PreviewCapability[]; l
       <p className="text-xs text-muted-foreground">Downloads (export) are only for administrators and super administrators; nothing here can give them to anybody else.</p>
       <div className="grid gap-3 md:grid-cols-2">
         <div>
-          <h3 className="text-sm font-semibold">Grants that will be created ({grants.length})</h3>
+          <h3 className="text-sm font-bold">Grants that will be created ({grants.length})</h3>
           {grants.length === 0 ? <p className="text-sm text-muted-foreground">None.</p> : (
             <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
               {grants.map((l, i) => l.op === 'grant' && (
@@ -54,7 +54,7 @@ export function AccessPreviewPanel(props: { capabilities: PreviewCapability[]; l
           )}
         </div>
         <div>
-          <h3 className="text-sm font-semibold">Grants that will be removed ({revokes.length})</h3>
+          <h3 className="text-sm font-bold">Grants that will be removed ({revokes.length})</h3>
           {revokes.length === 0 ? <p className="text-sm text-muted-foreground">None.</p> : (
             <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
               {revokes.map((l, i) => l.op === 'revoke' && <li key={i}>{l.capabilityLabel} · {l.scopeLabel} · reason: {l.reason}</li>)}

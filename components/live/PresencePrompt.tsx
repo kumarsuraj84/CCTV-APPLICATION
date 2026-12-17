@@ -17,7 +17,7 @@ export function PresencePrompt({ onContinue }: { onContinue: () => void }) {
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
       <div role="alertdialog" aria-modal="true" aria-labelledby="presence-title" aria-describedby="presence-text" className="w-full max-w-sm space-y-3 rounded-xl border bg-card p-5 text-foreground shadow-lg">
-        <h2 id="presence-title" className="text-base font-semibold">{MSG_STILL_THERE}</h2>
+        <h2 id="presence-title" className="text-base font-bold">{MSG_STILL_THERE}</h2>
         <p id="presence-text" className="text-sm text-muted-foreground">
           The video is paused because nobody has used this screen for a while. If your sign-in has ended meanwhile, you will be asked to sign in again.
         </p>

@@ -13,7 +13,7 @@ export function MfaRequirementPanel({ state, offAtText }: { state: MfaRequiremen
   const [result, action, pending] = useActionState<MfaSwitchState, FormData>(setMfaRequirementAction, {})
   return (
     <section aria-labelledby="mfa-requirement" className="space-y-3 rounded-xl border bg-card p-4">
-      <h2 id="mfa-requirement" className="font-medium">Two-step sign-in</h2>
+      <h2 id="mfa-requirement" className="font-bold">Two-step sign-in</h2>
       {state.enforced ? (
         <p className="text-sm">Required for administrators, super administrators and everyone who may download recordings.</p>
       ) : state.reason ? (

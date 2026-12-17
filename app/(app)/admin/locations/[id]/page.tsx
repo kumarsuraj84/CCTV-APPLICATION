@@ -1,3 +1,4 @@
+import { Building2 as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { z } from 'zod'
@@ -34,7 +35,7 @@ export default async function LocationPage({ params }: { params: Promise<{ id: s
   const live = recorders.filter((r) => !r.archived_at)
   return (
     <div className="space-y-4">
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title={locationTitle(l.code, l.name)}
         description={`${LOCATION_KIND_LABELS[l.kind as LocationKind] ?? l.kind} · ${current ? `cluster ${current.code} · ${current.name}${current.region_id ? `, region ${regionName.get(current.region_id) ?? ''}` : ''}` : 'No cluster'}${archived ? ' · archived' : l.is_active ? '' : ' · switched off'}`}
         breadcrumbs={[{ label: 'Locations and NVRs', href: '/admin/locations' }, { label: l.code }]}

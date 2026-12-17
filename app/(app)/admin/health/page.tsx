@@ -1,3 +1,4 @@
+import { HeartPulse as HeaderIcon } from 'lucide-react'
 import { redirect } from 'next/navigation'
 import { HealthChecks } from '@/components/admin/HealthChecks'
 import { MfaRequirementPanel, type MfaRequirement } from '@/components/admin/MfaRequirementPanel'
@@ -24,7 +25,7 @@ export default async function HealthPage() {
   return (
     <div className="space-y-4">
       <AutoRefresh busy={false} everyMs={30_000} />
-      <PageHeader
+      <PageHeader icon={HeaderIcon}
         title="Health"
         description="Is every part of Drishti running? What to do about a problem: docs/drishti/runbooks (incidents, start-up and shut-down)."
       />

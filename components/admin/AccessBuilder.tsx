@@ -183,7 +183,7 @@ export function AccessBuilder(props: {
 
   return (
     <section aria-labelledby="add-access" className="space-y-4 rounded-xl border bg-card p-4">
-      <h2 id="add-access" className="text-base font-semibold">Add access</h2>
+      <h2 id="add-access" className="text-base font-bold">Add access</h2>
       <div role="group" aria-label="Area" className="flex flex-wrap gap-2">
         {areas.map((a) => (
           <button key={a} type="button" aria-pressed={area === a} onClick={() => { setArea(a); setError(null); setMode(a === 'cctv' ? 'location' : 'organization') }}

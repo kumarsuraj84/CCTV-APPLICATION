@@ -1,3 +1,4 @@
+import { ShieldCheck as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { LogOut, ShieldCheck, ShieldOff } from 'lucide-react'
 import { signOutEverywhereSelfAction } from '@/lib/actions/mfa'
@@ -27,10 +28,10 @@ export default async function SecurityPage() {
   const idle = isAdminRole(me.role) ? p.idleMinutesAdmin : p.idleMinutes
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader title="Security" description="How you sign in to CityKart Drishti." breadcrumbs={[{ label: 'Home', href: '/home' }, { label: 'Security' }]} />
+      <PageHeader icon={HeaderIcon} title="Security" description="How you sign in to CityKart Drishti." breadcrumbs={[{ label: 'Home', href: '/home' }, { label: 'Security' }]} />
 
       <section aria-labelledby="two-step" className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 id="two-step" className="flex items-center gap-2 font-semibold">
+        <h2 id="two-step" className="flex items-center gap-2 font-bold">
           {s?.hasFactor ? <ShieldCheck aria-hidden="true" className="size-5 text-success-strong" /> : <ShieldOff aria-hidden="true" className="size-5 text-muted-foreground" />}
           Two-step sign-in: {s?.hasFactor ? 'on' : 'off'}
         </h2>
@@ -64,7 +65,7 @@ export default async function SecurityPage() {
       </section>
 
       <section aria-labelledby="this-sign-in" className="space-y-2 rounded-xl border bg-card p-4 text-sm">
-        <h2 id="this-sign-in" className="font-semibold">This sign-in</h2>
+        <h2 id="this-sign-in" className="font-bold">This sign-in</h2>
         <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
           <dt className="text-muted-foreground">Signed in as</dt>
           <dd translate="no">{me.email} · {ROLE_LABELS[me.role]}</dd>
@@ -76,7 +77,7 @@ export default async function SecurityPage() {
       </section>
 
       <section aria-labelledby="everywhere" className="space-y-3 rounded-xl border bg-card p-4">
-        <h2 id="everywhere" className="font-semibold">Sign out everywhere</h2>
+        <h2 id="everywhere" className="font-bold">Sign out everywhere</h2>
         <p className="text-sm text-muted-foreground">Ends your sign-in on every computer and phone, this one too. Use it if you signed in on a shared computer and forgot to sign out.</p>
         <form action={signOutEverywhereSelfAction}>
           <Button type="submit" variant="outline">

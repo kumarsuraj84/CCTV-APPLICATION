@@ -1,3 +1,4 @@
+import { Upload as HeaderIcon } from 'lucide-react'
 import { ImportForm } from '@/components/admin/ImportForm'
 import { LocationImport } from '@/components/admin/import/LocationImport'
 import { Section } from '@/components/admin/inventory/fields'
@@ -14,7 +15,7 @@ export default async function ImportPage() {
   await requireAdministration('admin.inventory') // P2-2: an administrative role AND admin.inventory
   return (
     <div className="space-y-6">
-      <PageHeader title="Import" description="Add or update many locations, NVRs or devices from a CSV file." />
+      <PageHeader icon={HeaderIcon} title="Import" description="Add or update many locations, NVRs or devices from a CSV file." />
       {/* P2-5c-2: the validated location import (check first, then import in one go). The guide: docs/drishti/admin-guide-import.md. */}
       <Section
         id="import-locations"

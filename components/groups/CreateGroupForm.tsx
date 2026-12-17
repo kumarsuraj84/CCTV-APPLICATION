@@ -22,7 +22,7 @@ export function CreateGroupForm() {
 
   return (
     <section className="rounded-xl border bg-card p-4" aria-labelledby="create-group-title">
-      <h2 id="create-group-title" className="mb-3 font-medium">Make a group</h2>
+      <h2 id="create-group-title" className="mb-3 font-bold">Make a group</h2>
       <form action={action} className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1 space-y-1.5 sm:max-w-sm">
           <Label htmlFor="group-name">Group name</Label>

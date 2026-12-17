@@ -1,3 +1,4 @@
+import { Network as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Network } from 'lucide-react'
@@ -45,7 +46,7 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
   const uplinkName = setup?.uplink ? setup.devices.find((d) => d.id === setup!.uplink)?.name ?? 'outside this location' : null
   return (
     <div className="space-y-4">
-      <PageHeader title="Checks and dependencies" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Checks and dependencies' }]}
+      <PageHeader icon={HeaderIcon} title="Checks and dependencies" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Checks and dependencies' }]}
         description="Choose what is checked on each device and what it depends on. When a parent is NOT OK, the devices behind it show UNKNOWN (caused by the parent) and raise no incident of their own." />
       <form method="get" className="flex flex-wrap items-end gap-2 text-sm" aria-label="Choose a location">
         <label className="flex flex-col gap-1">

@@ -120,7 +120,7 @@ export function AccessEditor(props: { userId: string; data: EditorData; prefill?
       {!data.editable && data.notEditableReason && <p role="note" className={NOTE}>{data.notEditableReason} You can see the access but not change it.</p>}
 
       <section aria-labelledby="current-access" className="space-y-2">
-        <h2 id="current-access" className="text-base font-semibold">Current access</h2>
+        <h2 id="current-access" className="text-base font-bold">Current access</h2>
         <AccessGrantTable grants={data.grants} mode="current" staged={staged} onRevoke={data.editable ? stageRevoke : undefined} />
       </section>
 
@@ -134,7 +134,7 @@ export function AccessEditor(props: { userId: string; data: EditorData; prefill?
 
       {data.editable && (
         <section aria-labelledby="pending" className="space-y-3 rounded-xl border bg-card p-4">
-          <h2 id="pending" className="text-base font-semibold">Changes to save ({pending.length})</h2>
+          <h2 id="pending" className="text-base font-bold">Changes to save ({pending.length})</h2>
           {pending.length === 0 ? <p className="text-sm text-muted-foreground">No changes yet. Add access above or press “Remove…” next to a grant.</p> : (
             <ul className="space-y-2">
               {pending.map((c, i) => {

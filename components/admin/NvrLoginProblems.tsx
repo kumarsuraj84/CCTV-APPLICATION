@@ -25,7 +25,7 @@ export function NvrLoginProblems({ problems }: { problems: NvrLoginProblem[] }) 
   if (problems.length === 0) return null
   return (
     <section className="space-y-2" aria-labelledby="nvr-login-problems">
-      <h2 id="nvr-login-problems" className="font-medium">NVR login problems ({problems.length})</h2>
+      <h2 id="nvr-login-problems" className="font-bold">NVR login problems ({problems.length})</h2>
       <p className="text-sm text-muted-foreground">
         These NVRs refused their saved user name or password. To protect their accounts nothing contacts them for a while (no checks,
         no live video, no playback). Fix the password on the NVR page (a new password is tried at once), or fix it on the NVR itself and

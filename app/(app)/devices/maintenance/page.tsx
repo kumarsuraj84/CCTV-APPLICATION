@@ -1,3 +1,4 @@
+import { Wrench as HeaderIcon } from 'lucide-react'
 import Link from 'next/link'
 import { CalendarClock } from 'lucide-react'
 import { CancelWindowButton, WindowForm, type ScopeOption } from '@/components/central/WindowForms'
@@ -70,18 +71,18 @@ export default async function MaintenancePage({ searchParams }: { searchParams: 
   const now = new Date().getTime()
   return (
     <div className="space-y-4">
-      <PageHeader title="Maintenance windows" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Maintenance windows' }]}
+      <PageHeader icon={HeaderIcon} title="Maintenance windows" breadcrumbs={[{ label: 'Device Dashboard', href: '/devices' }, { label: 'Maintenance windows' }]}
         description="Inside a window, failures are still recorded and shown as MAINTENANCE, but their alerts are held. When the window ends, anything still failing alerts. Windows expire by themselves." />
       {manage && (
         <section aria-labelledby="new-window" className="space-y-2 rounded-xl border bg-card p-4">
-          <h2 id="new-window" className="text-base font-semibold">New window</h2>
+          <h2 id="new-window" className="text-base font-bold">New window</h2>
           {scopes.length === 0 ? <p className="text-sm text-muted-foreground">There is no location, cluster or region to choose.</p> : <WindowForm scopes={scopes} defaultScope={defaultScope} defaultZone={DISPLAY_TIME_ZONE} />}
           <p className="text-xs text-muted-foreground">For one device, open it from Checks and dependencies (Maintenance window link).</p>
         </section>
       )}
       {error && <p role="alert" className="rounded-lg border border-destructive bg-destructive-soft/40 p-3 text-sm text-destructive-strong">{error} Reload the page to try again.</p>}
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">{ended === '1' ? 'All windows' : 'Current and upcoming'}</h2>
+        <h2 className="text-base font-bold">{ended === '1' ? 'All windows' : 'Current and upcoming'}</h2>
         <Link className="text-sm underline" href={ended === '1' ? '/devices/maintenance' : '/devices/maintenance?ended=1'}>{ended === '1' ? 'Hide ended windows' : 'Show ended windows'}</Link>
       </div>
       {!error && windows.length === 0 ? (
