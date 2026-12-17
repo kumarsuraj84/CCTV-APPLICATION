@@ -109,7 +109,9 @@ export async function proxy(request: NextRequest) {
 
   // Image files at the top level of public/ and directly inside public/brand/ (the logo shown on the sign-in page, P3-0).
   const isAsset = pathname.startsWith('/_next') || pathname === '/favicon.ico' || /^\/(?:brand\/)?[A-Za-z0-9._-]+\.(svg|png|jpg|jpeg|gif|webp|ico)$/.test(pathname)
-  if (isAsset || PUBLIC_API.has(pathname) || pathname === '/auth/callback') {
+  // UI-1 install app: the install description (app/manifest.ts) is read by browsers before anyone is signed in. Exactly this one path.
+  const isManifest = pathname === '/manifest.webmanifest'
+  if (isAsset || isManifest || PUBLIC_API.has(pathname) || pathname === '/auth/callback') {
     return withPolicy(NextResponse.next({ request: { headers: cleanHeaders(request, csp) } }))
   }
 

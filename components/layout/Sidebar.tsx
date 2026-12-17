@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { signOut } from '@/lib/actions/auth'
 import type { NavItem } from '@/lib/nav'
 import { ICONS } from './icons'
+import { InstallAppButton } from './InstallAppButton'
 
 export const NAV_GROUPS = ['Overview', 'CCTV Monitoring', 'Device Monitoring', 'Admin'] as const
 const COLLAPSED_KEY = 'drishti-nav-collapsed'
@@ -163,6 +164,7 @@ export function Sidebar({ items, user }: { items: NavItem[]; user?: { name: stri
         <div className="shrink-0 border-t border-sidebar-border p-3">
           {collapsed ? (
             <div className="flex flex-col items-center gap-2">
+              <InstallAppButton variant="icon" />
               <span aria-hidden="true" title={user.name} className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-primary-glow to-primary text-xs font-bold text-primary-foreground shadow-sm">{initials(user.name)}</span>
               <form action={signOut}>
                 <button type="submit" aria-label="Sign out" title="Sign out" className={cn('grid size-7 place-items-center rounded-md text-sidebar-muted transition-colors hover:bg-muted hover:text-foreground', FOCUS)}>
@@ -177,6 +179,7 @@ export function Sidebar({ items, user }: { items: NavItem[]; user?: { name: stri
                 <p className="truncate text-[12px] font-semibold text-foreground" title={user.name} translate="no">{user.name}</p>
                 <p className="mt-0.5 truncate text-[10px] text-sidebar-muted">{user.role}</p>
               </div>
+              <InstallAppButton variant="icon" />
               <form action={signOut}>
                 <button type="submit" aria-label="Sign out" title="Sign out" className={cn('grid size-7 place-items-center rounded-md text-sidebar-muted transition-colors hover:bg-muted hover:text-foreground', FOCUS)}>
                   <LogOut aria-hidden="true" className="size-4" />

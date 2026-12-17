@@ -6,6 +6,7 @@ import { BRAND } from '@/lib/brand'
 import { FormAlert } from '@/components/ui/form-alert'
 import { AuthCard } from '../AuthCard'
 import { LoginForm } from './LoginForm'
+import { InstallAppButton } from '@/components/layout/InstallAppButton'
 
 export const metadata = { title: 'Sign in' }
 
@@ -25,9 +26,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       title={`Sign in to ${BRAND.name}`}
       description={BRAND.subtitle}
       footer={
+        <>
         <Link href="/forgot-password" className="rounded-sm font-medium text-primary underline-offset-4 hover:underline">
           Forgot your password?
         </Link>
+        <InstallAppButton variant="full" />
+        </>
       }
     >
       {sp.error === 'link' && <FormAlert className="mb-5">That link has expired. Ask for a new one.</FormAlert>}

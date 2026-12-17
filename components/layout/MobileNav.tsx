@@ -7,6 +7,7 @@ import { Menu, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { NavItem } from '@/lib/nav'
 import { ICONS } from './icons'
+import { InstallAppButton } from './InstallAppButton'
 import { currentHref, NavSections } from './Sidebar'
 
 // Bottom bar for phones and tablets (below lg, where the sidebar is hidden), CK Desk section 6: the pages marked `mobile` in the shared
@@ -55,6 +56,7 @@ export function MobileNav({ items, more = [] }: { items: NavItem[]; more?: NavIt
               </div>
               <div className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
                 <NavSections items={more} current={current} onNavigate={close} remember={false} />
+                <div className="mt-2 border-t border-sidebar-border pt-2"><InstallAppButton variant="menu" /></div>
               </div>
             </div>
           </div>

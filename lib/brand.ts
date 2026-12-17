@@ -13,3 +13,10 @@ export const ROOT_METADATA = {
   description: BRAND.subtitle,
   applicationName: BRAND.name,
 } satisfies Metadata
+
+// UI-1 "Install app" (as in Citykart Desk): an iPhone "Add to Home Screen" opens full-screen and is named Drishti. The Apple icon is the
+// file app/apple-icon.png (file-based icons win over the metadata object), the same bytes as public/apple-touch-icon.png: the mark on a
+// white safe margin (an iPhone shows black behind transparent pixels). The install description is app/manifest.ts.
+export const APPLE_WEB_APP = { capable: true, title: 'Drishti', statusBarStyle: 'default' } as const
+/** The browser bar colour of the installed app and of phones: the Blue theme's primary. */
+export const THEME_COLOR = '#1A4D8F'

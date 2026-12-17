@@ -180,6 +180,7 @@ describe('one light theme', () => {
     const same = (a: string, b: string) => expect(readFileSync(path.join(ROOT, a)).equals(readFileSync(path.join(ROOT, b))), a).toBe(true)
     same('app/icon.png', 'public/brand/citykart-drishti-mark-32.png')
     same('app/icon1.png', 'public/brand/citykart-drishti-mark-64.png')
-    same('app/apple-icon.png', 'public/brand/citykart-drishti-mark-180.png')
+    // UI-1 install app: the Apple icon is the mark on a white safe margin (scripts/make-app-icons.mjs), as an iPhone shows black behind transparency.
+    same('app/apple-icon.png', 'public/apple-touch-icon.png')
   })
 })
