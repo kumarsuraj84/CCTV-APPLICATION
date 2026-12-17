@@ -1,5 +1,6 @@
 import { isProductionMode } from '@/lib/runtime-mode'
 import { cspReportOnly } from '@/lib/web/csp'
+import { HTTP_LAN_ENV, httpLanAllowed } from '../../scripts/lib/http-lan.mjs'
 
 // Release 1 final fix round, builder Y. What a production installation must not start with, kept out of the shared start-up files (each
 // self-check calls this with one line):
@@ -41,7 +42,14 @@ export function productionConfigFindings(proc: 'web' | 'gateway', env: Env = pro
     try {
       const u = new URL(app)
       appOrigin = u.origin
-      if (u.protocol !== 'https:') out.problems.push(`NEXT_PUBLIC_APP_URL must be an https address in production (cookies would not be Secure and there would be no HSTS; ${RUNBOOK}).`)
+      if (u.protocol !== 'https:') {
+        if (httpLanAllowed(app, env)) {
+          out.warnings.push(`Plain http on the office network (${HTTP_LAN_ENV}=1, ${u.origin}): passwords, sessions and video cross the network unencrypted and cookies are not Secure. Temporary: use it on the office network only, never through a public address, and move to https before anything else (${RUNBOOK}).`)
+        } else {
+          const hint = String(env[HTTP_LAN_ENV] ?? '').trim() === '1' ? ` ${HTTP_LAN_ENV} allows plain http only for an address like http://10.0.1.98:3214 (a private IPv4 address, no name, no public address).` : ''
+          out.problems.push(`NEXT_PUBLIC_APP_URL must be an https address in production (cookies would not be Secure and there would be no HSTS; ${RUNBOOK}).${hint}`)
+        }
+      }
     } catch {
       out.problems.push(`NEXT_PUBLIC_APP_URL is not an address; production needs the one https address people open (${RUNBOOK}).`)
     }

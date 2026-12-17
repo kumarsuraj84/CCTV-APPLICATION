@@ -1,0 +1,98 @@
+# CityKart Drishti: TEMPORARY plain-http site for the OFFICE network, for the shared Caddy on 10.0.1.98. DRAFT: not yet run on the server.
+# Use this file INSTEAD of drishti.caddy until https is ready; never both (they share the API site on 127.0.0.1:3220 below: keep
+# that block in whichever file is imported).
+#
+# What it does: people on the office network open  http://10.0.1.98:3214  (the port is registered in
+# D:\Citykart_Applications\PORTS.md before this file is used). The web app itself listens on 127.0.0.1:3230 only; the video gateway on
+# 127.0.0.1:3412; the sign-in service and data API are NOT reachable from the network (the API site below listens on 127.0.0.1).
+#
+# Why this is temporary: plain http means passwords, sessions and video cross the network unencrypted. The web app accepts it only
+# with DRISHTI_ALLOW_HTTP_LAN=1 and an address like http://10.0.1.98:3214 (a private address), and it refuses a public address even
+# with the switch (docs/drishti/runbook-tls.md, "Temporary plain http on the office network"). Do NOT forward 3214 on the router, and
+# do not open it in the Windows Firewall to anything but the office network.
+#
+# How it is installed (the owner's convention for this server): this file lives in D:\Citykart_Applications\Citykart_Drishti_Caddy\
+# (not in the Drishti program folder), is imported with ONE line at the end of the shared Caddyfile.skillkart, is checked with
+#   D:\Citykart_Tools\caddy\reload-caddy.ps1 -Check            (then -Check -CaddyfileCandidate for the edited Caddyfile)
+# and only then reloaded with reload-caddy.ps1 (never caddy run/start/stop by hand). Undo: remove the import line or rename this file
+# to drishti-lan-http.caddy.off, then reload with the same script.
+#
+#   http://10.0.1.98:3214/        -> the web app       (127.0.0.1:3230)
+#   http://10.0.1.98:3214/g/*     -> the video gateway (127.0.0.1:3412): ws://10.0.1.98:3214/g/ws
+#   /auth/v1/* and /rest/v1/*     -> 404 (not public)
+#   http://127.0.0.1:3220         -> the API site, LOOPBACK ONLY (Auth 3222, PostgREST 3221), as in drishti.caddy
+
+http://10.0.1.98:3214 {
+	bind 10.0.1.98
+
+	encode zstd gzip
+	header -Server
+
+	handle /auth/v1/* {
+		respond 404
+	}
+	handle /rest/v1/* {
+		respond 404
+	}
+
+	handle /g/* {
+		reverse_proxy 127.0.0.1:3412 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3230
+	}
+
+	log {
+		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-access.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		# Video tokens travel in the socket address: never write query strings, cookies or Authorization to the log.
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+}
+
+# The API site: loopback only, plain http (it never leaves the computer). Only the app's server code (web app, worker, gateway) calls it.
+http://127.0.0.1:3220 {
+	bind 127.0.0.1
+
+	handle_path /auth/v1/* {
+		reverse_proxy 127.0.0.1:3222
+	}
+	handle_path /rest/v1/* {
+		reverse_proxy 127.0.0.1:3221
+	}
+	handle {
+		respond 404
+	}
+
+	log {
+		output file D:\Citykart_Applications\Citykart_Drishti_Caddy\logs\drishti-api.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Apikey delete
+			}
+		}
+	}
+}

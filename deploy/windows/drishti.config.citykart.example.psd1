@@ -46,8 +46,8 @@
     )
   }
 
-  HealthUrl        = 'http://127.0.0.1:3212/api/health'
-  VersionUrl       = 'http://127.0.0.1:3212/api/version'
+  HealthUrl        = 'http://127.0.0.1:3230/api/health'
+  VersionUrl       = 'http://127.0.0.1:3230/api/version'
   GatewayHealthUrl = 'http://127.0.0.1:3412/g/health'
   HealthTimeoutSec = 180
   KeepReleases     = 3

@@ -5,6 +5,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { valueFor } from './gen-secrets-core.mjs'
+import { HTTP_LAN_ENV, isHttpLanAddress } from './http-lan.mjs'
 import { peekClaims, signApiKey } from './service-jwt.mjs'
 
 const COMMON = [
@@ -25,6 +26,8 @@ export const PRODUCTION_FILES = {
       ['SUPABASE_SERVICE_ROLE_KEY', ''], ['SUPABASE_APP_WEB_KEY', null], ['SUPABASE_MEDIA_SERVICE_KEY', null], ['SUPABASE_AGENT_SERVICE_KEY', null], ['NEXT_PUBLIC_SUPABASE_ANON_KEY', ''],
       ['# The one https address people open (runbook-tls.md); the gateway on the same address: NEXT_PUBLIC_STREAM_GATEWAY_URL=/', undefined],
       ['NEXT_PUBLIC_APP_URL', ''], ['NEXT_PUBLIC_STREAM_GATEWAY_URL', '/'],
+      ['# Temporary plain http on the OFFICE network only (gen-secrets --allow-http-lan; docs/drishti/runbook-tls.md). Leave empty for https.', undefined],
+      ['DRISHTI_ALLOW_HTTP_LAN', ''],
       ['# The Health and Monitoring pages ask the gateway on this computer, never through the TLS proxy (P5.4 fix round 5).', undefined],
       ['GATEWAY_HEALTH_URL', 'http://127.0.0.1:3412'],
       ['STREAM_TOKEN_SECRET', null], ['ACCESS_PREVIEW_SECRET', null], ['MERGE_CONFIRM_SECRET', null], ['VERIFIED_USER_SECRET', null],
@@ -127,7 +130,8 @@ const enc = encodeURIComponent
  * addresses carry sslmode=verify-full and sslrootcert=<it>: the services check the server's certificate and name. A database server
  * that is not this machine (not 127.0.0.1, ::1 or localhost) is refused without it: the logins' passwords would cross the network.
  * @param {{ jwtSecret?: string, dbHost?: string, dbCaFile?: string, dbPort?: number|string, dbName?: string, publicUrl?: string, lifetimeSec?: number,
- *   authenticatorPassword?: string, authPassword?: string, ports?: { api: number, rest: number, auth: number } }} [o]
+ *   authenticatorPassword?: string, authPassword?: string, ports?: { api: number, rest: number, auth: number },
+ *   webPort?: number|string, allowHttpLan?: boolean }} [o]
  */
 export function dataServiceSettings(o = {}) {
   const jwtSecret = o.jwtSecret ?? randomBytes(48).toString('base64url')
@@ -148,6 +152,12 @@ export function dataServiceSettings(o = {}) {
   const authPw = o.authPassword ?? randomBytes(32).toString('base64url')
   const api = `http://127.0.0.1:${ports.api}`
   const publicUrl = o.publicUrl ?? ''
+  const webPort = o.webPort === undefined ? undefined : String(o.webPort)
+  if (webPort !== undefined && !(/^\d{1,5}$/.test(webPort) && Number(webPort) >= 1024 && Number(webPort) <= 65535)) throw new Error('The web port must be a number from 1024 to 65535.')
+  if (publicUrl && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(publicUrl) && !(o.allowHttpLan && isHttpLanAddress(publicUrl))) {
+    throw new Error('The public address must be https (https://drishti.citykart.example); plain http is accepted only with --allow-http-lan and a private IPv4 address such as http://10.0.1.98:3214.')
+  }
+  if (o.allowHttpLan && !isHttpLanAddress(publicUrl)) throw new Error('--allow-http-lan needs --public-url http://<private IPv4 address>[:port] (10.x, 172.16-31.x or 192.168.x).')
   const head = (title) => [
     `# CityKart Drishti production environment: ${title}`,
     '# Made by scripts/gen-secrets.mjs --production --data-services. Keep it private: readable by this service\'s account and the',
@@ -192,6 +202,8 @@ export function dataServiceSettings(o = {}) {
       NEXT_PUBLIC_SUPABASE_ANON_KEY: signApiKey(jwtSecret, 'anon', { lifetimeSec: o.lifetimeSec }),
       SUPABASE_SERVICE_ROLE_KEY: signApiKey(jwtSecret, 'service_role', { lifetimeSec: o.lifetimeSec }),
       ...(publicUrl ? { NEXT_PUBLIC_APP_URL: publicUrl, GATEWAY_ALLOWED_ORIGINS: publicUrl } : {}),
+      ...(webPort ? { PORT: webPort } : {}),
+      ...(o.allowHttpLan ? { [HTTP_LAN_ENV]: '1' } : {}),
     },
     logins: ['authenticator', 'drishti_auth'],
   }

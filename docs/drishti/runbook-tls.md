@@ -205,3 +205,30 @@ row switched off without a reason is exactly what refuses the start.
 Remove Caddy (stop the service) and set `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_STREAM_GATEWAY_URL` back (rebuild), `GATEWAY_HOST`
 empty; the app works over plain http again. To roll the CSP back without a release, `CSP_REPORT_ONLY=1` (blocks nothing). The database
 part of P3-1 is undone by `supabase/rollback/20261021000034_p31_mfa_sessions_rollback.sql` (dry run first).
+
+## 9. Temporary plain http on the office network (CityKart pilot, owner decision 2026-12-17)
+
+The owner asked to open the app first as `http://10.0.1.98:3214` and add https later. Production mode refuses an http address, so one
+narrow exception exists. It is a temporary step, not a finished state: while it is on, passwords, sessions and video cross the
+network unencrypted and the cookies are not Secure. Status: locally tested only; not run on a CityKart server.
+
+**What allows it (all of these, or the app does not start):**
+- `DRISHTI_ALLOW_HTTP_LAN=1` in `web.env` (written by `node scripts/gen-secrets.mjs ... --allow-http-lan --public-url http://10.0.1.98:3214 --web-port 3230`);
+- `NEXT_PUBLIC_APP_URL` is `http://<a private IPv4 address>[:port]` (10.x.x.x, 172.16-31.x.x, 192.168.x.x), no path. A name (it could point
+  anywhere), a public address or any other form is refused even with the switch on;
+- the video address stays `/` (the same address through Caddy); the gateway still listens on 127.0.0.1 only.
+
+The web app then starts with a warning ("Plain http on the office network ..."). Cookies follow the address (not Secure, no HSTS, no
+`upgrade-insecure-requests`), exactly as for any http address.
+
+**Rules while it is on:** do not forward port 3214 on the router and do not map it to a public address; open it in the Windows Firewall
+to the office network only; no NVR password is typed over it except by an administrator on the office network; the install-as-an-app
+button does not work (browsers need https except on localhost).
+
+**Moving to https (also before any public address):** Caddy site `https://<name or address>` with its certificate (section 2), then in
+`web.env` and `gateway.env` set `NEXT_PUBLIC_APP_URL` / `GATEWAY_ALLOWED_ORIGINS` to the https address, empty `DRISHTI_ALLOW_HTTP_LAN`,
+`GOTRUE_SITE_URL` and `GOTRUE_URI_ALLOW_LIST` in `auth.env` likewise, restart the services. Swap the Caddy import from
+`drishti-lan-http.caddy` to `drishti.caddy`. Everyone signs in again (the cookies change).
+
+Files: `scripts/lib/http-lan.mjs`, `lib/security/production-checks.ts`, `deploy/windows/caddy/drishti-lan-http.caddy`; tests
+`tests/unit/http-lan.test.ts`.

@@ -16,6 +16,9 @@
 //                                                        an existing file
 //   node scripts/gen-secrets.mjs --production --data-services --out-dir <folder> [--db-host H] [--db-port P] [--db-name N] [--db-ca-file F]
 //                                                        [--public-url https://...] [--jwt-secret-env NAME]
+//                                                        [--web-port N] [--allow-http-lan]   (--web-port: the web app's own port on 127.0.0.1;
+//                                                        --allow-http-lan: TEMPORARY plain http on the office network, needs
+//                                                        --public-url http://<private IPv4>[:port]; docs/drishti/runbook-tls.md)
 //                                                        DW-2: a plain PostgreSQL server without the Supabase stack: also
 //                                                        postgrest.env and auth.env for the services DrishtiPostgrest and DrishtiAuth,
 //                                                        a JWT secret (generated unless --jwt-secret-env), the anon and service_role
@@ -36,6 +39,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnvOutput } from './lib/env-output.mjs'
+import { isHttpLanAddress } from './lib/http-lan.mjs'
 import { ALL_KEYS, plan, render, SERVICE_KEYS, valueFor } from './lib/gen-secrets-core.mjs'
 import { dataServiceSettings, DB_ADDRESS_KEYS, envValue, insideDir, PRODUCTION_FILES, productionEnvFiles, rotateApiKeysText, setDbCaFileText } from './lib/prod-env.mjs'
 import { copyAcl, lockPath, lockedWorkDir, mkdirLocked, windowsAcl } from './lib/win-acl.mjs'
@@ -192,10 +196,12 @@ if (args.includes('--production')) {
   let files
   if (dataServices) {
     const publicUrl = valueOf('public-url')
-    if (publicUrl !== undefined && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(publicUrl)) fail('--public-url must be the https address people open, for example https://drishti.citykart.example (no path).')
+    const allowHttpLan = args.includes('--allow-http-lan')
+    if (publicUrl !== undefined && !/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(publicUrl) && !(allowHttpLan && isHttpLanAddress(publicUrl))) fail('--public-url must be the https address people open, for example https://drishti.citykart.example (no path). Plain http is accepted only with --allow-http-lan and a private IPv4 address such as http://10.0.1.98:3214.')
+    if (allowHttpLan && !isHttpLanAddress(publicUrl)) fail('--allow-http-lan needs --public-url http://<private IPv4 address>[:port] (10.x, 172.16-31.x or 192.168.x).')
     let ds
     try {
-      ds = dataServiceSettings({ jwtSecret, dbHost: valueOf('db-host'), dbPort: valueOf('db-port'), dbName: valueOf('db-name'), dbCaFile: valueOf('db-ca-file'), publicUrl })
+      ds = dataServiceSettings({ jwtSecret, dbHost: valueOf('db-host'), dbPort: valueOf('db-port'), dbName: valueOf('db-name'), dbCaFile: valueOf('db-ca-file'), publicUrl, webPort: valueOf('web-port'), allowHttpLan })
     } catch (e) {
       fail(String(e instanceof Error ? e.message : e))
     }
